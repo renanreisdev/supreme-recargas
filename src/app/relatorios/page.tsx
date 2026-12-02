@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
-import { ServiceOrderItem, ServiceOrder, Customer, PaymentMethod } from '@/types';
+import { ServiceOrderItem, ServiceOrder, Customer, Payment } from '@/types';
 import {
   formatCurrency,
   formatDate,
@@ -44,6 +44,7 @@ type DatePreset = 'TODOS' | 'HOJE' | 'ONTEM' | '7_DIAS' | '30_DIAS' | 'ESTE_MES'
 export default function ReportsPage() {
   const { currentCompany, currentUser } = useAuth();
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
   const [items, setItems] = useState<ServiceOrderItem[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'TECHNICAL'>('FINANCIAL');
@@ -61,6 +62,7 @@ export default function ReportsPage() {
 
   const loadData = () => {
     setOrders(AppStore.getServiceOrders(currentCompany.id));
+    setPayments(AppStore.getPayments(currentCompany.id));
     setItems(AppStore.getCartridges(currentCompany.id));
     setCustomers(AppStore.getCustomers(currentCompany.id));
   };
@@ -142,6 +144,49 @@ export default function ReportsPage() {
   const totalRemaining = Math.max(0, totalRevenue - totalPaid);
   const totalDiscounts = filteredOrders.reduce((sum, o) => sum + (o.discount_amount || 0), 0);
   const averageTicket = filteredOrders.length > 0 ? totalRevenue / filteredOrders.length : 0;
+
+  // Consolidated Breakdown by Payment Method (including External PDV payments)
+  const paymentBreakdown = useMemo(() => {
+    const filteredOrderIds = new Set(filteredOrders.map(o => o.id));
+    const map = new Map<string, { method: string; label: string; amount: number; count: number }>();
+    const paidSumByOrder = new Map<string, number>();
+
+    for (const p of payments) {
+      if (!filteredOrderIds.has(p.service_order_id)) continue;
+      const amt = Number(p.amount) || 0;
+      if (amt <= 0) continue;
+      paidSumByOrder.set(p.service_order_id, (paidSumByOrder.get(p.service_order_id) || 0) + amt);
+      const key = p.payment_method || 'OUTRO';
+      const existing = map.get(key) || {
+        method: key,
+        label: getPaymentMethodLabel(p.payment_method),
+        amount: 0,
+        count: 0
+      };
+      existing.amount += amt;
+      existing.count += 1;
+      map.set(key, existing);
+    }
+
+    for (const o of filteredOrders) {
+      const recordedPay = paidSumByOrder.get(o.id) || 0;
+      const externalDelta = (Number(o.paid_amount) || 0) - recordedPay;
+      if (externalDelta > 0.009) {
+        const key = 'EXTERNO';
+        const existing = map.get(key) || {
+          method: key,
+          label: 'Recebimento Externo / Outro PDV',
+          amount: 0,
+          count: 0
+        };
+        existing.amount += externalDelta;
+        existing.count += 1;
+        map.set(key, existing);
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.amount - a.amount);
+  }, [filteredOrders, payments]);
 
   return (
     <div className="space-y-6 pb-20 max-w-6xl mx-auto">
@@ -306,6 +351,53 @@ export default function ReportsPage() {
           <span className="text-[10px] text-slate-400 font-semibold">Descontos: {formatCurrency(totalDiscounts)}</span>
         </Card>
       </div>
+
+      {/* Consolidated Breakdown by Payment Method */}
+      {paymentBreakdown.length > 0 && (
+        <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <DollarSign className="w-4 h-4 text-emerald-600" />
+                <span>Resumo por Forma de Pagamento (Período Filtrado)</span>
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Consolidado dos valores recebidos no setor para conferência com o fechamento ou com seu PDV principal.
+              </p>
+            </div>
+            <Badge className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
+              Total Recebido: {formatCurrency(totalPaid)}
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+            {paymentBreakdown.map(entry => {
+              const pct = totalPaid > 0 ? (entry.amount / totalPaid) * 100 : 0;
+              return (
+                <div
+                  key={entry.method}
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
+                      {entry.label}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-600 shrink-0">
+                      {pct.toFixed(0)}%
+                    </span>
+                  </div>
+                  <div className="text-base font-black text-slate-900 dark:text-white">
+                    {formatCurrency(entry.amount)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-medium">
+                    {entry.count} lançamento(s)
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {/* Orders Table */}
       <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 overflow-hidden">

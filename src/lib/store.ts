@@ -1506,6 +1506,7 @@ export const MOCK_COMPANY_SETTINGS: CompanySettings = {
   cash_register_mode: 'SHARED',
   cash_register_policy: 'AUTO_OPEN',
   default_cash_register_float: 0,
+  external_payment_mode: false,
   sync_operation_mode: 'CLOUD_ONLY',
   lan_hub_url: '',
   lan_hub_token: '',
@@ -5122,7 +5123,7 @@ export class AppStore {
 
     // Registra sangria vinculada à OS no caixa conforme política da empresa
     const { mode, policy, defaultFloat } = this.getCashRegisterConfig(order.tenant_id);
-    if (policy !== 'OPTIONAL') {
+    if (policy !== 'OPTIONAL' && policy !== 'DISABLED') {
       let active = (data.cashRegisters || []).find((r: CashRegisterSession) =>
         r.tenant_id === order.tenant_id &&
         r.status === 'ABERTO' &&
@@ -5623,6 +5624,7 @@ export class AppStore {
       apply_surcharge?: number;
       surcharge_label?: string;
       is_zero_value?: boolean;
+      external_payment_confirmed?: boolean;
     },
     performedByName?: string,
     performedById?: string
@@ -5636,7 +5638,7 @@ export class AppStore {
     const operatorName = performedByName || 'Atendente';
     const deliveredAt = new Date().toISOString();
 
-    const positivePayments = (!deliveryData.is_zero_value && Array.isArray(deliveryData.payments))
+    const positivePayments = (!deliveryData.is_zero_value && !deliveryData.external_payment_confirmed && Array.isArray(deliveryData.payments))
       ? deliveryData.payments.filter(p => p.amount > 0)
       : [];
 
@@ -5694,10 +5696,16 @@ export class AppStore {
         );
       }
 
-      const totalPaidAllTime = (order.paid_amount || 0) + totalPaidInCheckout;
-      order.paid_amount = totalPaidAllTime;
-      order.remaining_amount = Math.max(0, order.total_amount - totalPaidAllTime);
-      order.financial_status = order.paid_amount >= order.total_amount ? 'PAGO' : order.paid_amount > 0 ? 'PAGO_PARCIAL' : 'PENDENTE';
+      if (deliveryData.external_payment_confirmed) {
+        order.paid_amount = Math.max(Number(order.paid_amount) || 0, Number(order.total_amount) || 0);
+        order.remaining_amount = 0;
+        order.financial_status = 'PAGO';
+      } else {
+        const totalPaidAllTime = (order.paid_amount || 0) + totalPaidInCheckout;
+        order.paid_amount = totalPaidAllTime;
+        order.remaining_amount = Math.max(0, order.total_amount - totalPaidAllTime);
+        order.financial_status = order.paid_amount >= order.total_amount ? 'PAGO' : order.paid_amount > 0 ? 'PAGO_PARCIAL' : 'PENDENTE';
+      }
     }
 
     order.status = 'ENTREGUE';
@@ -5707,7 +5715,8 @@ export class AppStore {
     const surchargeNote = addedSurcharge > 0
       ? `[${deliveryData.surcharge_label?.trim() ? `Acréscimo (${deliveryData.surcharge_label.trim()})` : 'Valor Extra'}: +R$ ${addedSurcharge.toFixed(2).replace('.', ',')}]`
       : '';
-    const effectiveDeliveryNotes = [surchargeNote, deliveryData.notes?.trim()].filter(Boolean).join(' | ') || undefined;
+    const externalNote = deliveryData.external_payment_confirmed ? '[Recebimento em outro sistema / PDV]' : '';
+    const effectiveDeliveryNotes = [externalNote, surchargeNote, deliveryData.notes?.trim()].filter(Boolean).join(' | ') || undefined;
 
     // Register Delivery Object
     order.delivery_info = {
@@ -5964,6 +5973,7 @@ export class AppStore {
       cash_register_mode: s.cash_register_mode || 'SHARED',
       cash_register_policy: s.cash_register_policy || 'AUTO_OPEN',
       default_cash_register_float: s.default_cash_register_float ?? 0,
+      external_payment_mode: s.external_payment_mode ?? false,
       service_change_mode: s.service_change_mode || 'REPLACE',
       waive_verification_if_refilled: s.waive_verification_if_refilled ?? true,
       sync_operation_mode: s.sync_operation_mode || 'CLOUD_ONLY',
@@ -6082,6 +6092,7 @@ export class AppStore {
         cash_register_mode: updated.cash_register_mode || 'SHARED',
         cash_register_policy: updated.cash_register_policy || 'AUTO_OPEN',
         default_cash_register_float: updated.default_cash_register_float ?? 0,
+        external_payment_mode: updated.external_payment_mode ?? false,
         service_change_mode: updated.service_change_mode || 'REPLACE',
         waive_verification_if_refilled: updated.waive_verification_if_refilled ?? true,
         sync_operation_mode: updated.sync_operation_mode || 'CLOUD_ONLY',
@@ -6171,6 +6182,9 @@ export class AppStore {
     if (updates.default_cash_register_float !== undefined && updates.default_cash_register_float !== old.default_cash_register_float) {
       diffs.push(`Fundo de troco padrão: R$ ${Number(updates.default_cash_register_float).toFixed(2)}`);
     }
+    if (updates.external_payment_mode !== undefined && updates.external_payment_mode !== old.external_payment_mode) {
+      diffs.push(`Modo Somente Operacional (recebimento em outro sistema): ${updates.external_payment_mode ? 'Ativado' : 'Desativado'}`);
+    }
     if (updates.service_change_mode !== undefined && updates.service_change_mode !== old.service_change_mode) {
       diffs.push(`Modo de troca de serviços na OS: ${updates.service_change_mode === 'KEEP_CANCELLED' ? 'Manter anterior Cancelado' : 'Substituir diretamente'}`);
     }
@@ -6226,9 +6240,14 @@ export class AppStore {
   // ==========================================================================
   // CASH REGISTER & CASH FLOW (Frente de Caixa / PDV)
   // ==========================================================================
+  static getPayments(tenantId: string): Payment[] {
+    const data = this.getStoreData();
+    return (data.payments || []).filter((p: Payment) => p.tenant_id === tenantId);
+  }
+
   private static getCashRegisterConfig(tenantId: string): {
     mode: 'SHARED' | 'PER_OPERATOR';
-    policy: 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL';
+    policy: 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED';
     defaultFloat: number;
   } {
     const settings = this.getSettings(tenantId);
@@ -6431,6 +6450,7 @@ export class AppStore {
   ) {
     try {
       const { mode, policy, defaultFloat } = this.getCashRegisterConfig(tenantId);
+      if (policy === 'DISABLED') return;
       let data = this.getStoreData();
       let active = (data.cashRegisters || []).find((r: CashRegisterSession) =>
         r.tenant_id === tenantId &&

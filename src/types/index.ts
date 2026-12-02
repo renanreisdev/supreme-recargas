@@ -806,8 +806,9 @@ export interface CompanySettings {
 
   // Configuração Universal de Caixa (Compartilhado vs Por Operador e Política de Abertura):
   cash_register_mode?: 'SHARED' | 'PER_OPERATOR';
-  cash_register_policy?: 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL';
+  cash_register_policy?: 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED';
   default_cash_register_float?: number;
+  external_payment_mode?: boolean;
 
   // Modo de exibição/histórico ao trocar serviço de um item na Bancada / OS:
   service_change_mode?: ServiceChangeDisplayMode;

@@ -58,6 +58,7 @@ export function DeliveryCheckoutModal({
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [extraSurcharge, setExtraSurcharge] = useState<number>(0);
   const [extraSurchargeLabel, setExtraSurchargeLabel] = useState('');
+  const [useExternalPayment, setUseExternalPayment] = useState(false);
   const [showServicesAdjuster, setShowServicesAdjuster] = useState(false);
   const [refundMethod, setRefundMethod] = useState<PaymentMethod>('DINHEIRO');
 
@@ -77,6 +78,7 @@ export function DeliveryCheckoutModal({
       setDeliveryNotes('');
       setExtraSurcharge(0);
       setExtraSurchargeLabel('');
+      setUseExternalPayment(Boolean(AppStore.getSettings(order.tenant_id).external_payment_mode));
       setShowServicesAdjuster(false);
       setRefundMethod('DINHEIRO');
       setShowZeroValueModal(false);
@@ -95,6 +97,9 @@ export function DeliveryCheckoutModal({
 
   const currentOrder = activeOrder || order;
   if (!isOpen || !currentOrder) return null;
+
+  const companySettings = AppStore.getSettings(currentOrder.tenant_id);
+  const externalPaymentEnabled = Boolean(companySettings.external_payment_mode);
 
   const catalogServices = AppStore.getServices(currentOrder.tenant_id);
   const courtesyEligibleServices = (currentOrder.items || []).flatMap(item =>
@@ -223,7 +228,12 @@ export function DeliveryCheckoutModal({
     }));
   };
 
-  const executeDelivery = (options: { applyDiscount: number; isZeroValue?: boolean; customNotes?: string }) => {
+  const executeDelivery = (options: {
+    applyDiscount: number;
+    isZeroValue?: boolean;
+    externalPaymentConfirmed?: boolean;
+    customNotes?: string;
+  }) => {
     try {
       const deliveredId = currentOrder.id;
       const orderNum = currentOrder.order_number;
@@ -233,13 +243,14 @@ export function DeliveryCheckoutModal({
         receiver_document: receiverDoc.trim(),
         receiver_relation: receiverRelation,
         notes: options.customNotes || deliveryNotes,
-        payments: (options.isZeroValue || modalRemainingToPay <= 0)
+        payments: (options.isZeroValue || options.externalPaymentConfirmed || modalRemainingToPay <= 0)
           ? []
           : payments.filter(p => Number(p.amount) > 0).map(p => ({ payment_method: p.method, amount: Number(p.amount) })),
         apply_discount: options.applyDiscount,
         apply_surcharge: safeExtraSurcharge > 0 ? safeExtraSurcharge : undefined,
         surcharge_label: extraSurchargeLabel.trim() || undefined,
-        is_zero_value: options.isZeroValue
+        is_zero_value: options.isZeroValue,
+        external_payment_confirmed: options.externalPaymentConfirmed
       }, currentUser?.full_name || 'Atendente', currentUser?.id);
 
       toast.success(`Baixa e entrega da OS #${orderNum} concluída com sucesso!`);
@@ -266,6 +277,15 @@ export function DeliveryCheckoutModal({
 
   const handleRegisterDelivery = (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (externalPaymentEnabled && useExternalPayment && modalRemainingToPay > 0) {
+      executeDelivery({
+        applyDiscount: 0,
+        externalPaymentConfirmed: true,
+        customNotes: deliveryNotes
+      });
+      return;
+    }
 
     // Cenário 1: Valor Zerado (totalPaidSum === 0) e ainda existe saldo a pagar
     if (modalRemainingToPay > 0 && totalPaidSum === 0) {
@@ -596,7 +616,7 @@ export function DeliveryCheckoutModal({
               )}
             </div>
 
-            {/* Payments Split Box or Paid Confirmation */}
+            {/* Payments Split Box or Paid/External Confirmation */}
             {isFullyPaid ? (
               <div className="p-4 bg-emerald-50/90 dark:bg-emerald-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 space-y-1.5">
                 <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
@@ -614,18 +634,51 @@ export function DeliveryCheckoutModal({
                   Não há valor restante a cobrar. Confira o recebedor e clique em &quot;Confirmar Baixa &amp; Entregar&quot;.
                 </p>
               </div>
+            ) : externalPaymentEnabled && useExternalPayment ? (
+              <div className="p-4 bg-sky-50/90 dark:bg-sky-950/30 rounded-2xl border border-sky-200 dark:border-sky-900/60 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-sky-900 dark:text-sky-200">
+                    <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span>Baixa Operacional (Pagamento em Outro Sistema)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUseExternalPayment(false)}
+                    className="text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:underline shrink-0"
+                  >
+                    Informar pagamento aqui
+                  </button>
+                </div>
+                <p className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">
+                  Valor da OS: {formatCurrency(effectiveTotal)} • Recebimento controlado fora do AgilOS
+                </p>
+                <p className="text-[11px] text-sky-800/80 dark:text-sky-300/80">
+                  A comanda será marcada como entregue e quitada sem exigir seleção de PIX/Dinheiro neste modal.
+                </p>
+              </div>
             ) : (
               <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="space-y-0.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <span className="font-bold text-slate-900 dark:text-white">Pagamentos &amp; Baixa Financeira</span>
                     <span className="font-bold text-emerald-600">Saldo a Pagar: {formatCurrency(modalRemainingToPay)}</span>
                   </div>
-                  {(paidAlready > 0 || safeExtraSurcharge > 0) && (
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Total: {formatCurrency(effectiveTotal)} • Já pago: {formatCurrency(paidAlready)}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {(paidAlready > 0 || safeExtraSurcharge > 0) && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Total: {formatCurrency(effectiveTotal)} • Já pago: {formatCurrency(paidAlready)}
+                      </div>
+                    )}
+                    {externalPaymentEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => setUseExternalPayment(true)}
+                        className="text-[11px] font-bold text-sky-600 hover:underline ml-auto"
+                      >
+                        Baixar sem lançar pagamento (outro PDV)
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {payments.map((p) => (

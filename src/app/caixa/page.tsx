@@ -176,7 +176,7 @@ export default function CaixaPage() {
   const [selectedRegisterId, setSelectedRegisterId] = useState<string | null>(null);
   const [history, setHistory] = useState<CashRegisterSession[]>([]);
   const [cashMode, setCashMode] = useState<'SHARED' | 'PER_OPERATOR'>('SHARED');
-  const [cashPolicy, setCashPolicy] = useState<'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL'>('AUTO_OPEN');
+  const [cashPolicy, setCashPolicy] = useState<'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED'>('AUTO_OPEN');
   const [defaultFloat, setDefaultFloat] = useState<number>(0);
 
   // Filters on movements table
@@ -369,7 +369,40 @@ export default function CaixaPage() {
       ? 'Abertura Automática'
       : cashPolicy === 'REQUIRE_OPEN'
         ? 'Exige Caixa Aberto'
-        : 'Caixa Opcional';
+        : cashPolicy === 'DISABLED'
+          ? 'Desativado'
+          : 'Caixa Opcional';
+
+  if (cashPolicy === 'DISABLED') {
+    return (
+      <div className="max-w-2xl mx-auto mt-10 p-8 bg-white dark:bg-[#0e1626] border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center mx-auto">
+          <Banknote className="w-7 h-7" />
+        </div>
+        <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+          Frente de Caixa Desativada
+        </h2>
+        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-md mx-auto">
+          Esta empresa configurou a política do caixa como <strong>Desativado</strong> para operar apenas com controle de Ordens de Serviço / Recargas e conferência pelos Relatórios, sem abertura ou fechamento de gaveta.
+        </p>
+        <div className="flex flex-wrap justify-center gap-2 pt-2">
+          <Link href="/relatorios">
+            <Button className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-9 px-4">
+              Abrir Relatórios Financeiros
+            </Button>
+          </Link>
+          {canManageCompany && (
+            <Link href="/empresa?tab=regras">
+              <Button variant="outline" className="rounded-xl text-xs h-9 px-4 gap-1.5">
+                <Settings className="w-3.5 h-3.5" />
+                <span>Alterar em Regras Operacionais</span>
+              </Button>
+            </Link>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-20">

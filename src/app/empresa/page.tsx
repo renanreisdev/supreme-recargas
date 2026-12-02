@@ -270,8 +270,9 @@ function CompanySettingsContent() {
   const [itemDescriptionDisplayMode, setItemDescriptionDisplayMode] = useState<'BASIC' | 'FULL'>(settings.item_description_display_mode || 'BASIC');
   const [technicianGroupIds, setTechnicianGroupIds] = useState<string[]>(settings.technician_group_ids || ['default-tech-group']);
   const [cashRegisterMode, setCashRegisterMode] = useState<'SHARED' | 'PER_OPERATOR'>(settings.cash_register_mode || 'SHARED');
-  const [cashRegisterPolicy, setCashRegisterPolicy] = useState<'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL'>(settings.cash_register_policy || 'AUTO_OPEN');
+  const [cashRegisterPolicy, setCashRegisterPolicy] = useState<'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED'>(settings.cash_register_policy || 'AUTO_OPEN');
   const [defaultCashRegisterFloat, setDefaultCashRegisterFloat] = useState<string>(String(settings.default_cash_register_float ?? 0));
+  const [externalPaymentMode, setExternalPaymentMode] = useState<boolean>(settings.external_payment_mode ?? false);
   const [serviceChangeMode, setServiceChangeMode] = useState<'REPLACE' | 'KEEP_CANCELLED'>(settings.service_change_mode || 'REPLACE');
   const [waiveVerificationIfRefilled, setWaiveVerificationIfRefilled] = useState<boolean>(settings.waive_verification_if_refilled ?? true);
   const [policySaveSuccess, setPolicySaveSuccess] = useState(false);
@@ -362,6 +363,7 @@ function CompanySettingsContent() {
     setCashRegisterMode(sets.cash_register_mode || 'SHARED');
     setCashRegisterPolicy(sets.cash_register_policy || 'AUTO_OPEN');
     setDefaultCashRegisterFloat(String(sets.default_cash_register_float ?? 0));
+    setExternalPaymentMode(sets.external_payment_mode ?? false);
     setServiceChangeMode(sets.service_change_mode || 'REPLACE');
     setWaiveVerificationIfRefilled(sets.waive_verification_if_refilled ?? true);
 
@@ -483,6 +485,7 @@ function CompanySettingsContent() {
       cash_register_mode: cashRegisterMode,
       cash_register_policy: cashRegisterPolicy,
       default_cash_register_float: Math.max(0, parseFloat(defaultCashRegisterFloat) || 0),
+      external_payment_mode: externalPaymentMode,
       service_change_mode: serviceChangeMode,
       waive_verification_if_refilled: waiveVerificationIfRefilled
     }, currentUser?.full_name || 'Administrador');
@@ -2091,12 +2094,13 @@ function CompanySettingsContent() {
                   </label>
                   <Select
                     value={cashRegisterPolicy}
-                    onChange={e => setCashRegisterPolicy(e.target.value as 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL')}
+                    onChange={e => setCashRegisterPolicy(e.target.value as 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED')}
                     className="text-xs rounded-xl"
                   >
                     <option value="AUTO_OPEN">Abertura Automática — Abre o caixa automaticamente para não perder nenhum lançamento (Recomendado)</option>
                     <option value="REQUIRE_OPEN">Exigir Caixa Aberto — Bloqueia recebimentos enquanto o caixa não for aberto</option>
                     <option value="OPTIONAL">Opcional — Registra apenas no financeiro da OS sem exigir turno de caixa</option>
+                    <option value="DISABLED">Desativado — Não usar Frente de Caixa (oculta o menu e mantém apenas OS e Relatórios)</option>
                   </Select>
                 </div>
 
@@ -2111,10 +2115,28 @@ function CompanySettingsContent() {
                     value={defaultCashRegisterFloat}
                     onChange={e => setDefaultCashRegisterFloat(e.target.value)}
                     placeholder="0.00"
-                    className="text-xs rounded-xl font-mono font-bold"
+                    disabled={cashRegisterPolicy === 'DISABLED'}
+                    className="text-xs rounded-xl font-mono font-bold disabled:opacity-50"
                   />
                 </div>
               </div>
+
+              <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 cursor-pointer hover:border-emerald-300 dark:hover:border-emerald-800 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={externalPaymentMode}
+                  onChange={e => setExternalPaymentMode(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                    Modo Somente Operacional (Recebimento em Outro Sistema / PDV)
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Indicado para empresas que controlam apenas recargas/serviços no AgilOS e recebem o pagamento em outro PDV/sistema. Permite dar baixa e entrega da OS confirmando apenas o recebedor, sem exigir PIX/Dinheiro no AgilOS.
+                  </p>
+                </div>
+              </label>
             </div>
 
             {/* Troca e Ajuste de Serviços na Bancada & OS */}
