@@ -46,6 +46,34 @@ export function formatDateTime(dateString?: string): string {
   }
 }
 
+export function toLocalDateYMD(input?: Date | string): string {
+  if (!input) return "";
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return trimmed.slice(0, 10);
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, "0");
+    const d = String(parsed.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  if (Number.isNaN(input.getTime())) return "";
+  const y = input.getFullYear();
+  const m = String(input.getMonth() + 1).padStart(2, "0");
+  const d = String(input.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function matchesDateRange(isoDate: string | undefined, startDate: string, endDate: string): boolean {
+  if (!startDate && !endDate) return true;
+  const ymd = toLocalDateYMD(isoDate);
+  if (!ymd) return false;
+  if (startDate && ymd < startDate) return false;
+  if (endDate && ymd > endDate) return false;
+  return true;
+}
+
 export function getPaymentMethodLabel(method?: PaymentMethod): string {
   switch (method) {
     case 'PIX':
@@ -89,6 +117,10 @@ export function getStatusBadgeConfig(status: string): {
   className: string;
 } {
   switch (status) {
+    case "ABERTA":
+      return { label: "Aberta", variant: "secondary", className: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200 border border-sky-200 dark:border-sky-800 font-semibold" };
+    case "EM_ANDAMENTO":
+      return { label: "Em Andamento", variant: "warning", className: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800 font-bold" };
     case "RECEBIDO":
       return { label: "Recebido (Balcão)", variant: "secondary", className: "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 border-slate-200" };
     case "AGUARDANDO_VERIFICACAO":

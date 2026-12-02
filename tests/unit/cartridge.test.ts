@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { getStatusBadgeConfig, getResultBadgeConfig, formatCurrency, formatWeight } from '../../src/lib/utils';
+import {
+  getStatusBadgeConfig,
+  getResultBadgeConfig,
+  formatCurrency,
+  formatWeight,
+  toLocalDateYMD,
+  matchesDateRange
+} from '../../src/lib/utils';
 
 describe('Cartridge Management Unit Tests', () => {
   it('calculates weight difference correctly', () => {
@@ -59,5 +66,24 @@ describe('Cartridge Management Unit Tests', () => {
     expect(updated.name).toBe('João Silva');
     expect(updated.phone).toBe('(11) 98888-2222');
     expect(updated.notes).toBe('Prefere entrega pela manhã');
+  });
+
+  it('filters operational statuses and local date ranges accurately', () => {
+    const aberta = getStatusBadgeConfig('ABERTA');
+    const emAndamento = getStatusBadgeConfig('EM_ANDAMENTO');
+    expect(aberta.label).toBe('Aberta');
+    expect(emAndamento.label).toBe('Em Andamento');
+
+    const localSample = new Date(2026, 11, 2, 23, 30, 0); // Dec 2, 2026 23:30 local
+    expect(toLocalDateYMD(localSample)).toBe('2026-12-02');
+    expect(toLocalDateYMD('2026-12-02')).toBe('2026-12-02');
+
+    const ymd = toLocalDateYMD(localSample);
+    expect(matchesDateRange(ymd, '', '')).toBe(true);
+    expect(matchesDateRange(ymd, '2026-12-02', '2026-12-02')).toBe(true);
+    expect(matchesDateRange(ymd, '2026-12-01', '')).toBe(true);
+    expect(matchesDateRange(ymd, '', '2026-12-01')).toBe(false);
+    expect(matchesDateRange(ymd, '2026-12-03', '2026-12-10')).toBe(false);
+    expect(matchesDateRange(undefined, '2026-12-01', '2026-12-10')).toBe(false);
   });
 });

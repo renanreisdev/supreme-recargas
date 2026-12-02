@@ -13,14 +13,15 @@ import {
   X, 
   Phone, 
   QrCode,
-  MessageCircle 
+  MessageCircle,
+  Calendar
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { ServiceOrder, CompanySettings } from '@/types';
-import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig } from '@/lib/utils';
+import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, matchesDateRange, toLocalDateYMD } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,6 +30,8 @@ import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { DeliveryCheckoutModal } from '@/components/entradas/DeliveryCheckoutModal';
 import { ReopenOrderModal } from '@/components/entradas/ReopenOrderModal';
 import { DeleteOrderModal } from '@/components/entradas/DeleteOrderModal';
+
+type EntriesDatePreset = 'TODOS' | 'HOJE' | 'ONTEM' | '7_DIAS' | 'ESTE_MES' | 'CUSTOM';
 
 function EntriesListContent() {
   const searchParams = useSearchParams();
@@ -39,6 +42,9 @@ function EntriesListContent() {
   const [settings, setSettings] = useState<CompanySettings>(AppStore.getSettings(currentCompany.id));
   const [searchTerm, setSearchTerm] = useState(initialSearch);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'READY' | 'DELIVERED' | 'PROCESSING'>('ALL');
+  const [datePreset, setDatePreset] = useState<EntriesDatePreset>('TODOS');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
   
   // Modal selection states
   const [selectedOrderForDelivery, setSelectedOrderForDelivery] = useState<ServiceOrder | null>(null);
@@ -128,6 +134,35 @@ function EntriesListContent() {
     window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`, '_blank');
   };
 
+  const applyDatePreset = (preset: EntriesDatePreset) => {
+    setDatePreset(preset);
+    const today = new Date();
+    if (preset === 'TODOS') {
+      setStartDate('');
+      setEndDate('');
+    } else if (preset === 'HOJE') {
+      const d = toLocalDateYMD(today);
+      setStartDate(d);
+      setEndDate(d);
+    } else if (preset === 'ONTEM') {
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      const d = toLocalDateYMD(yesterday);
+      setStartDate(d);
+      setEndDate(d);
+    } else if (preset === '7_DIAS') {
+      const past7 = new Date();
+      past7.setDate(past7.getDate() - 7);
+      setStartDate(toLocalDateYMD(past7));
+      setEndDate(toLocalDateYMD(today));
+    } else if (preset === 'ESTE_MES') {
+      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
+      const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+      setStartDate(toLocalDateYMD(firstDay));
+      setEndDate(toLocalDateYMD(lastDay));
+    }
+  };
+
   // Filter Orders
   const filteredOrders = orders.filter(o => {
     if (statusFilter === 'READY') {
@@ -136,6 +171,10 @@ function EntriesListContent() {
       if (o.status !== 'ENTREGUE') return false;
     } else if (statusFilter === 'PROCESSING') {
       if (o.status === 'ENTREGUE' || o.status === 'CANCELADA') return false;
+    }
+
+    if (!matchesDateRange(o.opened_at || o.created_at, startDate, endDate)) {
+      return false;
     }
 
     if (!searchTerm.trim()) return true;
@@ -240,6 +279,83 @@ function EntriesListContent() {
           />
         </div>
       </div>
+
+      {/* Date Filter Bar */}
+      <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-3 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 mr-1">
+              <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Data de Abertura:</span>
+            </span>
+            {(['TODOS', 'HOJE', 'ONTEM', '7_DIAS', 'ESTE_MES'] as EntriesDatePreset[]).map(preset => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => applyDatePreset(preset)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                  datePreset === preset
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {preset === 'TODOS'
+                  ? 'Todo o Período'
+                  : preset === 'HOJE'
+                    ? 'Hoje'
+                    : preset === 'ONTEM'
+                      ? 'Ontem'
+                      : preset === '7_DIAS'
+                        ? 'Últimos 7 Dias'
+                        : 'Este Mês'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500">De:</span>
+              <Input
+                type="date"
+                value={startDate}
+                onChange={e => {
+                  setStartDate(e.target.value);
+                  setDatePreset('CUSTOM');
+                }}
+                className="h-8 text-xs rounded-xl w-36"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500">Até:</span>
+              <Input
+                type="date"
+                value={endDate}
+                onChange={e => {
+                  setEndDate(e.target.value);
+                  setDatePreset('CUSTOM');
+                }}
+                className="h-8 text-xs rounded-xl w-36"
+              />
+            </div>
+            {(startDate || endDate) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => applyDatePreset('TODOS')}
+                className="h-8 px-2.5 text-[11px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+              >
+                Limpar Data
+              </Button>
+            )}
+            {(statusFilter !== 'ALL' || startDate || endDate || searchTerm.trim()) && (
+              <Badge className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
+                Exibindo {filteredOrders.length} de {orders.length}
+              </Badge>
+            )}
+          </div>
+        </div>
+      </Card>
 
       {/* Orders List Table */}
       <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 overflow-hidden">

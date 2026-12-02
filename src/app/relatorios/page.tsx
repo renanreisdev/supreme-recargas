@@ -22,7 +22,17 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { ServiceOrderItem, ServiceOrder, Customer, PaymentMethod } from '@/types';
-import { formatCurrency, formatDate, formatDateTime, getPaymentMethodLabel, getPaymentStatusBadge, getResultBadgeConfig } from '@/lib/utils';
+import {
+  formatCurrency,
+  formatDate,
+  formatDateTime,
+  getPaymentMethodLabel,
+  getPaymentStatusBadge,
+  getResultBadgeConfig,
+  getStatusBadgeConfig,
+  matchesDateRange,
+  toLocalDateYMD
+} from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -46,6 +56,7 @@ export default function ReportsPage() {
   // Search & Filter
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [selectedPaymentStatus, setSelectedPaymentStatus] = useState<string>('');
+  const [selectedOperationalStatus, setSelectedOperationalStatus] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   const loadData = () => {
@@ -64,7 +75,7 @@ export default function ReportsPage() {
   const applyPreset = (preset: DatePreset) => {
     setDatePreset(preset);
     const today = new Date();
-    const formatDateInput = (d: Date) => d.toISOString().slice(0, 10);
+    const formatDateInput = (d: Date) => toLocalDateYMD(d);
 
     if (preset === 'TODOS') {
       setStartDate('');
@@ -103,11 +114,14 @@ export default function ReportsPage() {
   // Filtered Orders
   const filteredOrders = useMemo(() => {
     return orders.filter(o => {
-      const orderDateStr = (o.opened_at || o.created_at).slice(0, 10);
-      if (startDate && orderDateStr < startDate) return false;
-      if (endDate && orderDateStr > endDate) return false;
+      if (!matchesDateRange(o.opened_at || o.created_at, startDate, endDate)) return false;
       if (selectedCustomerId && o.customer_id !== selectedCustomerId) return false;
       if (selectedPaymentStatus && o.financial_status !== selectedPaymentStatus) return false;
+      if (selectedOperationalStatus === 'NAO_ENTREGUES') {
+        if (o.status === 'ENTREGUE' || o.status === 'CANCELADA') return false;
+      } else if (selectedOperationalStatus && o.status !== selectedOperationalStatus) {
+        return false;
+      }
 
       if (searchTerm) {
         const term = searchTerm.toLowerCase();
@@ -120,7 +134,7 @@ export default function ReportsPage() {
 
       return true;
     });
-  }, [orders, startDate, endDate, selectedCustomerId, selectedPaymentStatus, searchTerm]);
+  }, [orders, startDate, endDate, selectedCustomerId, selectedPaymentStatus, selectedOperationalStatus, searchTerm]);
 
   // Financial Metrics
   const totalRevenue = filteredOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
@@ -180,7 +194,7 @@ export default function ReportsPage() {
           ))}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div>
             <span className="text-[11px] text-slate-500 block mb-1 font-medium">Filtrar por Cliente:</span>
             <Select
@@ -198,6 +212,24 @@ export default function ReportsPage() {
           </div>
 
           <div>
+            <span className="text-[11px] text-slate-500 block mb-1 font-medium">Status Operacional:</span>
+            <Select
+              value={selectedOperationalStatus}
+              onChange={e => setSelectedOperationalStatus(e.target.value)}
+              className="h-10 text-xs rounded-xl"
+            >
+              <option value="">Todos os Status</option>
+              <option value="NAO_ENTREGUES">Em Aberto (Não Entregues)</option>
+              <option value="ABERTA">Aberta</option>
+              <option value="EM_ANDAMENTO">Em Andamento</option>
+              <option value="AGUARDANDO_APROVACAO">Aguardando Aprovação</option>
+              <option value="PRONTA">Pronta p/ Entrega</option>
+              <option value="ENTREGUE">Entregue</option>
+              <option value="CANCELADA">Cancelada</option>
+            </Select>
+          </div>
+
+          <div>
             <span className="text-[11px] text-slate-500 block mb-1 font-medium">Status de Pagamento:</span>
             <Select
               value={selectedPaymentStatus}
@@ -208,6 +240,7 @@ export default function ReportsPage() {
               <option value="PAGO">Pago</option>
               <option value="PAGO_PARCIAL">Pago Parcial</option>
               <option value="PENDENTE">Pendente</option>
+              <option value="ISENTO">Isento</option>
             </Select>
           </div>
 
@@ -284,7 +317,8 @@ export default function ReportsPage() {
                 <th className="py-3 px-4">Data</th>
                 <th className="py-3 px-4">Cliente</th>
                 <th className="py-3 px-4">Itens</th>
-                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4">Status Operacional</th>
+                <th className="py-3 px-4">Financeiro</th>
                 <th className="py-3 px-4 text-right">Valor Total</th>
                 <th className="py-3 px-4 text-right">Pago</th>
                 <th className="py-3 px-4 text-right">Saldo</th>
@@ -293,13 +327,14 @@ export default function ReportsPage() {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
               {filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={9} className="py-8 text-center text-slate-400">
                     Nenhum registro encontrado no período selecionado.
                   </td>
                 </tr>
               ) : (
                 filteredOrders.map(order => {
                   const rem = Math.max(0, order.total_amount - (order.paid_amount || 0));
+                  const opStatus = getStatusBadgeConfig(order.status);
                   return (
                     <tr key={order.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="py-3.5 px-4 font-mono font-bold text-emerald-600">
@@ -313,6 +348,11 @@ export default function ReportsPage() {
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400">
                         {order.items?.length || 0} item(ns)
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <Badge className={`${opStatus.className} text-[10px]`}>
+                          {opStatus.label}
+                        </Badge>
                       </td>
                       <td className="py-3.5 px-4">
                         <Badge className={`${getPaymentStatusBadge(order.financial_status).className} text-[10px]`}>
