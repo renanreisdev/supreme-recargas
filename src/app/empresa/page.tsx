@@ -57,7 +57,8 @@ import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { PresetCatalogWizard } from '@/components/presets/PresetCatalogWizard';
 import { SyncSettingsTab } from '@/components/empresa/SyncSettingsTab';
-import { Profile, UserRole, CompanySettings, PermissionGroup, Company, Plan, ReceiptCopyConfig } from '@/types';
+import { DirectPrintSettingsCard } from '@/components/empresa/DirectPrintSettingsCard';
+import { Profile, UserRole, CompanySettings, PermissionGroup, Company, Plan, ReceiptCopyConfig, PrintDispatchMode, DirectPrinterMode } from '@/types';
 import { toast } from '@/lib/toast';
 
 interface PermissionOption {
@@ -283,6 +284,14 @@ function CompanySettingsContent() {
   const [printDeliveryCopies, setPrintDeliveryCopies] = useState<0 | 1 | 2>(settings.print_delivery_copies ?? 1);
   const [autoPrintOnEntry, setAutoPrintOnEntry] = useState<boolean>(settings.auto_print_on_entry ?? true);
   const [autoPrintOnDelivery, setAutoPrintOnDelivery] = useState<boolean>(settings.auto_print_on_delivery ?? true);
+  const [printDispatchMode, setPrintDispatchMode] = useState<PrintDispatchMode>(settings.print_dispatch_mode || 'BROWSER');
+  const [directPrintOnButtonClick, setDirectPrintOnButtonClick] = useState<boolean>(settings.direct_print_on_button_click ?? false);
+  const [allowPerTerminalPrinter, setAllowPerTerminalPrinter] = useState<boolean>(settings.allow_per_terminal_printer ?? true);
+  const [defaultPrinterMode, setDefaultPrinterMode] = useState<DirectPrinterMode>(settings.default_printer_mode || 'ESC_POS_NETWORK');
+  const [defaultPrinterName, setDefaultPrinterName] = useState<string>(settings.default_printer_name || '');
+  const [defaultPrinterHost, setDefaultPrinterHost] = useState<string>(settings.default_printer_host || '');
+  const [defaultPrinterPort, setDefaultPrinterPort] = useState<string>(String(settings.default_printer_port ?? 9100));
+  const [printerAutoCut, setPrinterAutoCut] = useState<boolean>(settings.printer_auto_cut ?? true);
   const [showPricesOnReceipt, setShowPricesOnReceipt] = useState<boolean>(settings.show_prices_on_receipt ?? true);
   const [showQrCodeOnReceipt, setShowQrCodeOnReceipt] = useState<boolean>(settings.show_qr_code_on_receipt ?? true);
   const [showChecklistOnReceipt, setShowChecklistOnReceipt] = useState<boolean>(settings.show_checklist_on_receipt ?? true);
@@ -364,6 +373,14 @@ function CompanySettingsContent() {
     setPrintDeliveryCopies(sets.print_delivery_copies ?? 1);
     setAutoPrintOnEntry(sets.auto_print_on_entry ?? true);
     setAutoPrintOnDelivery(sets.auto_print_on_delivery ?? true);
+    setPrintDispatchMode(sets.print_dispatch_mode || 'BROWSER');
+    setDirectPrintOnButtonClick(sets.direct_print_on_button_click ?? false);
+    setAllowPerTerminalPrinter(sets.allow_per_terminal_printer ?? true);
+    setDefaultPrinterMode(sets.default_printer_mode || 'ESC_POS_NETWORK');
+    setDefaultPrinterName(sets.default_printer_name || '');
+    setDefaultPrinterHost(sets.default_printer_host || '');
+    setDefaultPrinterPort(String(sets.default_printer_port ?? 9100));
+    setPrinterAutoCut(sets.printer_auto_cut ?? true);
     setShowPricesOnReceipt(sets.show_prices_on_receipt ?? true);
     setShowQrCodeOnReceipt(sets.show_qr_code_on_receipt ?? true);
     setShowChecklistOnReceipt(sets.show_checklist_on_receipt ?? true);
@@ -487,6 +504,14 @@ function CompanySettingsContent() {
       print_delivery_copies: printDeliveryCopies,
       auto_print_on_entry: autoPrintOnEntry,
       auto_print_on_delivery: autoPrintOnDelivery,
+      print_dispatch_mode: printDispatchMode,
+      direct_print_on_button_click: directPrintOnButtonClick,
+      allow_per_terminal_printer: allowPerTerminalPrinter,
+      default_printer_mode: defaultPrinterMode,
+      default_printer_name: defaultPrinterName.trim(),
+      default_printer_host: defaultPrinterHost.trim(),
+      default_printer_port: Number(defaultPrinterPort) || 9100,
+      printer_auto_cut: printerAutoCut,
       show_prices_on_receipt: copy1Config.show_prices,
       show_qr_code_on_receipt: copy1Config.show_qr_code || copy2Config.show_qr_code,
       show_checklist_on_receipt: copy1Config.show_checklist,
@@ -2221,6 +2246,28 @@ function CompanySettingsContent() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
               {/* LEFT COLUMN: Controls & Preferences (7 Cols) */}
               <form onSubmit={handleSavePrinting} className="lg:col-span-7 space-y-5">
+                {/* 0. Impressora Padrão & Impressão Direta Sem Ctrl+P */}
+                <DirectPrintSettingsCard
+                  settings={settings}
+                  printerPaperWidth={printerPaperWidth}
+                  printDispatchMode={printDispatchMode}
+                  onChangePrintDispatchMode={setPrintDispatchMode}
+                  directPrintOnButtonClick={directPrintOnButtonClick}
+                  onChangeDirectPrintOnButtonClick={setDirectPrintOnButtonClick}
+                  allowPerTerminalPrinter={allowPerTerminalPrinter}
+                  onChangeAllowPerTerminalPrinter={setAllowPerTerminalPrinter}
+                  defaultPrinterMode={defaultPrinterMode}
+                  onChangeDefaultPrinterMode={setDefaultPrinterMode}
+                  defaultPrinterName={defaultPrinterName}
+                  onChangeDefaultPrinterName={setDefaultPrinterName}
+                  defaultPrinterHost={defaultPrinterHost}
+                  onChangeDefaultPrinterHost={setDefaultPrinterHost}
+                  defaultPrinterPort={defaultPrinterPort}
+                  onChangeDefaultPrinterPort={setDefaultPrinterPort}
+                  printerAutoCut={printerAutoCut}
+                  onChangePrinterAutoCut={setPrinterAutoCut}
+                />
+
                 {/* 1. Formato da Bobina & Tipografia */}
                 <div className="p-4 bg-slate-50 dark:bg-slate-900/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
                   <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -2388,8 +2435,16 @@ function CompanySettingsContent() {
                         className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
                       />
                       <div>
-                        <span className="text-slate-900 dark:text-slate-100">Disparar janela de impressão imediatamente ao gerar nova OS no Balcão</span>
-                        <p className="text-[10px] text-slate-400 font-normal">Abre o diálogo de impressão do navegador assim que a comanda for criada.</p>
+                        <span className="text-slate-900 dark:text-slate-100">
+                          {printDispatchMode === 'HUB_DIRECT'
+                            ? 'Imprimir automaticamente ao gerar nova OS no Balcão (Direto / Sem Ctrl+P)'
+                            : 'Disparar janela de impressão imediatamente ao gerar nova OS no Balcão'}
+                        </span>
+                        <p className="text-[10px] text-slate-400 font-normal">
+                          {printDispatchMode === 'HUB_DIRECT'
+                            ? 'Envia a comanda direto para a impressora configurada assim que finalizar a entrada (com fallback para navegador se o Hub estiver offline).'
+                            : 'Abre o diálogo de impressão do navegador assim que a comanda for criada.'}
+                        </p>
                       </div>
                     </label>
 
@@ -2401,8 +2456,16 @@ function CompanySettingsContent() {
                         className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
                       />
                       <div>
-                        <span className="text-slate-900 dark:text-slate-100">Disparar janela de impressão automaticamente na Finalização & Baixa</span>
-                        <p className="text-[10px] text-slate-400 font-normal">Abre o diálogo de impressão do comprovante ao confirmar o pagamento e entrega.</p>
+                        <span className="text-slate-900 dark:text-slate-100">
+                          {printDispatchMode === 'HUB_DIRECT'
+                            ? 'Imprimir automaticamente na Finalização & Baixa (Direto / Sem Ctrl+P)'
+                            : 'Disparar janela de impressão automaticamente na Finalização & Baixa'}
+                        </span>
+                        <p className="text-[10px] text-slate-400 font-normal">
+                          {printDispatchMode === 'HUB_DIRECT'
+                            ? 'Envia o comprovante direto para a impressora configurada ao confirmar o pagamento e entrega.'
+                            : 'Abre o diálogo de impressão do comprovante ao confirmar o pagamento e entrega.'}
+                        </p>
                       </div>
                     </label>
                   </div>

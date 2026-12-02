@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 
 type HubConfig struct {
 	TenantID    string `json:"tenantId"`
@@ -734,6 +734,12 @@ func (h *HubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleMutate(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/sync/stream":
 		h.handleStream(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/printers":
+		h.handleListPrinters(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/print":
+		h.handlePrint(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/print/test":
+		h.handlePrintTest(w, r)
 	default:
 		sendJSON(w, r, http.StatusNotFound, map[string]any{"ok": false, "error": "Endpoint nao encontrado"})
 	}
@@ -912,6 +918,7 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version":           appVersion,
 		"engine":            "go-native",
 		"paired":            paired,
+		"printingSupported": true,
 		"tenantId":          cfg.TenantID,
 		"companyName":       cfg.CompanyName,
 		"port":              cfg.Port,

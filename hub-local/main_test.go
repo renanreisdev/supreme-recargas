@@ -5,12 +5,16 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHubNativeFlowPairingAuthSequenceAndTLS(t *testing.T) {
@@ -171,5 +175,148 @@ func TestHubNativeFlowPairingAuthSequenceAndTLS(t *testing.T) {
 	remoteHTML := recRemotePage.Body.String()
 	if strings.Contains(remoteHTML, "Configurar / Alterar Token") || strings.Contains(remoteHTML, "tok_novo") {
 		t.Fatalf("expected remote status page NOT to expose token or form")
+	}
+}
+
+func TestHubDirectPrintingEscPosNetworkAndAuth(t *testing.T) {
+	tmpDir := t.TempDir()
+	hub, err := newHubServer(tmpDir)
+	if err != nil {
+		t.Fatalf("newHubServer failed: %v", err)
+	}
+
+	// Pair Hub first
+	pairReq := httptest.NewRequest(http.MethodPost, "/api/pair", bytes.NewBufferString(`{"tenantId":"t-print","companyName":"WorkPrint","token":"tok_print"}`))
+	pairReq.RemoteAddr = "127.0.0.1:50000"
+	pairRec := httptest.NewRecorder()
+	hub.ServeHTTP(pairRec, pairReq)
+	if pairRec.Code != http.StatusOK {
+		t.Fatalf("pair failed: %d", pairRec.Code)
+	}
+
+	// 1. Verify CP850 accent encoding
+	cp := encodeCP850("Recarga & Verificação Nº 1º")
+	if len(cp) == 0 || !bytes.Contains(cp, []byte{0x87, 0xC6}) { // ç=0x87, ã=0xC6
+		t.Fatalf("expected CP850 encoding for ç and ã, got %x", cp)
+	}
+
+	// 2. Verify ESC/POS builder for 80mm & 58mm, QR code & cut bytes
+	doc := PrintDocumentPayload{
+		OrderNumber: "2026-000099",
+		DocType:     "entry",
+		Copies: []PrintCopyPayload{
+			{
+				CopyNumber:     1,
+				BannerTitle:    "1ª VIA - OFICINA",
+				CompanyName:    "WorkPrint",
+				OrderNumber:    "2026-000099",
+				OrderDateLabel: "Data:",
+				OrderDateValue: "02/12/2026 16:30",
+				CustomerName:   "João da Silva",
+				Items: []PrintCopyItem{
+					{Title: "#1 HP 664 Preto XL", Total: "R$ 40,00", Services: []string{"Recarga (R$ 40,00)"}},
+				},
+				ShowPrices:    true,
+				SubtotalText:  "R$ 40,00",
+				SurchargeText: "R$ 10,00",
+				TotalLabel:    "VALOR TOTAL:",
+				TotalText:     "R$ 50,00",
+				QRUrl:         "https://agilos.supremeapps.com.br/acompanhar/TRK99",
+				TrackingToken: "TRK99",
+			},
+		},
+	}
+	esc80 := buildEscPosReceipt(doc, 80, true)
+	if !bytes.Contains(esc80, []byte("WORKPRINT")) || !bytes.Contains(esc80, []byte("Taxa Extra:")) {
+		t.Fatalf("expected company name and surcharge line in ESC/POS bytes")
+	}
+	if !bytes.Contains(esc80, []byte{0x1D, 0x28, 0x6B}) { // GS ( k QR Code
+		t.Fatalf("expected native ESC/POS QR code command bytes")
+	}
+	if !bytes.Contains(esc80, []byte{0x1D, 0x56, 0x42, 0x03}) { // GS V 66 3 auto cut
+		t.Fatalf("expected auto-cut command bytes")
+	}
+	esc58 := buildEscPosReceipt(doc, 58, false)
+	if bytes.Contains(esc58, []byte{0x1D, 0x56, 0x42, 0x03}) {
+		t.Fatalf("did not expect auto-cut bytes when autoCut=false")
+	}
+
+	// 3. Auth check on GET /api/printers
+	unauthPrinters := httptest.NewRequest(http.MethodGet, "/api/printers", nil)
+	recUnauth := httptest.NewRecorder()
+	hub.ServeHTTP(recUnauth, unauthPrinters)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token on /api/printers, got %d", recUnauth.Code)
+	}
+
+	authPrinters := httptest.NewRequest(http.MethodGet, "/api/printers", nil)
+	authPrinters.Header.Set("X-AgilOS-Token", "tok_print")
+	recAuth := httptest.NewRecorder()
+	hub.ServeHTTP(recAuth, authPrinters)
+	if recAuth.Code != http.StatusOK {
+		t.Fatalf("expected 200 with token on /api/printers, got %d (%s)", recAuth.Code, recAuth.Body.String())
+	}
+
+	// 4. Real loopback TCP raw printer server for POST /api/print and POST /api/print/test
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen failed: %v", err)
+	}
+	defer ln.Close()
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	var tcpPort int
+	_, _ = fmt.Sscanf(portStr, "%d", &tcpPort)
+
+	receivedCh := make(chan []byte, 4)
+	go func() {
+		for {
+			c, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				b, _ := io.ReadAll(conn)
+				receivedCh <- b
+			}(c)
+		}
+	}()
+
+	reqPayload, _ := json.Marshal(PrintRequest{
+		Mode:         "ESC_POS_NETWORK",
+		NetworkHost:  "127.0.0.1",
+		NetworkPort:  tcpPort,
+		PaperWidthMm: 80,
+		Document:     doc,
+	})
+	reqPrint := httptest.NewRequest(http.MethodPost, "/api/print", bytes.NewReader(reqPayload))
+	reqPrint.Header.Set("X-AgilOS-Token", "tok_print")
+	recPrint := httptest.NewRecorder()
+	hub.ServeHTTP(recPrint, reqPrint)
+	if recPrint.Code != http.StatusOK {
+		t.Fatalf("expected 200 from POST /api/print, got %d (%s)", recPrint.Code, recPrint.Body.String())
+	}
+	gotBytes := <-receivedCh
+	if !bytes.Contains(gotBytes, []byte("2026-000099")) || !bytes.Contains(gotBytes, []byte("TRK99")) {
+		t.Fatalf("expected raw ESC/POS stream on TCP socket to contain order number and tracking token")
+	}
+
+	testPayload, _ := json.Marshal(PrintRequest{
+		Mode:         "ESC_POS_NETWORK",
+		NetworkHost:  "127.0.0.1",
+		NetworkPort:  tcpPort,
+		PaperWidthMm: 80,
+	})
+	reqTest := httptest.NewRequest(http.MethodPost, "/api/print/test", bytes.NewReader(testPayload))
+	reqTest.Header.Set("X-AgilOS-Token", "tok_print")
+	recTest := httptest.NewRecorder()
+	hub.ServeHTTP(recTest, reqTest)
+	if recTest.Code != http.StatusOK {
+		t.Fatalf("expected 200 from POST /api/print/test, got %d (%s)", recTest.Code, recTest.Body.String())
+	}
+	testBytes := <-receivedCh
+	if !bytes.Contains(testBytes, []byte("TESTE DE IMPRESS")) {
+		t.Fatalf("expected test print payload on TCP socket")
 	}
 }

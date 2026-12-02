@@ -767,8 +767,18 @@ export interface CompanySettings {
   print_delivery_copies?: 0 | 1 | 2; // 0 = Não imprime, 1 = 1 via (Recibo Cliente), 2 = 2 vias (Loja + Cliente)
 
   // Automações de Disparo de Impressão:
-  auto_print_on_entry?: boolean; // Disparar diálogo de impressão automaticamente ao abrir OS
-  auto_print_on_delivery?: boolean; // Disparar diálogo de impressão automaticamente na entrega/baixa
+  auto_print_on_entry?: boolean; // Disparar impressão automaticamente ao abrir OS
+  auto_print_on_delivery?: boolean; // Disparar impressão automaticamente na entrega/baixa
+
+  // Impressão Direta & Impressora Padrão (via AgilOS-Hub v1.2+):
+  print_dispatch_mode?: PrintDispatchMode;
+  direct_print_on_button_click?: boolean;
+  allow_per_terminal_printer?: boolean;
+  default_printer_mode?: DirectPrinterMode;
+  default_printer_name?: string;
+  default_printer_host?: string;
+  default_printer_port?: number;
+  printer_auto_cut?: boolean;
 
   // Elementos e Seções Visíveis no Cupom:
   show_prices_on_receipt: boolean; // Exibir valores dos serviços e total
@@ -812,6 +822,27 @@ export interface CompanySettings {
 
 export type ServiceChangeDisplayMode = 'REPLACE' | 'KEEP_CANCELLED';
 
+export type PrintDispatchMode = 'BROWSER' | 'HUB_DIRECT';
+export type DirectPrinterMode = 'ESC_POS_NETWORK' | 'ESC_POS_WINDOWS' | 'WINDOWS_GDI';
+
+export interface HubPrinterInfo {
+  name: string;
+  isDefault?: boolean;
+  isNetwork?: boolean;
+  isShared?: boolean;
+  serverName?: string;
+}
+
+export interface TerminalPrinterConfig {
+  enabled: boolean;
+  mode: DirectPrinterMode;
+  printerName?: string;
+  networkHost?: string;
+  networkPort?: number;
+  paperWidthMm?: 58 | 80;
+  autoCut?: boolean;
+}
+
 export type SyncOperationMode = 'CLOUD_ONLY' | 'HYBRID_LAN_HUB';
 
 export interface TerminalSyncConfig {
@@ -826,6 +857,7 @@ export interface LanHubHealthStatus {
   version?: string;
   engine?: string;
   paired?: boolean;
+  printingSupported?: boolean;
   tenantId?: string;
   companyName?: string;
   port?: number;

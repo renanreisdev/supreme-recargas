@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { 
   Printer, 
@@ -15,24 +15,38 @@ import {
   FileCheck,
   Tag,
   Settings,
-  ChevronLeft
+  ChevronLeft,
+  Monitor,
+  Zap,
+  RefreshCw
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore, resolveReceiptCopyConfig } from '@/lib/store';
-import { ServiceOrder, ReceiptCopyConfig } from '@/types';
+import {
+  fetchHubPrinters,
+  getTerminalPrinterConfig,
+  printServiceOrderDirect,
+  resolveEffectivePrinterConfig,
+  saveTerminalPrinterConfig,
+  sendTestPrintToHub
+} from '@/lib/direct-print';
+import { ServiceOrder, ReceiptCopyConfig, HubPrinterInfo, TerminalPrinterConfig, DirectPrinterMode } from '@/types';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import { toast } from '@/lib/toast';
 
 function ThermalPrintContent() {
   const searchParams = useSearchParams();
   const orderIdParam = searchParams.get('orderId') || searchParams.get('entry');
   const typeParam = searchParams.get('type') as 'entry' | 'delivery' | 'label' | null;
   const copiesParam = searchParams.get('copies');
+  const autoprintParam = searchParams.get('autoprint') === '1';
   const { currentCompany, hasPermission } = useAuth();
 
   const [settings, setSettings] = useState(() => AppStore.getSettings(currentCompany.id));
@@ -53,6 +67,11 @@ function ThermalPrintContent() {
   );
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [isDirectPrinting, setIsDirectPrinting] = useState(false);
+  const [showLocalPrinterPanel, setShowLocalPrinterPanel] = useState(false);
+  const [localPrinterCfg, setLocalPrinterCfg] = useState<TerminalPrinterConfig>(() => getTerminalPrinterConfig());
+  const [hubPrinters, setHubPrinters] = useState<HubPrinterInfo[]>([]);
+  const hasAutoPrintedRef = useRef(false);
 
   useEffect(() => {
     const syncData = () => {
@@ -98,6 +117,54 @@ function ThermalPrintContent() {
         .catch(err => console.error('Erro ao gerar QR Code:', err));
     }
   }, [currentOrder]);
+
+  useEffect(() => {
+    if (!autoprintParam || hasAutoPrintedRef.current || !currentOrder) return;
+    const c1 = resolveReceiptCopyConfig(settings, 1);
+    const c2 = resolveReceiptCopyConfig(settings, 2);
+    const needsQr = c1?.show_qr_code || c2?.show_qr_code;
+    if (needsQr && !qrCodeDataUrl && documentType !== 'label') return;
+    hasAutoPrintedRef.current = true;
+    const timer = setTimeout(() => {
+      window.print();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [autoprintParam, currentOrder, qrCodeDataUrl, documentType, settings]);
+
+  const effectiveTarget = resolveEffectivePrinterConfig(settings);
+
+  const handleLoadHubPrinters = async () => {
+    const res = await fetchHubPrinters(settings);
+    if (res.ok) {
+      setHubPrinters(res.printers);
+      toast.success(`${res.printers.length} impressora(s) encontrada(s) no Hub.`);
+    } else if (res.error) {
+      toast.warning(res.error);
+    }
+  };
+
+  const handleDirectPrintNow = async () => {
+    if (!currentOrder) return;
+    if (documentType === 'label') {
+      toast.info('Etiquetas individuais usam a impressão do navegador.');
+      window.print();
+      return;
+    }
+    setIsDirectPrinting(true);
+    try {
+      const res = await printServiceOrderDirect(currentOrder, currentCompany, settings, {
+        docType: documentType === 'delivery' ? 'delivery' : 'entry',
+        copies: printCopies
+      });
+      if (res.ok) {
+        toast.success(`Comanda #${currentOrder.order_number} impressa direto em ${res.target || 'impressora padrão'}!`);
+      } else {
+        toast.error(res.error || 'Falha ao imprimir direto no Hub.');
+      }
+    } finally {
+      setIsDirectPrinting(false);
+    }
+  };
 
   const handleTriggerPrint = () => {
     window.print();
@@ -446,20 +513,37 @@ function ThermalPrintContent() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Link href="/empresa?tab=impressao">
                 <Button variant="outline" size="sm" className="text-xs font-bold gap-1.5 h-9 rounded-xl">
                   <Settings className="w-3.5 h-3.5" />
-                  <span>Configurar 1ª e 2ª Via</span>
+                  <span>Configurar Impressão</span>
                 </Button>
               </Link>
 
+              {settings.print_dispatch_mode === 'HUB_DIRECT' && documentType !== 'label' && (
+                <Button
+                  type="button"
+                  onClick={() => void handleDirectPrintNow()}
+                  disabled={isDirectPrinting}
+                  className="bg-emerald-600 hover:bg-emerald-700 font-bold text-white text-xs gap-2 shadow-md h-9 px-4 rounded-xl"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>{isDirectPrinting ? 'Imprimindo...' : 'Imprimir Direto (Sem Ctrl+P)'}</span>
+                </Button>
+              )}
+
               <Button
                 onClick={handleTriggerPrint}
-                className="bg-emerald-600 hover:bg-emerald-700 font-bold text-white text-xs gap-2 shadow-md h-9 px-4 rounded-xl"
+                variant={settings.print_dispatch_mode === 'HUB_DIRECT' && documentType !== 'label' ? 'outline' : 'default'}
+                className={
+                  settings.print_dispatch_mode === 'HUB_DIRECT' && documentType !== 'label'
+                    ? 'font-bold text-xs gap-2 h-9 px-3 rounded-xl'
+                    : 'bg-emerald-600 hover:bg-emerald-700 font-bold text-white text-xs gap-2 shadow-md h-9 px-4 rounded-xl'
+                }
               >
                 <Printer className="w-4 h-4" />
-                <span>Imprimir Agora (Ctrl+P)</span>
+                <span>{settings.print_dispatch_mode === 'HUB_DIRECT' ? 'Navegador (Ctrl+P)' : 'Imprimir Agora (Ctrl+P)'}</span>
               </Button>
             </div>
           </div>
@@ -547,6 +631,131 @@ function ThermalPrintContent() {
               </Select>
             </div>
           </div>
+
+          {settings.print_dispatch_mode === 'HUB_DIRECT' && (
+            <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200">
+                  <Monitor className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Impressora ativa: <strong>{effectiveTarget.label}</strong>{' '}
+                    <span className="text-[10px] opacity-80">
+                      ({effectiveTarget.source === 'TERMINAL' ? 'Personalizada deste PC' : 'Padrão da Empresa'})
+                    </span>
+                  </span>
+                </div>
+
+                {settings.allow_per_terminal_printer !== false && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !showLocalPrinterPanel;
+                      setShowLocalPrinterPanel(next);
+                      if (next && hubPrinters.length === 0) {
+                        void handleLoadHubPrinters();
+                      }
+                    }}
+                    className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
+                  >
+                    {showLocalPrinterPanel ? 'Ocultar ajuste local' : 'Escolher Impressora Deste PC'}
+                  </button>
+                )}
+              </div>
+
+              {showLocalPrinterPanel && settings.allow_per_terminal_printer !== false && (
+                <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-800/60 space-y-2.5">
+                  <label className="flex items-center gap-2 font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={localPrinterCfg.enabled}
+                      onChange={e => setLocalPrinterCfg(saveTerminalPrinterConfig({ enabled: e.target.checked }))}
+                      className="w-4 h-4 rounded text-emerald-600"
+                    />
+                    <span>Usar impressora própria neste computador</span>
+                  </label>
+
+                  {localPrinterCfg.enabled && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <Select
+                        value={localPrinterCfg.mode}
+                        onChange={e => setLocalPrinterCfg(saveTerminalPrinterConfig({ mode: e.target.value as DirectPrinterMode }))}
+                        className="text-xs rounded-xl bg-white dark:bg-slate-900"
+                      >
+                        <option value="ESC_POS_NETWORK">Térmica Rede (IP:9100)</option>
+                        <option value="ESC_POS_WINDOWS">Térmica Windows (RAW)</option>
+                        <option value="WINDOWS_GDI">Impressora Windows (A4/Geral)</option>
+                      </Select>
+
+                      {localPrinterCfg.mode === 'ESC_POS_NETWORK' ? (
+                        <>
+                          <Input
+                            value={localPrinterCfg.networkHost || ''}
+                            onChange={e => setLocalPrinterCfg(saveTerminalPrinterConfig({ networkHost: e.target.value }))}
+                            placeholder="IP Ex: 192.168.1.50"
+                            className="text-xs rounded-xl font-mono bg-white dark:bg-slate-900"
+                          />
+                          <div className="flex gap-1.5">
+                            <Input
+                              type="number"
+                              value={localPrinterCfg.networkPort || 9100}
+                              onChange={e => setLocalPrinterCfg(saveTerminalPrinterConfig({ networkPort: Number(e.target.value) || 9100 }))}
+                              className="text-xs rounded-xl font-mono w-24 bg-white dark:bg-slate-900"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void sendTestPrintToHub(settings).then(r => r.ok ? toast.success('Teste enviado!') : toast.error(r.error || 'Erro'))}
+                              className="text-[11px] font-bold rounded-xl"
+                            >
+                              Testar
+                            </Button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="sm:col-span-2 flex gap-1.5">
+                            {hubPrinters.length > 0 ? (
+                              <Select
+                                value={localPrinterCfg.printerName || ''}
+                                onChange={e => setLocalPrinterCfg(saveTerminalPrinterConfig({ printerName: e.target.value }))}
+                                className="text-xs rounded-xl flex-1 bg-white dark:bg-slate-900"
+                              >
+                                <option value="">-- Selecione a impressora --</option>
+                                {hubPrinters.map(p => (
+                                  <option key={p.name} value={p.name}>
+                                    {p.name}
+                                    {p.isDefault ? ' (Padrão)' : ''}
+                                  </option>
+                                ))}
+                              </Select>
+                            ) : (
+                              <Input
+                                value={localPrinterCfg.printerName || ''}
+                                onChange={e => setLocalPrinterCfg(saveTerminalPrinterConfig({ printerName: e.target.value }))}
+                                placeholder="Nome da impressora no Windows..."
+                                className="text-xs rounded-xl flex-1 bg-white dark:bg-slate-900"
+                              />
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void handleLoadHubPrinters()}
+                              title="Atualizar lista de impressoras do Hub"
+                              className="rounded-xl px-2.5"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {currentOrder && (
             <div className="p-3 bg-purple-50/60 dark:bg-purple-950/30 rounded-xl border border-purple-200/60 dark:border-purple-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">

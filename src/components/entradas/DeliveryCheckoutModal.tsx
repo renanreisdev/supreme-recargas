@@ -12,8 +12,9 @@ import {
   Banknote,
   PlusCircle
 } from 'lucide-react';
-import { ServiceOrder, PaymentMethod, Profile } from '@/types';
+import { ServiceOrder, PaymentMethod, Profile, Company } from '@/types';
 import { AppStore } from '@/lib/store';
+import { dispatchOrderPrint } from '@/lib/direct-print';
 import { formatCurrency } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -33,6 +34,7 @@ export interface DeliveryCheckoutModalProps {
   canAdjustItemServices?: boolean;
   autoPrintOnDelivery?: boolean;
   printDeliveryCopies?: number;
+  company?: Company;
 }
 
 export function DeliveryCheckoutModal({
@@ -45,7 +47,8 @@ export function DeliveryCheckoutModal({
   canApplyDiscount,
   canAdjustItemServices = false,
   autoPrintOnDelivery = false,
-  printDeliveryCopies = 1
+  printDeliveryCopies = 1,
+  company
 }: DeliveryCheckoutModalProps) {
   const [activeOrder, setActiveOrder] = useState<ServiceOrder | null>(order);
   const [receiverName, setReceiverName] = useState('');
@@ -225,7 +228,7 @@ export function DeliveryCheckoutModal({
       const deliveredId = currentOrder.id;
       const orderNum = currentOrder.order_number;
 
-      AppStore.deliverServiceOrder(deliveredId, {
+      const deliveredOrder = AppStore.deliverServiceOrder(deliveredId, {
         receiver_name: receiverName.trim(),
         receiver_document: receiverDoc.trim(),
         receiver_relation: receiverRelation,
@@ -244,7 +247,17 @@ export function DeliveryCheckoutModal({
       onClose();
 
       if (autoPrintOnDelivery && printDeliveryCopies !== 0) {
-        window.open(`/impressao?orderId=${deliveredId}&type=delivery&copies=${printDeliveryCopies || 1}`, '_blank');
+        const latestSettings = AppStore.getSettings(currentOrder.tenant_id);
+        const resolvedCompany =
+          company ||
+          AppStore.getCompany(currentOrder.tenant_id) ||
+          ({ id: currentOrder.tenant_id, trade_name: 'Agil OS', corporate_name: 'Agil OS', cnpj: '', phone: '', email: '', is_active: true, created_at: '', updated_at: '' } as Company);
+        const copies = (printDeliveryCopies === 2 ? 2 : 1) as 1 | 2;
+        void dispatchOrderPrint(deliveredOrder, resolvedCompany, latestSettings, {
+          docType: 'delivery',
+          copies,
+          trigger: 'auto'
+        });
       }
     } catch (err: any) {
       toast.error(err?.message || 'Ocorreu um erro inesperado ao salvar a entrega.');

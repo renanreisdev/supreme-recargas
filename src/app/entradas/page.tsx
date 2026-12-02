@@ -18,6 +18,7 @@ import {
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
+import { dispatchOrderPrint } from '@/lib/direct-print';
 import { ServiceOrder, CompanySettings } from '@/types';
 import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
@@ -360,16 +361,35 @@ function EntriesListContent() {
                           </Button>
                         )}
 
-                        <Link href={`/impressao?orderId=${order.id}&type=${isDelivered ? 'delivery' : 'entry'}&copies=${isDelivered ? (settings.print_delivery_copies || 1) : (settings.print_entry_copies || 2)}`}>
+                        {settings.print_dispatch_mode === 'HUB_DIRECT' && settings.direct_print_on_button_click ? (
                           <Button
                             size="sm"
                             variant="outline"
-                            className="text-xs h-8 rounded-xl px-2 text-slate-600 dark:text-slate-300 hover:text-emerald-600"
-                            title={isDelivered ? 'Imprimir Comprovante de Entrega' : 'Imprimir Comanda'}
+                            onClick={() => {
+                              const copies = (isDelivered ? (settings.print_delivery_copies || 1) : (settings.print_entry_copies || 2)) === 2 ? 2 : 1;
+                              void dispatchOrderPrint(order, currentCompany, settings, {
+                                docType: isDelivered ? 'delivery' : 'entry',
+                                copies: copies as 1 | 2,
+                                trigger: 'button'
+                              });
+                            }}
+                            className="text-xs h-8 rounded-xl px-2 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                            title={isDelivered ? 'Imprimir Direto (Comprovante de Entrega)' : 'Imprimir Direto (Comanda)'}
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </Button>
-                        </Link>
+                        ) : (
+                          <Link href={`/impressao?orderId=${order.id}&type=${isDelivered ? 'delivery' : 'entry'}&copies=${isDelivered ? (settings.print_delivery_copies || 1) : (settings.print_entry_copies || 2)}`}>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-xs h-8 rounded-xl px-2 text-slate-600 dark:text-slate-300 hover:text-emerald-600"
+                              title={isDelivered ? 'Imprimir Comprovante de Entrega' : 'Imprimir Comanda'}
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                            </Button>
+                          </Link>
+                        )}
 
                         <Link href={`/acompanhar/${order.tracking_token}`} target="_blank">
                           <Button
@@ -427,6 +447,7 @@ function EntriesListContent() {
         canAdjustItemServices={canAdjustItemServices}
         autoPrintOnDelivery={settings.auto_print_on_delivery}
         printDeliveryCopies={settings.print_delivery_copies}
+        company={currentCompany}
       />
 
       {/* Modular Reopen Order Modal */}

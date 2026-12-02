@@ -1468,6 +1468,14 @@ export const MOCK_COMPANY_SETTINGS: CompanySettings = {
   print_delivery_copies: 1, // Por padrão: 1 via na entrega (Comprovante do Cliente)
   auto_print_on_entry: true,
   auto_print_on_delivery: true,
+  print_dispatch_mode: 'BROWSER',
+  direct_print_on_button_click: false,
+  allow_per_terminal_printer: true,
+  default_printer_mode: 'ESC_POS_NETWORK',
+  default_printer_name: '',
+  default_printer_host: '',
+  default_printer_port: 9100,
+  printer_auto_cut: true,
   show_prices_on_receipt: true,
   show_qr_code_on_receipt: true,
   show_checklist_on_receipt: true,
@@ -5974,6 +5982,14 @@ export class AppStore {
         require_technician_on_entry: updated.require_technician_on_entry,
         auto_print_on_entry: updated.auto_print_on_entry,
         auto_print_on_delivery: updated.auto_print_on_delivery,
+        print_dispatch_mode: updated.print_dispatch_mode || 'BROWSER',
+        direct_print_on_button_click: updated.direct_print_on_button_click ?? false,
+        allow_per_terminal_printer: updated.allow_per_terminal_printer ?? true,
+        default_printer_mode: updated.default_printer_mode || 'ESC_POS_NETWORK',
+        default_printer_name: updated.default_printer_name ?? null,
+        default_printer_host: updated.default_printer_host ?? null,
+        default_printer_port: updated.default_printer_port ?? 9100,
+        printer_auto_cut: updated.printer_auto_cut ?? true,
         print_entry_copies: updated.print_entry_copies,
         print_delivery_copies: updated.print_delivery_copies,
         printer_paper_width: updated.printer_paper_width,
@@ -6059,6 +6075,24 @@ export class AppStore {
     }
     if (updates.auto_print_on_delivery !== undefined && updates.auto_print_on_delivery !== old.auto_print_on_delivery) {
       diffs.push(`Disparo automático na entrega: ${updates.auto_print_on_delivery ? 'Ativado' : 'Desativado'}`);
+    }
+    if (updates.print_dispatch_mode !== undefined && updates.print_dispatch_mode !== old.print_dispatch_mode) {
+      diffs.push(`Destino de impressão: ${updates.print_dispatch_mode === 'HUB_DIRECT' ? 'Direta via AgilOS-Hub (Sem Ctrl+P)' : 'Navegador (Ctrl+P)'}`);
+    }
+    if (updates.allow_per_terminal_printer !== undefined && updates.allow_per_terminal_printer !== old.allow_per_terminal_printer) {
+      diffs.push(`Escopo de impressora: ${updates.allow_per_terminal_printer ? 'Permite sobrescrita por PC' : 'Única para toda a empresa'}`);
+    }
+    if (updates.direct_print_on_button_click !== undefined && updates.direct_print_on_button_click !== old.direct_print_on_button_click) {
+      diffs.push(`Impressão direta ao clicar em Imprimir: ${updates.direct_print_on_button_click ? 'Sim' : 'Não'}`);
+    }
+    if (updates.default_printer_mode !== undefined && updates.default_printer_mode !== old.default_printer_mode) {
+      diffs.push(`Tipo da impressora padrão: ${updates.default_printer_mode}`);
+    }
+    if (updates.default_printer_name !== undefined && updates.default_printer_name !== old.default_printer_name) {
+      diffs.push(`Impressora padrão (Windows): ${updates.default_printer_name || '(Nenhuma)'}`);
+    }
+    if (updates.default_printer_host !== undefined && updates.default_printer_host !== old.default_printer_host) {
+      diffs.push(`IP da impressora de rede padrão: ${updates.default_printer_host || '(Nenhum)'}`);
     }
     if (updates.printer_font_size !== undefined && updates.printer_font_size !== old.printer_font_size) {
       diffs.push(`Tamanho da fonte de impressão: ${updates.printer_font_size}`);

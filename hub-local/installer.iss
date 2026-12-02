@@ -1,5 +1,5 @@
 #define MyAppName "Agil OS - Hub Local LAN"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "Supreme Apps"
 #define MyAppURL "https://agilos.supremeapps.com.br"
 #define MyAppExeName "AgilOS-Hub.exe"

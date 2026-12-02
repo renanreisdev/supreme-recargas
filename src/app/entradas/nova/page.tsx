@@ -54,6 +54,7 @@ import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { CustomerCombobox } from '@/components/CustomerCombobox';
 import { ModelCombobox } from '@/components/ModelCombobox';
 import { CategoryCombobox } from '@/components/CategoryCombobox';
+import { dispatchOrderPrint } from '@/lib/direct-print';
 import { toast } from '@/lib/toast';
 
 interface ServiceItemServiceInput {
@@ -548,6 +549,16 @@ export default function NovaEntradaPage() {
       const created = AppStore.addServiceOrder(orderPayload, currentUser.full_name);
       setCreatedOrder(created);
       toast.success(`Ordem de Serviço nº ${created.order_number} criada com sucesso!`);
+
+      const latestSettings = AppStore.getSettings(currentCompany.id);
+      if (latestSettings.auto_print_on_entry) {
+        const copies = (latestSettings.print_entry_copies === 1 ? 1 : 2) as 1 | 2;
+        void dispatchOrderPrint(created, currentCompany, latestSettings, {
+          docType: 'entry',
+          copies,
+          trigger: 'auto'
+        });
+      }
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao gerar ordem de serviço.');
       setDialogModal({
@@ -1334,12 +1345,41 @@ export default function NovaEntradaPage() {
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 pt-2">
-              <Link href={`/impressao?orderId=${createdOrder.id}&type=entry&copies=${settings.print_entry_copies || 2}`}>
-                <Button className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-10 gap-2 shadow-md shadow-emerald-600/20">
-                  <Printer className="w-4 h-4" />
-                  <span>Imprimir ({settings.print_entry_copies || 2} Vias)</span>
-                </Button>
-              </Link>
+              {settings.print_dispatch_mode === 'HUB_DIRECT' && settings.direct_print_on_button_click ? (
+                <div className="flex gap-1.5">
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      const latestSettings = AppStore.getSettings(currentCompany.id);
+                      const copies = (latestSettings.print_entry_copies === 1 ? 1 : 2) as 1 | 2;
+                      void dispatchOrderPrint(createdOrder, currentCompany, latestSettings, {
+                        docType: 'entry',
+                        copies,
+                        trigger: 'button'
+                      });
+                    }}
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-10 gap-1.5 shadow-md shadow-emerald-600/20"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Imprimir ({settings.print_entry_copies || 2} Vias)</span>
+                  </Button>
+                  <Link
+                    href={`/impressao?orderId=${createdOrder.id}&type=entry&copies=${settings.print_entry_copies || 2}`}
+                    title="Visualizar / Abrir pré-visualização no navegador"
+                  >
+                    <Button type="button" variant="outline" className="h-10 w-10 p-0 rounded-xl">
+                      <FileText className="w-4 h-4" />
+                    </Button>
+                  </Link>
+                </div>
+              ) : (
+                <Link href={`/impressao?orderId=${createdOrder.id}&type=entry&copies=${settings.print_entry_copies || 2}`}>
+                  <Button className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-10 gap-2 shadow-md shadow-emerald-600/20">
+                    <Printer className="w-4 h-4" />
+                    <span>Imprimir ({settings.print_entry_copies || 2} Vias)</span>
+                  </Button>
+                </Link>
+              )}
 
               <Link href={`/acompanhar/${createdOrder.tracking_token}`} target="_blank">
                 <Button variant="outline" className="w-full font-bold rounded-xl text-xs h-10 gap-2">
