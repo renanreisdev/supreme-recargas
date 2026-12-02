@@ -273,8 +273,10 @@ export function SyncSettingsTab({
     setHubHealth(result);
     setIsTestingHub(false);
     if (result.ok) {
-      if (result.tokenValid === false) {
-        toast.warning('Hub encontrado, mas o Token configurado neste PC está diferente do Hub!');
+      if (result.paired === false) {
+        toast.warning('Hub encontrado, mas ainda não foi pareado! No PC servidor, clique em "Parear Hub Local (1 Clique)" ou configure o token pelo ícone do Hub na bandeja.');
+      } else if (result.tokenValid === false) {
+        toast.warning('Hub encontrado, mas o Token configurado neste PC está diferente do Hub! Use "Parear Hub Local (1 Clique)" ou configure pelo ícone do Hub na bandeja no PC servidor.');
       } else {
         toast.success(`Hub Local conectado com sucesso (${result.latencyMs}ms)!`);
       }
@@ -430,7 +432,7 @@ export function SyncSettingsTab({
                 <li className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-purple-200/70 dark:border-purple-900/50 space-y-1">
                   <span className="font-black text-purple-600 block">1. Instalar o AgilOS-Hub-Setup.exe</span>
                   <span className="block text-slate-500 dark:text-slate-400">
-                    Baixe e execute o instalador oficial Windows no PC servidor. Ele já traz tudo embutido (zero dependências externas), configura Firewall e inicialização automática.
+                    Baixe e execute o instalador oficial Windows no PC servidor. Ele já traz tudo embutido (zero dependências externas), configura Firewall, ícone na bandeja do Windows e inicialização automática.
                   </span>
                 </li>
                 <li className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-purple-200/70 dark:border-purple-900/50 space-y-1">
@@ -656,9 +658,13 @@ export function SyncSettingsTab({
                         <div className="font-mono text-[10px]">
                           IPs LAN: {(hubHealth.lanIps || []).join(', ') || 'localhost'} • Terminais SSE: {hubHealth.connectedClients?.length || 0}
                         </div>
-                        {hubHealth.tokenValid === false && (
+                        {hubHealth.paired === false ? (
                           <div className="text-amber-700 dark:text-amber-300 font-bold">
-                            Aviso: O token neste navegador difere do token rodando no Hub.
+                            Aviso: Este Hub ainda não foi pareado. No PC servidor, clique em <strong>Parear Hub Local (1 Clique)</strong> ou abra o ícone do Agil OS na bandeja do Windows para informar o Token.
+                          </div>
+                        ) : hubHealth.tokenValid === false && (
+                          <div className="text-amber-700 dark:text-amber-300 font-bold">
+                            Aviso: O token neste navegador difere do token rodando no Hub (ajuste pelo botão <strong>Parear Hub Local</strong> ou pelo ícone na bandeja do PC servidor).
                           </div>
                         )}
                       </>

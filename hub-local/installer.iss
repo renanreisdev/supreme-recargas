@@ -1,5 +1,5 @@
 #define MyAppName "Agil OS - Hub Local LAN"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Supreme Apps"
 #define MyAppURL "https://agilos.supremeapps.com.br"
 #define MyAppExeName "AgilOS-Hub.exe"
@@ -40,8 +40,10 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub HTTP"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub HTTPS"""; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTP"" dir=in action=allow protocol=TCP localport=4321"; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTPS"" dir=in action=allow protocol=TCP localport=4322"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub App"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTP"" dir=in action=allow profile=any protocol=TCP localport=4321"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTPS"" dir=in action=allow profile=any protocol=TCP localport=4322"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub App"" dir=in action=allow profile=any program=""{app}\{#MyAppExeName}"""; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Iniciar o Agil OS Hub Local agora (recomendado)"; Flags: nowait postinstall skipifsilent
 Filename: "http://localhost:4321"; Description: "Abrir página de status local no navegador"; Flags: shellexec nowait postinstall skipifsilent
 
@@ -49,6 +51,7 @@ Filename: "http://localhost:4321"; Description: "Abrir página de status local n
 Filename: "taskkill"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub HTTP"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub HTTPS"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub App"""; Flags: runhidden waituntilterminated
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

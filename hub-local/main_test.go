@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -118,5 +119,57 @@ func TestHubNativeFlowPairingAuthSequenceAndTLS(t *testing.T) {
 	}
 	if err := parsedCert.VerifyHostname("127.0.0.1"); err != nil {
 		t.Fatalf("cert failed 127.0.0.1 SAN check: %v", err)
+	}
+	if !certCoversAllIPs(parsedCert, []string{"127.0.0.1"}) {
+		t.Fatalf("expected certCoversAllIPs to accept 127.0.0.1")
+	}
+	if certCoversAllIPs(parsedCert, []string{"192.168.99.200"}) {
+		t.Fatalf("expected certCoversAllIPs to reject missing LAN IP 192.168.99.200")
+	}
+
+	// 7. /api/config blocks remote requests (403) and allows localhost to update token live
+	reqRemoteCfg := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(`{"token":"tok_novo","companyName":"Nova Loja"}`))
+	reqRemoteCfg.RemoteAddr = "192.168.1.50:12345"
+	recRemoteCfg := httptest.NewRecorder()
+	hub.ServeHTTP(recRemoteCfg, reqRemoteCfg)
+	if recRemoteCfg.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for remote /api/config, got %d", recRemoteCfg.Code)
+	}
+
+	reqLocalCfg := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(`{"token":"tok_novo","companyName":"Nova Loja"}`))
+	reqLocalCfg.RemoteAddr = "127.0.0.1:54322"
+	recLocalCfg := httptest.NewRecorder()
+	hub.ServeHTTP(recLocalCfg, reqLocalCfg)
+	if recLocalCfg.Code != http.StatusOK {
+		t.Fatalf("expected 200 for local /api/config, got %d (%s)", recLocalCfg.Code, recLocalCfg.Body.String())
+	}
+
+	reqHealthNew := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	reqHealthNew.Header.Set("X-AgilOS-Token", "tok_novo")
+	recHealthNew := httptest.NewRecorder()
+	hub.ServeHTTP(recHealthNew, reqHealthNew)
+	var healthNew map[string]any
+	_ = json.Unmarshal(recHealthNew.Body.Bytes(), &healthNew)
+	if ok, _ := healthNew["tokenValid"].(bool); !ok {
+		t.Fatalf("expected updated token to validate immediately")
+	}
+
+	// 8. Local status page exposes token form only on localhost, never to remote LAN IPs
+	reqLocalPage := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqLocalPage.RemoteAddr = "127.0.0.1:54323"
+	recLocalPage := httptest.NewRecorder()
+	hub.ServeHTTP(recLocalPage, reqLocalPage)
+	localHTML := recLocalPage.Body.String()
+	if !strings.Contains(localHTML, "Configurar / Alterar Token") || !strings.Contains(localHTML, "tok_novo") {
+		t.Fatalf("expected localhost status page to render token form")
+	}
+
+	reqRemotePage := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqRemotePage.RemoteAddr = "192.168.1.50:12345"
+	recRemotePage := httptest.NewRecorder()
+	hub.ServeHTTP(recRemotePage, reqRemotePage)
+	remoteHTML := recRemotePage.Body.String()
+	if strings.Contains(remoteHTML, "Configurar / Alterar Token") || strings.Contains(remoteHTML, "tok_novo") {
+		t.Fatalf("expected remote status page NOT to expose token or form")
 	}
 }

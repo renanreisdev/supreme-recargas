@@ -17,16 +17,14 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "1.1.0"
 
 type HubConfig struct {
 	TenantID    string `json:"tenantId"`
@@ -74,15 +72,80 @@ type sseClient struct {
 }
 
 type HubServer struct {
-	mu          sync.RWMutex
-	dataDir     string
-	config      HubConfig
-	state       HubState
-	seenSet     map[string]struct{}
-	clientsMu   sync.RWMutex
-	clients     map[string]*sseClient
-	startedAt   time.Time
-	httpsReady  bool
+	mu              sync.RWMutex
+	dataDir         string
+	config          HubConfig
+	state           HubState
+	seenSet         map[string]struct{}
+	clientsMu       sync.RWMutex
+	clients         map[string]*sseClient
+	startedAt       time.Time
+	httpsReady      bool
+	onConfigChanged func()
+}
+
+func (h *HubServer) setOnConfigChanged(cb func()) {
+	h.mu.Lock()
+	h.onConfigChanged = cb
+	h.mu.Unlock()
+}
+
+func (h *HubServer) notifyConfigChanged() {
+	h.mu.RLock()
+	cb := h.onConfigChanged
+	h.mu.RUnlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func (h *HubServer) localPort() int {
+	h.mu.RLock()
+	p := h.config.Port
+	h.mu.RUnlock()
+	if p <= 0 {
+		return 4321
+	}
+	return p
+}
+
+func (h *HubServer) recommendedLanURL() string {
+	h.mu.RLock()
+	cfg := h.config
+	httpsReady := h.httpsReady
+	h.mu.RUnlock()
+
+	ips := getLanIPv4Addresses()
+	if len(ips) > 0 {
+		if httpsReady {
+			return fmt.Sprintf("https://%s:%d", ips[0], cfg.HTTPSPort)
+		}
+		return fmt.Sprintf("http://%s:%d", ips[0], cfg.Port)
+	}
+	return fmt.Sprintf("http://localhost:%d", cfg.Port)
+}
+
+func (h *HubServer) trayStatusLine() string {
+	h.mu.RLock()
+	cfg := h.config
+	h.mu.RUnlock()
+
+	if strings.TrimSpace(cfg.Token) != "" {
+		comp := strings.TrimSpace(cfg.CompanyName)
+		if comp == "" {
+			comp = "Empresa configurada"
+		}
+		return fmt.Sprintf("Agil OS Hub v%s — Pareado (%s)", appVersion, comp)
+	}
+	return fmt.Sprintf("Agil OS Hub v%s — Aguardando pareamento", appVersion)
+}
+
+func (h *HubServer) trayTooltip() string {
+	line := h.trayStatusLine()
+	if len(line) > 120 {
+		return line[:117] + "..."
+	}
+	return line
 }
 
 func defaultDataDir() string {
@@ -292,14 +355,43 @@ func (h *HubServer) appendMutationLog(ev MutationEvent) {
 	_, _ = f.Write(append(line, '\n'))
 }
 
+func certCoversAllIPs(cert *x509.Certificate, requiredIPs []string) bool {
+	if cert == nil {
+		return false
+	}
+	if time.Now().After(cert.NotAfter.Add(-7 * 24 * time.Hour)) {
+		return false
+	}
+	present := make(map[string]bool, len(cert.IPAddresses)+1)
+	for _, ip := range cert.IPAddresses {
+		if v4 := ip.To4(); v4 != nil {
+			present[v4.String()] = true
+		} else {
+			present[ip.String()] = true
+		}
+	}
+	if !present["127.0.0.1"] {
+		return false
+	}
+	for _, req := range requiredIPs {
+		if req != "" && !present[req] {
+			return false
+		}
+	}
+	return true
+}
+
 func ensureSelfSignedCert(dataDir string) (tls.Certificate, error) {
 	keyPath := filepath.Join(dataDir, "hub-key.pem")
 	certPath := filepath.Join(dataDir, "hub-cert.pem")
+	lanIPs := getLanIPv4Addresses()
 
 	if _, err := os.Stat(keyPath); err == nil {
 		if _, err2 := os.Stat(certPath); err2 == nil {
-			if cert, errLoad := tls.LoadX509KeyPair(certPath, keyPath); errLoad == nil {
-				return cert, nil
+			if cert, errLoad := tls.LoadX509KeyPair(certPath, keyPath); errLoad == nil && len(cert.Certificate) > 0 {
+				if leaf, errParse := x509.ParseCertificate(cert.Certificate[0]); errParse == nil && certCoversAllIPs(leaf, lanIPs) {
+					return cert, nil
+				}
 			}
 		}
 	}
@@ -316,7 +408,7 @@ func ensureSelfSignedCert(dataDir string) (tls.Certificate, error) {
 	}
 
 	ipAddrs := []net.IP{net.ParseIP("127.0.0.1")}
-	for _, s := range getLanIPv4Addresses() {
+	for _, s := range lanIPs {
 		if parsed := net.ParseIP(s); parsed != nil {
 			ipAddrs = append(ipAddrs, parsed)
 		}
@@ -630,6 +722,8 @@ func (h *HubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleHealth(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/pair":
 		h.handlePair(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/config":
+		h.handleConfig(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/sync/state":
 		h.handleGetState(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/sync/snapshot":
@@ -654,15 +748,18 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 
 	ips := getLanIPv4Addresses()
 	clients := h.listConnectedClients()
-	paired := strings.TrimSpace(cfg.Token) != "" && strings.TrimSpace(cfg.TenantID) != ""
+	paired := strings.TrimSpace(cfg.Token) != ""
+	isLocal := isLoopbackRemote(r.RemoteAddr)
 
 	var ipHtml strings.Builder
 	ipHtml.WriteString(fmt.Sprintf("<li>Este computador (HTTP): <code>http://localhost:%d</code></li>", cfg.Port))
 	for _, ip := range ips {
 		if httpsReady {
-			ipHtml.WriteString(fmt.Sprintf("<li>Outros PCs na rede (HTTPS): <code>https://%s:%d</code></li>", html.EscapeString(ip), cfg.HTTPSPort))
+			escapedURL := html.EscapeString(fmt.Sprintf("https://%s:%d", ip, cfg.HTTPSPort))
+			ipHtml.WriteString(fmt.Sprintf(`<li>Outros PCs na rede (HTTPS): <code>%s</code> <button type="button" class="btn-mini" onclick="copyText('%s', this)">Copiar</button></li>`, escapedURL, escapedURL))
 		} else {
-			ipHtml.WriteString(fmt.Sprintf("<li>Outros PCs na rede (HTTP): <code>http://%s:%d</code></li>", html.EscapeString(ip), cfg.Port))
+			escapedURL := html.EscapeString(fmt.Sprintf("http://%s:%d", ip, cfg.Port))
+			ipHtml.WriteString(fmt.Sprintf(`<li>Outros PCs na rede (HTTP): <code>%s</code> <button type="button" class="btn-mini" onclick="copyText('%s', this)">Copiar</button></li>`, escapedURL, escapedURL))
 		}
 	}
 
@@ -680,43 +777,119 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 		statusBadge = `<span style="background:#10b981;color:#052e16;padding:3px 10px;border-radius:999px;font-weight:700;font-size:12px;">PAREADO & ATIVO</span>`
 	}
 
+	tokenCardHtml := fmt.Sprintf(`<div class="card" style="font-size:13px;color:#94a3b8;">
+  Alterações manuais de token devem ser feitas no próprio computador servidor acessando <code>http://localhost:%d</code> (ou pelo ícone do Agil OS na bandeja do Windows).
+</div>`, cfg.Port)
+
+	if isLocal {
+		tokenCardHtml = fmt.Sprintf(`<div class="card">
+  <h3 style="margin-top:0;">Configurar / Alterar Token do Hub</h3>
+  <p style="font-size:13px;color:#94a3b8;margin-top:0;">Cole aqui o <strong>Token de Segurança da Rede</strong> exibido no Agil OS em <em>Minha Empresa &amp; Ajustes → Sincronização</em> (ou use o botão Parear Hub Local 1-Clique lá no sistema).</p>
+  <form id="tokenForm" onsubmit="saveTokenConfig(event)">
+    <label for="tokenInput">Token de Segurança da Rede</label>
+    <div class="row">
+      <input id="tokenInput" type="password" value="%s" placeholder="Ex.: agilos_hub_..." autocomplete="off" required />
+      <button type="button" class="btn-secondary" onclick="toggleTokenVis()">Mostrar/Ocultar</button>
+    </div>
+    <label for="companyInput" style="margin-top:12px;">Nome da Empresa (opcional)</label>
+    <input id="companyInput" type="text" value="%s" placeholder="Ex.: WorkPrint" />
+    <div style="margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <button type="submit" class="btn-primary">Salvar Token no Hub</button>
+      <span id="saveMsg" style="font-size:13px;"></span>
+    </div>
+  </form>
+</div>`, html.EscapeString(cfg.Token), html.EscapeString(cfg.CompanyName))
+	}
+
 	setCORSHeaders(w, r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, `<!doctype html>
 <html lang="pt-BR">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agil OS - Hub Local LAN</title>
+<title>Agil OS - Hub Local LAN v%s</title>
 <style>
-body{font-family:system-ui,-apple-system,sans-serif;background:#0b0f19;color:#e2e8f0;padding:32px;max-width:740px;margin:auto;line-height:1.5}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0b0f19;color:#e2e8f0;padding:32px;max-width:760px;margin:auto;line-height:1.5}
 .card{background:#111827;border:1px solid #1f2937;border-radius:16px;padding:24px;margin-bottom:16px}
 code{background:#1e293b;padding:3px 8px;border-radius:6px;color:#34d399;font-size:13px}
 h1{color:#34d399;margin:0 0 8px 0;font-size:22px}
 ul{margin:8px 0 0 18px;padding:0}
+li{margin-bottom:6px}
+label{display:block;font-size:12px;font-weight:700;color:#cbd5e1;margin-bottom:6px}
+input{width:100%%;box-sizing:border-box;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:10px 12px;color:#f8fafc;font-family:monospace;font-size:13px}
+.row{display:flex;gap:8px;align-items:center}
+.btn-primary{background:#10b981;color:#052e16;border:none;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;font-size:13px}
+.btn-primary:hover{background:#34d399}
+.btn-secondary{background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:10px 12px;font-weight:600;cursor:pointer;font-size:12px;white-space:nowrap}
+.btn-mini{background:#1e293b;color:#cbd5e1;border:1px solid #334155;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;margin-left:6px}
 </style></head>
 <body>
 <div class="card">
-  <h1>Agil OS — Hub Local LAN (Nativo)</h1>
+  <h1>Agil OS — Hub Local LAN v%s</h1>
   <div style="margin-bottom:12px;">%s</div>
   <p>Empresa: <strong>%s</strong></p>
   <p>Revisão atual: <code>#%d</code> • Última OS sequencial: <code>%d-%06d</code></p>
   <p><strong>Endereços de acesso:</strong></p>
   <ul>%s</ul>
 </div>
+%s
 <div class="card">
   <h3 style="margin-top:0;">Terminais Conectados (%d)</h3>
   <ul>%s</ul>
 </div>
 <div class="card" style="font-size:13px;color:#94a3b8;">
-  Se ainda não pareou: abra <strong>https://agilos.supremeapps.com.br/empresa?tab=sincronizacao</strong> neste computador e clique em <strong>Parear Hub Local (1 Clique)</strong>.
+  Pareamento automático: abra <strong>https://agilos.supremeapps.com.br/empresa?tab=sincronizacao</strong> neste computador e clique em <strong>Parear Hub Local (1 Clique)</strong>.
 </div>
+<script>
+function copyText(txt, btn) {
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(txt).then(function(){
+      var orig = btn.textContent;
+      btn.textContent = 'Copiado!';
+      setTimeout(function(){ btn.textContent = orig; }, 1600);
+    });
+  }
+}
+function toggleTokenVis() {
+  var inp = document.getElementById('tokenInput');
+  if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+}
+function saveTokenConfig(e) {
+  e.preventDefault();
+  var token = (document.getElementById('tokenInput').value || '').trim();
+  var companyName = (document.getElementById('companyInput').value || '').trim();
+  var msg = document.getElementById('saveMsg');
+  msg.style.color = '#94a3b8';
+  msg.textContent = 'Salvando...';
+  fetch('/api/config', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ token: token, companyName: companyName })
+  }).then(function(r){ return r.json(); }).then(function(data){
+    if (data && data.ok) {
+      msg.style.color = '#34d399';
+      msg.textContent = 'Token salvo e ativo imediatamente!';
+      setTimeout(function(){ window.location.reload(); }, 900);
+    } else {
+      msg.style.color = '#f87171';
+      msg.textContent = (data && data.error) || 'Erro ao salvar token.';
+    }
+  }).catch(function(err){
+    msg.style.color = '#f87171';
+    msg.textContent = 'Falha na comunicação local: ' + err.message;
+  });
+}
+</script>
 </body></html>`,
+		appVersion,
+		appVersion,
 		statusBadge,
 		html.EscapeString(cfg.CompanyName),
 		st.Revision,
 		st.LastOrderYear,
 		st.LastOrderSequence,
 		ipHtml.String(),
+		tokenCardHtml,
 		len(clients),
 		clientsHtml.String(),
 	)
@@ -729,7 +902,7 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	httpsReady := h.httpsReady
 	h.mu.RUnlock()
 
-	paired := strings.TrimSpace(cfg.Token) != "" && strings.TrimSpace(cfg.TenantID) != ""
+	paired := strings.TrimSpace(cfg.Token) != ""
 	tokenProvided := extractToken(r)
 	tokenValid := paired && tokenProvided == cfg.Token
 
@@ -751,6 +924,69 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"lastOrderSequence": st.LastOrderSequence,
 		"tokenValid":        tokenValid,
 		"uptimeSeconds":     int(time.Since(h.startedAt).Seconds()),
+	})
+}
+
+func (h *HubServer) handleConfig(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRemote(r.RemoteAddr) {
+		sendJSON(w, r, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Configuração de token permitida apenas a partir do próprio computador servidor (localhost).",
+		})
+		return
+	}
+
+	body, err := readJSONBody(r, 1<<20)
+	if err != nil {
+		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
+		return
+	}
+
+	token, _ := body["token"].(string)
+	companyName, _ := body["companyName"].(string)
+	tenantID, _ := body["tenantId"].(string)
+
+	token = strings.TrimSpace(token)
+	companyName = strings.TrimSpace(companyName)
+	tenantID = strings.TrimSpace(tenantID)
+
+	if token == "" {
+		sendJSON(w, r, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "O Token de Segurança não pode ficar vazio.",
+		})
+		return
+	}
+
+	h.mu.Lock()
+	h.config.Token = token
+	if companyName != "" {
+		h.config.CompanyName = companyName
+		h.state.CompanyName = companyName
+	}
+	if tenantID != "" {
+		h.config.TenantID = tenantID
+		h.state.TenantID = tenantID
+	}
+	h.config.PairedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := h.saveConfigLocked(); err != nil {
+		h.mu.Unlock()
+		sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	_ = h.saveStateLocked()
+	cfg := h.config
+	h.mu.Unlock()
+
+	h.notifyConfigChanged()
+
+	sendJSON(w, r, http.StatusOK, map[string]any{
+		"ok":                true,
+		"paired":            true,
+		"tokenUpdated":      true,
+		"tenantId":          cfg.TenantID,
+		"companyName":       cfg.CompanyName,
+		"recommendedLanUrl": h.recommendedLanURL(),
 	})
 }
 
@@ -830,14 +1066,8 @@ func (h *HubServer) handlePair(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 
 	ips := getLanIPv4Addresses()
-	recommended := fmt.Sprintf("http://localhost:%d", cfg.Port)
-	if len(ips) > 0 {
-		if httpsReady {
-			recommended = fmt.Sprintf("https://%s:%d", ips[0], cfg.HTTPSPort)
-		} else {
-			recommended = fmt.Sprintf("http://%s:%d", ips[0], cfg.Port)
-		}
-	}
+	recommended := h.recommendedLanURL()
+	h.notifyConfigChanged()
 
 	sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":                true,
@@ -1180,6 +1410,13 @@ func main() {
 	}
 
 	httpAddr := fmt.Sprintf("0.0.0.0:%d", hub.config.Port)
+	lnHTTP, errHTTP := net.Listen("tcp", httpAddr)
+	if errHTTP != nil {
+		log.Printf("[Hub LAN] Hub ja esta rodando na porta %d (%v) — abrindo painel local.", hub.config.Port, errHTTP)
+		openInBrowser(fmt.Sprintf("http://localhost:%d", hub.config.Port))
+		return
+	}
+
 	httpSrv := &http.Server{
 		Addr:    httpAddr,
 		Handler: hub,
@@ -1219,14 +1456,13 @@ func main() {
 
 	go func() {
 		log.Printf("[Hub LAN] HTTP ativo em http://localhost:%d (Dados: %s)", hub.config.Port, dataDir)
-		if errServe := httpSrv.ListenAndServe(); errServe != nil && !errors.Is(errServe, http.ErrServerClosed) {
+		if errServe := httpSrv.Serve(lnHTTP); errServe != nil && !errors.Is(errServe, http.ErrServerClosed) {
 			log.Fatalf("[Hub LAN] Erro no servidor HTTP (%s): %v", httpAddr, errServe)
 		}
 	}()
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	<-sigCh
+	stopCh := make(chan struct{})
+	runTrayOrWait(hub, stopCh)
 
 	hub.mu.Lock()
 	_ = hub.saveStateLocked()
