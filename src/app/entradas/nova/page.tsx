@@ -169,6 +169,58 @@ export default function NovaEntradaPage() {
     return () => window.removeEventListener('supreme_store_updated', handleUpdate);
   }, [currentCompany.id]);
 
+  useEffect(() => {
+    if (!createdOrder) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        router.push('/entradas');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [createdOrder, router]);
+
+  const handleStartAnotherEntry = () => {
+    setCreatedOrder(null);
+    setSelectedCustomerId('');
+    setAssignedTechnicianId('');
+    setGeneralNotes('');
+    setGeneralDiscount(0);
+    setHasInitialPayment(false);
+    setInitialPaymentAmount(0);
+
+    const defaultCat = categories[0];
+    if (defaultCat) {
+      const compatibleServices = allServices.filter(
+        s => !s.category_ids || s.category_ids.length === 0 || s.category_ids.includes(defaultCat.id)
+      );
+      setItems([
+        {
+          id: '1',
+          category_id: defaultCat.id,
+          model_id: '',
+          internal_identifier: '',
+          reported_issue: '',
+          reception_notes: '',
+          accessories: '',
+          checklist: (defaultCat?.checklist_items || []).map(item => ({ item, checked: false })),
+          custom_field_values: {},
+          input_weight_grams: undefined,
+          services: compatibleServices.map((s, sIdx) => ({
+            service_id: s.id,
+            selected: sIdx === 0,
+            unit_price: s.default_price || 0,
+            quantity: 1,
+            discount_amount: 0
+          }))
+        }
+      ]);
+    } else {
+      setItems([]);
+    }
+  };
+
   if (!currentUser) return null;
 
   if (!hasPermission('create_entry') && !hasPermission('orders_create')) {
@@ -1198,8 +1250,24 @@ export default function NovaEntradaPage() {
 
       {/* Success Modal & Thermal Printing Trigger */}
       {createdOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in-0 duration-150">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl max-w-lg w-full p-6 text-center space-y-4">
+        <div
+          onClick={() => router.push('/entradas')}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in-0 duration-150"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl max-w-lg w-full p-6 text-center space-y-4"
+          >
+            <button
+              type="button"
+              onClick={() => router.push('/entradas')}
+              title="Fechar e ir para Ordens & Entradas (ESC)"
+              aria-label="Fechar modal"
+              className="absolute top-4 right-4 p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
             <div className="w-14 h-14 rounded-2xl bg-emerald-100 dark:bg-emerald-950 text-emerald-600 flex items-center justify-center mx-auto shadow-inner">
               <Check className="w-8 h-8 stroke-[3]" />
             </div>
@@ -1277,14 +1345,28 @@ export default function NovaEntradaPage() {
               </div>
             )}
 
-            <div className="pt-2">
-              <Button
-                variant="ghost"
-                onClick={() => router.push('/entradas')}
-                className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-              >
-                Ir para Lista de Ordens & Histórico
-              </Button>
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleStartAnotherEntry}
+                  className="w-full font-bold rounded-xl text-xs h-10 gap-1.5"
+                >
+                  <PlusCircle className="w-4 h-4 text-emerald-600" />
+                  <span>+ Nova Entrada</span>
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => router.push('/entradas')}
+                  className="w-full bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-900 font-bold rounded-xl text-xs h-10 gap-1.5"
+                >
+                  <span>Ir para Ordens &amp; Entradas</span>
+                </Button>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Pressione <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-[10px] font-bold text-slate-600 dark:text-slate-300">ESC</kbd> ou clique fora para ir para Ordens &amp; Entradas
+              </p>
             </div>
           </div>
         </div>
