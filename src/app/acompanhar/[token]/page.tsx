@@ -294,11 +294,12 @@ export default function PublicTrackingPage() {
                       {it.services && it.services.length > 0 && (
                         <div className="pt-1 text-xs text-slate-400 space-y-1">
                           {it.services.map((s, sIdx) => {
-                            const isCourtesy = Boolean(s.is_courtesy || s.field_data?.is_courtesy);
+                            const isCancelled = s.status === 'CANCELADO';
+                            const isCourtesy = !isCancelled && Boolean(s.is_courtesy || s.field_data?.is_courtesy);
                             return (
-                              <div key={s.id || sIdx} className="flex justify-between items-center text-[11px] gap-2">
+                              <div key={s.id || sIdx} className={`flex justify-between items-center text-[11px] gap-2 ${isCancelled ? 'line-through opacity-60' : ''}`}>
                                 <span className="flex items-center gap-1.5">
-                                  <span>• {s.service_name}</span>
+                                  <span>• {s.service_name}{isCancelled ? ' (CANCELADO)' : ''}</span>
                                   {isCourtesy && (
                                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-950/70 text-amber-300 border border-amber-800/60 text-[9px] font-bold">
                                       <Gift className="w-2.5 h-2.5" />
@@ -306,8 +307,8 @@ export default function PublicTrackingPage() {
                                     </span>
                                   )}
                                 </span>
-                                <span className={`font-semibold ${isCourtesy ? 'text-amber-300' : 'text-slate-300'}`}>
-                                  {isCourtesy ? 'Cortesia (R$ 0,00)' : formatCurrency(s.total_amount)}
+                                <span className={`font-semibold ${isCourtesy ? 'text-amber-300' : isCancelled ? 'text-slate-500' : 'text-slate-300'}`}>
+                                  {isCancelled ? 'R$ 0,00' : isCourtesy ? 'Cortesia (R$ 0,00)' : formatCurrency(s.total_amount)}
                                 </span>
                               </div>
                             );

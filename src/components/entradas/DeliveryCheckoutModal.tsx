@@ -7,7 +7,9 @@ import {
   Trash2, 
   AlertTriangle, 
   CheckCircle2,
-  Gift
+  Gift,
+  Wrench,
+  Banknote
 } from 'lucide-react';
 import { ServiceOrder, PaymentMethod, Profile } from '@/types';
 import { AppStore } from '@/lib/store';
@@ -16,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
+import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
 import { toast } from '@/lib/toast';
 
 export interface DeliveryCheckoutModalProps {
@@ -26,6 +29,7 @@ export interface DeliveryCheckoutModalProps {
   currentUser: Profile | null;
   canAllowZeroValue: boolean;
   canApplyDiscount: boolean;
+  canAdjustItemServices?: boolean;
   autoPrintOnDelivery?: boolean;
   printDeliveryCopies?: number;
 }
@@ -38,6 +42,7 @@ export function DeliveryCheckoutModal({
   currentUser,
   canAllowZeroValue,
   canApplyDiscount,
+  canAdjustItemServices = false,
   autoPrintOnDelivery = false,
   printDeliveryCopies = 1
 }: DeliveryCheckoutModalProps) {
@@ -47,6 +52,8 @@ export function DeliveryCheckoutModal({
   const [receiverRelation, setReceiverRelation] = useState('Próprio Cliente');
   const [payments, setPayments] = useState<Array<{ id: string; method: PaymentMethod; amount: number }>>([]);
   const [deliveryNotes, setDeliveryNotes] = useState('');
+  const [showServicesAdjuster, setShowServicesAdjuster] = useState(false);
+  const [refundMethod, setRefundMethod] = useState<PaymentMethod>('DINHEIRO');
 
   // Zero Value Delivery Justification State
   const [showZeroValueModal, setShowZeroValueModal] = useState(false);
@@ -62,6 +69,8 @@ export function DeliveryCheckoutModal({
       setReceiverDoc(order.customer?.document || '');
       setReceiverRelation('Próprio Cliente');
       setDeliveryNotes('');
+      setShowServicesAdjuster(false);
+      setRefundMethod('DINHEIRO');
       setShowZeroValueModal(false);
       setZeroValueReason('');
 
@@ -82,6 +91,7 @@ export function DeliveryCheckoutModal({
   const catalogServices = AppStore.getServices(currentOrder.tenant_id);
   const courtesyEligibleServices = (currentOrder.items || []).flatMap(item =>
     (item.services || [])
+      .filter(srv => srv.status !== 'CANCELADO')
       .map(srv => {
         const srvDef = catalogServices.find(c => c.id === srv.service_id);
         const isCourtesy = Boolean(srv.is_courtesy || srv.field_data?.is_courtesy);
@@ -97,11 +107,40 @@ export function DeliveryCheckoutModal({
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
   );
 
+  const overpaymentAmount = Math.max(0, (Number(currentOrder.paid_amount) || 0) - currentOrder.total_amount);
   const modalRemainingToPay = Math.max(0, currentOrder.total_amount - (currentOrder.paid_amount || 0));
   const totalPaidSum = payments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
   const diff = totalPaidSum - modalRemainingToPay;
   const liveChange = diff > 0 ? diff : 0;
   const liveRemaining = diff < 0 ? Math.abs(diff) : 0;
+
+  const handleOrderAdjustedInModal = (updated: ServiceOrder) => {
+    setActiveOrder({ ...updated, items: [...(updated.items || [])] });
+    const newRemaining = Math.max(0, updated.total_amount - (updated.paid_amount || 0));
+    setPayments(prev =>
+      prev.length === 1
+        ? [{ ...prev[0], amount: newRemaining }]
+        : prev
+    );
+    onSuccess();
+  };
+
+  const handleRegisterOverpaymentRefund = () => {
+    if (overpaymentAmount <= 0) return;
+    try {
+      const updated = AppStore.registerOrderOverpaymentRefund(
+        currentOrder.id,
+        overpaymentAmount,
+        refundMethod,
+        currentUser?.full_name || 'Atendente',
+        currentUser?.id
+      );
+      handleOrderAdjustedInModal(updated);
+      toast.success(`Devolução de ${formatCurrency(overpaymentAmount)} registrada no caixa (${refundMethod})!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao registrar devolução no caixa.');
+    }
+  };
 
   const handleToggleCourtesyInModal = (itemServiceId: string, nextCourtesy: boolean) => {
     try {
@@ -323,6 +362,82 @@ export function DeliveryCheckoutModal({
           </div>
 
           <form onSubmit={handleRegisterDelivery} className="space-y-4">
+            {/* Adjust Item Services Section (configurable by permission) */}
+            {canAdjustItemServices && (currentOrder.items || []).length > 0 && (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Wrench className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Ajustar Serviços dos Itens (Recarga ↔ Verificação)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowServicesAdjuster(v => !v)}
+                    className="text-[11px] font-bold text-emerald-600 hover:underline"
+                  >
+                    {showServicesAdjuster ? 'Ocultar' : 'Editar Serviços'}
+                  </button>
+                </div>
+
+                {showServicesAdjuster && (
+                  <div className="space-y-2.5">
+                    {(currentOrder.items || []).map(item => (
+                      <div key={item.id} className="space-y-1">
+                        <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 px-1">
+                          {item.model?.name || 'Item'} {item.internal_identifier ? `(${item.internal_identifier})` : ''}
+                        </div>
+                        <ItemServicesPanel
+                          orderId={currentOrder.id}
+                          item={item}
+                          tenantId={currentOrder.tenant_id}
+                          canAdjust={canAdjustItemServices}
+                          currentUserName={currentUser?.full_name || 'Atendente'}
+                          technicianId={item.assigned_technician_id}
+                          onUpdated={({ order: updatedOrder }) => handleOrderAdjustedInModal(updatedOrder)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Overpayment Refund Box (when customer prepaid more than new OS total) */}
+            {overpaymentAmount > 0 && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2.5">
+                <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-extrabold">
+                      Devolução / Crédito ao Cliente: {formatCurrency(overpaymentAmount)}
+                    </div>
+                    <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                      O cliente já pagou {formatCurrency(currentOrder.paid_amount)} adiantado, mas após os ajustes o total ficou em {formatCurrency(currentOrder.total_amount)}.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    value={refundMethod}
+                    onChange={e => setRefundMethod(e.target.value as PaymentMethod)}
+                    className="h-8 text-xs rounded-xl w-36 bg-white dark:bg-slate-900"
+                  >
+                    <option value="DINHEIRO">Dinheiro</option>
+                    <option value="PIX">PIX</option>
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleRegisterOverpaymentRefund}
+                    className="h-8 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs gap-1.5"
+                  >
+                    <Banknote className="w-3.5 h-3.5" />
+                    <span>Registrar Devolução no Caixa ({formatCurrency(overpaymentAmount)})</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {/* Courtesy Toggle Box (only when order contains services with allow_courtesy enabled) */}
             {courtesyEligibleServices.length > 0 && (
               <div className="p-3.5 bg-amber-50/70 dark:bg-amber-950/25 rounded-2xl border border-amber-200/80 dark:border-amber-900/50 space-y-2.5">

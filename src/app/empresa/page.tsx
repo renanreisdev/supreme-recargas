@@ -82,6 +82,7 @@ const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'update_tech_status', label: 'Salvar Testes Técnicos & Pesagem', description: 'Permite registrar peso injetado e aprovar/condenar itens', category: 'Oficina' },
   { key: 'transfer_assigned_tech_order', label: 'Transferir OS de Outro Técnico (Puxar para Si)', description: 'Permite ao técnico assumir ou transferir para si uma ordem de serviço que já está sob responsabilidade de outro técnico', category: 'Oficina' },
   { key: 'edit_other_technician_orders', label: 'Alterar / Editar OS de Outro Técnico', description: 'Permite visualizar e alterar informações, diagnósticos, laudos, checklists, pesos e serviços em ordens de serviço atribuídas a outro técnico', category: 'Oficina' },
+  { key: 'adjust_item_services', label: 'Alterar / Trocar Serviços de Itens na OS & Bancada', description: 'Permite ao técnico ou operador trocar, adicionar, remover ou aplicar cortesia nos serviços de um item já cadastrado (ex.: Recarga ↔ Verificação) com recálculo automático da OS', category: 'Oficina' },
   { key: 'customize_kanban', label: 'Personalizar Colunas do Kanban', description: 'Permite editar nomes, cores e etapas das colunas da bancada', category: 'Oficina' },
   { key: 'reopen_entry', label: 'Reabrir Comandas Finalizadas/Entregues', description: 'Permite reverter o status de comandas entregues ou pagas para novo processamento', category: 'Gestão' },
   { key: 'delete_entry', label: 'Excluir Comandas', description: 'Permite excluir permanentemente comandas e seus itens do sistema', category: 'Gestão' },
@@ -270,6 +271,8 @@ function CompanySettingsContent() {
   const [cashRegisterMode, setCashRegisterMode] = useState<'SHARED' | 'PER_OPERATOR'>(settings.cash_register_mode || 'SHARED');
   const [cashRegisterPolicy, setCashRegisterPolicy] = useState<'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL'>(settings.cash_register_policy || 'AUTO_OPEN');
   const [defaultCashRegisterFloat, setDefaultCashRegisterFloat] = useState<string>(String(settings.default_cash_register_float ?? 0));
+  const [serviceChangeMode, setServiceChangeMode] = useState<'REPLACE' | 'KEEP_CANCELLED'>(settings.service_change_mode || 'REPLACE');
+  const [waiveVerificationIfRefilled, setWaiveVerificationIfRefilled] = useState<boolean>(settings.waive_verification_if_refilled ?? true);
   const [policySaveSuccess, setPolicySaveSuccess] = useState(false);
 
   // Dedicated Thermal Printing State (Tab 5)
@@ -350,6 +353,8 @@ function CompanySettingsContent() {
     setCashRegisterMode(sets.cash_register_mode || 'SHARED');
     setCashRegisterPolicy(sets.cash_register_policy || 'AUTO_OPEN');
     setDefaultCashRegisterFloat(String(sets.default_cash_register_float ?? 0));
+    setServiceChangeMode(sets.service_change_mode || 'REPLACE');
+    setWaiveVerificationIfRefilled(sets.waive_verification_if_refilled ?? true);
 
     // Printing Settings
     setPrinterPaperWidth(sets.printer_paper_width || '80mm');
@@ -460,7 +465,9 @@ function CompanySettingsContent() {
       technician_group_ids: technicianGroupIds,
       cash_register_mode: cashRegisterMode,
       cash_register_policy: cashRegisterPolicy,
-      default_cash_register_float: Math.max(0, parseFloat(defaultCashRegisterFloat) || 0)
+      default_cash_register_float: Math.max(0, parseFloat(defaultCashRegisterFloat) || 0),
+      service_change_mode: serviceChangeMode,
+      waive_verification_if_refilled: waiveVerificationIfRefilled
     }, currentUser?.full_name || 'Administrador');
     setSettings(updated);
     setPolicySaveSuccess(true);
@@ -2083,6 +2090,88 @@ function CompanySettingsContent() {
                   />
                 </div>
               </div>
+            </div>
+
+            {/* Troca e Ajuste de Serviços na Bancada & OS */}
+            <div className="p-4 bg-slate-50 dark:bg-slate-900/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Wrench className="w-4 h-4 text-emerald-600" />
+                    <span>Troca e Ajuste de Serviços na Bancada & OS</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Escolha como o cupom/comanda e o rastreio exibem quando um técnico troca ou cancela um serviço (ex.: entrou Recarga mas já estava cheio → vira Verificação).
+                  </p>
+                </div>
+                <Badge className="bg-emerald-600 text-white text-[10px] w-fit">
+                  {serviceChangeMode === 'KEEP_CANCELLED' ? 'Manter Histórico Cancelado' : 'Substituição Direta'}
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className={`p-3.5 rounded-xl border cursor-pointer transition-all flex items-start gap-3 ${
+                  serviceChangeMode === 'REPLACE'
+                    ? 'bg-emerald-50/50 dark:bg-emerald-950/30 border-emerald-500 ring-2 ring-emerald-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}>
+                  <input
+                    type="radio"
+                    name="service_change_mode"
+                    value="REPLACE"
+                    checked={serviceChangeMode === 'REPLACE'}
+                    onChange={() => setServiceChangeMode('REPLACE')}
+                    className="mt-1 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div className="space-y-1">
+                    <div className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                      Substituir Diretamente (Padrão)
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      O cupom e o rastreio do cliente mostram apenas o serviço final realizado (ex.: Verificação). Toda troca anterior fica registrada nos Logs de Auditoria.
+                    </p>
+                  </div>
+                </label>
+
+                <label className={`p-3.5 rounded-xl border cursor-pointer transition-all flex items-start gap-3 ${
+                  serviceChangeMode === 'KEEP_CANCELLED'
+                    ? 'bg-emerald-50/50 dark:bg-emerald-950/30 border-emerald-500 ring-2 ring-emerald-500/20'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                }`}>
+                  <input
+                    type="radio"
+                    name="service_change_mode"
+                    value="KEEP_CANCELLED"
+                    checked={serviceChangeMode === 'KEEP_CANCELLED'}
+                    onChange={() => setServiceChangeMode('KEEP_CANCELLED')}
+                    className="mt-1 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div className="space-y-1">
+                    <div className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                      Manter Serviço Anterior como Cancelado (R$ 0,00)
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Mantém o serviço original riscado como <strong>(CANCELADO — R$ 0,00)</strong> e adiciona o novo serviço abaixo para transparência total no cupom e rastreio.
+                    </p>
+                  </div>
+                </label>
+              </div>
+
+              <label className="flex items-start gap-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800 cursor-pointer text-xs text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={waiveVerificationIfRefilled}
+                  onChange={e => setWaiveVerificationIfRefilled(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>
+                  <strong>Isentar/substituir Verificação automaticamente ao adicionar Recarga:</strong> quando o item entra apenas para Verificação e o técnico adiciona Recarga, substitui a verificação cobrando apenas a recarga.
+                </span>
+              </label>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                💡 Para liberar ou bloquear qual técnico pode trocar serviços na bancada, acesse a aba <strong>Equipe &amp; Usuários → Permissões → Alterar / Trocar Serviços de Itens na OS &amp; Bancada</strong>.
+              </p>
             </div>
 
             <div className="flex justify-end pt-2">

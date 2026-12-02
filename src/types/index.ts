@@ -795,6 +795,9 @@ export interface CompanySettings {
   cash_register_policy?: 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL';
   default_cash_register_float?: number;
 
+  // Modo de exibição/histórico ao trocar serviço de um item na Bancada / OS:
+  service_change_mode?: ServiceChangeDisplayMode;
+
   // Modo de Sincronização & Resiliência Offline (Nível 1 vs Nível 2 Hub Local LAN):
   sync_operation_mode?: SyncOperationMode;
   lan_hub_url?: string;
@@ -802,6 +805,8 @@ export interface CompanySettings {
   lan_hub_port?: number;
   lan_hub_auto_fallback?: boolean;
 }
+
+export type ServiceChangeDisplayMode = 'REPLACE' | 'KEEP_CANCELLED';
 
 export type SyncOperationMode = 'CLOUD_ONLY' | 'HYBRID_LAN_HUB';
 

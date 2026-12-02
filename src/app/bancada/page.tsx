@@ -85,6 +85,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Select } from '@/components/ui/select';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
+import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
 import { toast } from '@/lib/toast';
 
 const COLOR_MAP: Record<string, { bg: string; border: string; text: string; headerBg: string; badge: string }> = {
@@ -196,6 +197,7 @@ export default function TechnicianWorkbenchPage() {
   const canChangeTechnician = hasPermission('change_assigned_technician') || currentUser?.role === 'ADMINISTRADOR';
   const canTransferAssignedItem = hasPermission('transfer_assigned_tech_order') || currentUser?.role === 'ADMINISTRADOR';
   const canEditOtherTechOrder = hasPermission('edit_other_technician_orders') || currentUser?.role === 'ADMINISTRADOR';
+  const canAdjustItemServices = hasPermission('adjust_item_services') || currentUser?.role === 'ADMINISTRADOR';
 
   const loadData = () => {
     const allItems = AppStore.getCartridges(currentCompany.id);
@@ -945,7 +947,15 @@ export default function TechnicianWorkbenchPage() {
                         {item.services && item.services.length > 0 && (
                           <div className="flex flex-wrap gap-1">
                             {item.services.map((srv, sIdx) => (
-                              <span key={sIdx} className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium">
+                              <span
+                                key={sIdx}
+                                className={cn(
+                                  'text-[9px] px-1.5 py-0.5 rounded font-medium',
+                                  srv.status === 'CANCELADO'
+                                    ? 'bg-slate-100/60 dark:bg-slate-900/60 text-slate-400 line-through'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                )}
+                              >
                                 {srv.service_name || 'Serviço'}
                               </span>
                             ))}
@@ -1155,6 +1165,29 @@ export default function TechnicianWorkbenchPage() {
                     </Select>
                   </div>
                 </div>
+
+                {/* Ajuste / Troca de Serviços do Item na Bancada */}
+                <ItemServicesPanel
+                  orderId={selectedItem.service_order_id}
+                  item={selectedItem}
+                  tenantId={currentCompany.id}
+                  canAdjust={canAdjustItemServices && !isReadOnlyMode}
+                  currentUserName={currentUser.full_name || 'Técnico'}
+                  technicianId={modalAssignedTechId || selectedItem.assigned_technician_id}
+                  onUpdated={({ order }) => {
+                    const refreshed = (order.items || []).find(it => it.id === selectedItem.id);
+                    if (refreshed) {
+                      setSelectedItem({
+                        ...refreshed,
+                        order_number: selectedItem.order_number,
+                        model: selectedItem.model,
+                        customer: selectedItem.customer,
+                        customer_name: selectedItem.customer_name
+                      });
+                    }
+                    loadData();
+                  }}
+                />
 
                 {/* Weight Scale Inputs ONLY IF INSPECTION TYPE IS SCALE */}
                 {isScaleInspection && (

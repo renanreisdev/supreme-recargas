@@ -1136,6 +1136,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       update_tech_status: true,
       transfer_assigned_tech_order: true,
       edit_other_technician_orders: true,
+      adjust_item_services: true,
       customize_kanban: true,
       reopen_entry: true,
       delete_entry: true,
@@ -1173,6 +1174,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       update_tech_status: false,
       transfer_assigned_tech_order: false,
       edit_other_technician_orders: false,
+      adjust_item_services: false,
       customize_kanban: false,
       reopen_entry: false,
       delete_entry: false,
@@ -1210,6 +1212,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       update_tech_status: true,
       transfer_assigned_tech_order: false,
       edit_other_technician_orders: false,
+      adjust_item_services: false,
       customize_kanban: false,
       reopen_entry: false,
       delete_entry: false,
@@ -4688,6 +4691,476 @@ export class AppStore {
     return newOrder;
   }
 
+  private static recalculateOrderTotals(order: ServiceOrder, nowIso: string): void {
+    for (const it of order.items || []) {
+      it.subtotal_amount = (it.services || [])
+        .filter((s: ServiceOrderItemService) => s.status !== 'CANCELADO')
+        .reduce((sum: number, s: ServiceOrderItemService) => sum + (Number(s.total_amount) || 0), 0);
+      it.total_amount = Math.max(0, it.subtotal_amount - (Number(it.discount_amount) || 0));
+    }
+
+    order.subtotal_amount = (order.items || []).reduce((sum, it) => sum + (Number(it.total_amount) || 0), 0);
+    order.total_amount = Math.max(
+      0,
+      order.subtotal_amount - (Number(order.discount_amount) || 0) + (Number(order.surcharge_amount) || 0)
+    );
+    order.remaining_amount = Math.max(0, order.total_amount - (Number(order.paid_amount) || 0));
+    order.financial_status =
+      order.total_amount === 0
+        ? 'ISENTO'
+        : (order.paid_amount || 0) >= order.total_amount
+          ? 'PAGO'
+          : (order.paid_amount || 0) > 0
+            ? 'PAGO_PARCIAL'
+            : 'PENDENTE';
+    order.updated_at = nowIso;
+  }
+
+  static adjustOrderItemServices(params: {
+    orderId: string;
+    itemId: string;
+    action: 'REPLACE' | 'ADD' | 'REMOVE' | 'TOGGLE_COURTESY';
+    targetItemServiceId?: string;
+    newServiceId?: string;
+    customUnitPrice?: number;
+    isCourtesy?: boolean;
+    applyWaiveVerification?: boolean;
+    reason?: string;
+    performedByName?: string;
+    technicianId?: string;
+  }): { order: ServiceOrder; overpaymentAmount: number } {
+    const data = this.getStoreData();
+    const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === params.orderId);
+    if (orderIdx === -1) throw new Error('Ordem de Serviço não encontrada.');
+
+    const order: ServiceOrder = data.serviceOrders[orderIdx];
+    const targetItem = (order.items || []).find((it: ServiceOrderItem) => it.id === params.itemId);
+    if (!targetItem) throw new Error('Item da Ordem de Serviço não encontrado.');
+
+    if (!Array.isArray(targetItem.services)) targetItem.services = [];
+
+    const settings = this.getSettings(order.tenant_id);
+    const mode = settings.service_change_mode || 'REPLACE';
+    const defaultWaive = settings.waive_verification_if_refilled ?? true;
+    const actorName = params.performedByName || 'Técnico';
+    const nowIso = new Date().toISOString();
+    const pendingMutations: Array<Omit<OfflineMutation, 'id' | 'created_at' | 'retry_count'>> = [];
+
+    const catalogServices = this.getServices(order.tenant_id);
+    const cleanReason = params.reason?.trim() || undefined;
+    let auditDetail = '';
+
+    const applyReplaceOnService = (oldSrv: ServiceOrderItemService, newSrvDef: Service, reasonNote?: string) => {
+      const oldName = oldSrv.service_name || 'Serviço';
+      const unitPrice =
+        params.customUnitPrice !== undefined
+          ? Math.max(0, Number(params.customUnitPrice) || 0)
+          : this.getServicePriceForModel(newSrvDef.id, targetItem.model_id);
+      const courtesyFlag = Boolean(params.isCourtesy);
+      const qty = Number(oldSrv.quantity) || 1;
+      const gross = unitPrice * qty;
+
+      if (mode === 'KEEP_CANCELLED') {
+        const grossOld = (Number(oldSrv.unit_price) || 0) * qty;
+        oldSrv.status = 'CANCELADO';
+        oldSrv.discount_amount = grossOld;
+        oldSrv.total_amount = 0;
+        oldSrv.field_data = {
+          ...(oldSrv.field_data || {}),
+          cancelled_reason: reasonNote || 'Substituído na bancada',
+          replaced_by: newSrvDef.name,
+          changed_by: actorName,
+          changed_at: nowIso
+        };
+        oldSrv.updated_at = nowIso;
+
+        pendingMutations.push({
+          table: 'service_order_item_services',
+          action: 'UPDATE',
+          payload: {
+            status: 'CANCELADO',
+            discount_amount: oldSrv.discount_amount,
+            total_amount: 0,
+            field_data: oldSrv.field_data,
+            updated_at: nowIso
+          },
+          matchField: 'id',
+          matchValue: oldSrv.id,
+          tenant_id: order.tenant_id
+        });
+
+        const newSrv: ServiceOrderItemService = {
+          id: generateUUID(),
+          tenant_id: order.tenant_id,
+          service_order_item_id: targetItem.id,
+          service_id: newSrvDef.id,
+          service_name: newSrvDef.name,
+          technician_id: params.technicianId || targetItem.assigned_technician_id,
+          quantity: 1,
+          unit_price: unitPrice,
+          discount_amount: courtesyFlag ? unitPrice : 0,
+          surcharge_amount: 0,
+          total_amount: courtesyFlag ? 0 : unitPrice,
+          is_courtesy: courtesyFlag,
+          status: 'PENDENTE',
+          field_data: {
+            is_courtesy: courtesyFlag,
+            replaced_from: oldName,
+            ...(reasonNote ? { change_reason: reasonNote } : {}),
+            changed_by: actorName,
+            changed_at: nowIso
+          },
+          created_at: nowIso,
+          updated_at: nowIso
+        };
+        targetItem.services!.push(newSrv);
+        pendingMutations.push({
+          table: 'service_order_item_services',
+          action: 'INSERT',
+          payload: newSrv,
+          tenant_id: order.tenant_id
+        });
+      } else {
+        oldSrv.service_id = newSrvDef.id;
+        oldSrv.service_name = newSrvDef.name;
+        if (params.technicianId) oldSrv.technician_id = params.technicianId;
+        oldSrv.unit_price = unitPrice;
+        oldSrv.discount_amount = courtesyFlag ? gross : 0;
+        oldSrv.surcharge_amount = 0;
+        oldSrv.total_amount = courtesyFlag ? 0 : gross;
+        oldSrv.is_courtesy = courtesyFlag;
+        if (oldSrv.status === 'CANCELADO') oldSrv.status = 'PENDENTE';
+        oldSrv.field_data = {
+          ...(oldSrv.field_data || {}),
+          is_courtesy: courtesyFlag,
+          replaced_from: oldName,
+          ...(reasonNote ? { change_reason: reasonNote } : {}),
+          changed_by: actorName,
+          changed_at: nowIso
+        };
+        oldSrv.updated_at = nowIso;
+
+        pendingMutations.push({
+          table: 'service_order_item_services',
+          action: 'UPDATE',
+          payload: {
+            service_id: oldSrv.service_id,
+            service_name: oldSrv.service_name,
+            technician_id: oldSrv.technician_id || null,
+            unit_price: oldSrv.unit_price,
+            discount_amount: oldSrv.discount_amount,
+            surcharge_amount: oldSrv.surcharge_amount,
+            total_amount: oldSrv.total_amount,
+            is_courtesy: oldSrv.is_courtesy,
+            status: oldSrv.status,
+            field_data: oldSrv.field_data,
+            updated_at: nowIso
+          },
+          matchField: 'id',
+          matchValue: oldSrv.id,
+          tenant_id: order.tenant_id
+        });
+      }
+
+      auditDetail = `Substituído serviço "${oldName}" por "${newSrvDef.name}" (R$ ${(courtesyFlag ? 0 : unitPrice).toFixed(2)}${courtesyFlag ? ' - Cortesia' : ''})${reasonNote ? ` — Motivo: ${reasonNote}` : ''}`;
+    };
+
+    if (params.action === 'REPLACE') {
+      const oldSrv = targetItem.services.find(s => s.id === params.targetItemServiceId);
+      if (!oldSrv) throw new Error('Serviço original não encontrado no item.');
+      const newSrvDef = catalogServices.find(s => s.id === params.newServiceId);
+      if (!newSrvDef) throw new Error('Novo serviço selecionado não encontrado.');
+      applyReplaceOnService(oldSrv, newSrvDef, cleanReason);
+    } else if (params.action === 'ADD') {
+      const newSrvDef = catalogServices.find(s => s.id === params.newServiceId);
+      if (!newSrvDef) throw new Error('Serviço selecionado não encontrado.');
+
+      const shouldWaive = params.applyWaiveVerification ?? defaultWaive;
+      const isRefill = /recarga|refill/i.test(`${newSrvDef.name} ${newSrvDef.code || ''}`);
+      const activeVerification = shouldWaive && isRefill
+        ? targetItem.services.find(
+            s => s.status !== 'CANCELADO' && /verific|diagnost|teste/i.test(s.service_name || '')
+          )
+        : undefined;
+
+      if (activeVerification) {
+        applyReplaceOnService(
+          activeVerification,
+          newSrvDef,
+          cleanReason || 'Verificação isentada/substituída pela Recarga'
+        );
+      } else {
+        const unitPrice =
+          params.customUnitPrice !== undefined
+            ? Math.max(0, Number(params.customUnitPrice) || 0)
+            : this.getServicePriceForModel(newSrvDef.id, targetItem.model_id);
+        const courtesyFlag = Boolean(params.isCourtesy);
+        const newSrv: ServiceOrderItemService = {
+          id: generateUUID(),
+          tenant_id: order.tenant_id,
+          service_order_item_id: targetItem.id,
+          service_id: newSrvDef.id,
+          service_name: newSrvDef.name,
+          technician_id: params.technicianId || targetItem.assigned_technician_id,
+          quantity: 1,
+          unit_price: unitPrice,
+          discount_amount: courtesyFlag ? unitPrice : 0,
+          surcharge_amount: 0,
+          total_amount: courtesyFlag ? 0 : unitPrice,
+          is_courtesy: courtesyFlag,
+          status: 'PENDENTE',
+          field_data: {
+            is_courtesy: courtesyFlag,
+            ...(cleanReason ? { change_reason: cleanReason } : {}),
+            changed_by: actorName,
+            changed_at: nowIso
+          },
+          created_at: nowIso,
+          updated_at: nowIso
+        };
+        targetItem.services.push(newSrv);
+        pendingMutations.push({
+          table: 'service_order_item_services',
+          action: 'INSERT',
+          payload: newSrv,
+          tenant_id: order.tenant_id
+        });
+        auditDetail = `Adicionado serviço "${newSrvDef.name}" (R$ ${(courtesyFlag ? 0 : unitPrice).toFixed(2)}${courtesyFlag ? ' - Cortesia' : ''})${cleanReason ? ` — Motivo: ${cleanReason}` : ''}`;
+      }
+    } else if (params.action === 'REMOVE') {
+      const targetSrv = targetItem.services.find(s => s.id === params.targetItemServiceId);
+      if (!targetSrv || targetSrv.status === 'CANCELADO') {
+        throw new Error('Serviço não encontrado ou já cancelado.');
+      }
+      const activeCount = targetItem.services.filter(s => s.status !== 'CANCELADO').length;
+      if (activeCount <= 1) {
+        throw new Error('O item precisa manter pelo menos 1 serviço ativo. Use "Trocar" ou "Cortesia".');
+      }
+      const removedName = targetSrv.service_name || 'Serviço';
+
+      if (mode === 'KEEP_CANCELLED') {
+        const grossOld = (Number(targetSrv.unit_price) || 0) * (Number(targetSrv.quantity) || 1);
+        targetSrv.status = 'CANCELADO';
+        targetSrv.discount_amount = grossOld;
+        targetSrv.total_amount = 0;
+        targetSrv.field_data = {
+          ...(targetSrv.field_data || {}),
+          cancelled_reason: cleanReason || 'Removido na bancada',
+          changed_by: actorName,
+          changed_at: nowIso
+        };
+        targetSrv.updated_at = nowIso;
+        pendingMutations.push({
+          table: 'service_order_item_services',
+          action: 'UPDATE',
+          payload: {
+            status: 'CANCELADO',
+            discount_amount: targetSrv.discount_amount,
+            total_amount: 0,
+            field_data: targetSrv.field_data,
+            updated_at: nowIso
+          },
+          matchField: 'id',
+          matchValue: targetSrv.id,
+          tenant_id: order.tenant_id
+        });
+      } else {
+        targetItem.services = targetItem.services.filter(s => s.id !== targetSrv.id);
+        pendingMutations.push({
+          table: 'service_order_item_services',
+          action: 'DELETE',
+          payload: null,
+          matchField: 'id',
+          matchValue: targetSrv.id,
+          tenant_id: order.tenant_id
+        });
+      }
+      auditDetail = `Removido serviço "${removedName}"${cleanReason ? ` — Motivo: ${cleanReason}` : ''}`;
+    } else if (params.action === 'TOGGLE_COURTESY') {
+      const targetSrv = targetItem.services.find(s => s.id === params.targetItemServiceId);
+      if (!targetSrv) throw new Error('Serviço não encontrado no item.');
+      const nextCourtesy = params.isCourtesy !== undefined ? Boolean(params.isCourtesy) : !Boolean(targetSrv.is_courtesy);
+      const qty = Number(targetSrv.quantity) || 1;
+      const gross = (Number(targetSrv.unit_price) || 0) * qty;
+      targetSrv.is_courtesy = nextCourtesy;
+      targetSrv.discount_amount = nextCourtesy ? gross : 0;
+      targetSrv.total_amount = nextCourtesy ? 0 : gross;
+      targetSrv.field_data = {
+        ...(targetSrv.field_data || {}),
+        is_courtesy: nextCourtesy,
+        ...(cleanReason ? { change_reason: cleanReason } : {}),
+        changed_by: actorName,
+        changed_at: nowIso
+      };
+      targetSrv.updated_at = nowIso;
+      pendingMutations.push({
+        table: 'service_order_item_services',
+        action: 'UPDATE',
+        payload: {
+          is_courtesy: nextCourtesy,
+          discount_amount: targetSrv.discount_amount,
+          total_amount: targetSrv.total_amount,
+          field_data: targetSrv.field_data,
+          updated_at: nowIso
+        },
+        matchField: 'id',
+        matchValue: targetSrv.id,
+        tenant_id: order.tenant_id
+      });
+      auditDetail = `${nextCourtesy ? 'Aplicada' : 'Removida'} cortesia no serviço "${targetSrv.service_name || 'Serviço'}"`;
+    }
+
+    targetItem.updated_at = nowIso;
+    this.recalculateOrderTotals(order, nowIso);
+    this.saveStoreData(data);
+
+    for (const mut of pendingMutations) {
+      this.enqueueOrExecuteMutation(mut);
+    }
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_order_items',
+      action: 'UPDATE',
+      payload: {
+        subtotal_amount: targetItem.subtotal_amount,
+        total_amount: targetItem.total_amount,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: targetItem.id,
+      tenant_id: order.tenant_id
+    });
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_orders',
+      action: 'UPDATE',
+      payload: {
+        subtotal_amount: order.subtotal_amount,
+        total_amount: order.total_amount,
+        remaining_amount: order.remaining_amount,
+        financial_status: order.financial_status,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: order.id,
+      tenant_id: order.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: order.tenant_id,
+      user_name: actorName,
+      action: 'AJUSTE_SERVICO_ITEM',
+      resource: 'service_order_items',
+      resource_id: targetItem.id,
+      details: `OS #${order.order_number} (${targetItem.model?.name || targetItem.internal_identifier || 'Item'}): ${auditDetail}. Novo total da OS: R$ ${order.total_amount.toFixed(2)}`
+    });
+
+    const overpaymentAmount = Math.max(0, (Number(order.paid_amount) || 0) - order.total_amount);
+    return { order, overpaymentAmount };
+  }
+
+  static registerOrderOverpaymentRefund(
+    orderId: string,
+    amount: number,
+    paymentMethod: PaymentMethod,
+    performedByName?: string,
+    performedByUserId?: string
+  ): ServiceOrder {
+    const data = this.getStoreData();
+    const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === orderId);
+    if (orderIdx === -1) throw new Error('Ordem de Serviço não encontrada.');
+
+    const order: ServiceOrder = data.serviceOrders[orderIdx];
+    const overpayment = Math.max(0, (Number(order.paid_amount) || 0) - order.total_amount);
+    const refundAmt = Math.min(Number(amount) || 0, overpayment);
+    if (refundAmt <= 0) {
+      throw new Error('Não há valor excedente a devolver para esta Ordem de Serviço.');
+    }
+
+    const actorId = performedByUserId || order.opened_by;
+    const actorName = performedByName || 'Atendente';
+    const nowIso = new Date().toISOString();
+
+    // Registra sangria vinculada à OS no caixa conforme política da empresa
+    const { mode, policy, defaultFloat } = this.getCashRegisterConfig(order.tenant_id);
+    if (policy !== 'OPTIONAL') {
+      let active = (data.cashRegisters || []).find((r: CashRegisterSession) =>
+        r.tenant_id === order.tenant_id &&
+        r.status === 'ABERTO' &&
+        (mode === 'SHARED' || r.opened_by === actorId)
+      );
+      if (!active && policy === 'REQUIRE_OPEN') {
+        throw new Error('Política da empresa exige Caixa Aberto para registrar devolução de pagamento.');
+      }
+      if (!active && policy === 'AUTO_OPEN') {
+        const opened = this.openCashRegister(
+          order.tenant_id,
+          defaultFloat,
+          actorId,
+          actorName,
+          `Abertura automática ao registrar devolução da OS #${order.order_number}`
+        );
+        const fresh = this.getStoreData();
+        active = (fresh.cashRegisters || []).find((r: CashRegisterSession) => r.id === opened.id);
+        if (active) {
+          data.cashRegisters = fresh.cashRegisters;
+        }
+      }
+      if (active) {
+        const movement: CashRegisterMovement = {
+          id: generateUUID(),
+          tenant_id: order.tenant_id,
+          register_id: active.id,
+          type: 'SANGRIA',
+          amount: refundAmt,
+          payment_method: paymentMethod || 'DINHEIRO',
+          order_id: order.id,
+          order_number: order.order_number,
+          description: `Devolução de diferença da OS #${order.order_number} (ajuste de serviço - ${paymentMethod || 'DINHEIRO'})`,
+          performed_by: actorId,
+          performed_by_name: actorName,
+          created_at: nowIso
+        };
+        active.movements.push(movement);
+        this.enqueueOrExecuteMutation({
+          table: 'cash_register_movements',
+          action: 'INSERT',
+          payload: movement,
+          tenant_id: order.tenant_id
+        });
+      }
+    }
+
+    order.paid_amount = Math.max(0, (Number(order.paid_amount) || 0) - refundAmt);
+    this.recalculateOrderTotals(order, nowIso);
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_orders',
+      action: 'UPDATE',
+      payload: {
+        paid_amount: order.paid_amount,
+        remaining_amount: order.remaining_amount,
+        financial_status: order.financial_status,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: order.id,
+      tenant_id: order.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: order.tenant_id,
+      user_name: actorName,
+      action: 'DEVOLUCAO_DIFERENCA_OS',
+      resource: 'service_orders',
+      resource_id: order.id,
+      details: `Devolução de R$ ${refundAmt.toFixed(2)} (${paymentMethod || 'DINHEIRO'}) ao cliente na OS nº ${order.order_number} após ajuste de serviço`
+    });
+
+    return order;
+  }
+
   static toggleOrderItemServiceCourtesy(
     orderId: string,
     itemServiceId: string,
@@ -4728,28 +5201,8 @@ export class AppStore {
     };
     targetService.updated_at = nowIso;
 
-    targetItem.subtotal_amount = (targetItem.services || []).reduce(
-      (sum, s) => sum + (Number(s.total_amount) || 0),
-      0
-    );
-    targetItem.total_amount = Math.max(0, targetItem.subtotal_amount - (Number(targetItem.discount_amount) || 0));
     targetItem.updated_at = nowIso;
-
-    order.subtotal_amount = (order.items || []).reduce((sum, it) => sum + (Number(it.total_amount) || 0), 0);
-    order.total_amount = Math.max(
-      0,
-      order.subtotal_amount - (Number(order.discount_amount) || 0) + (Number(order.surcharge_amount) || 0)
-    );
-    order.remaining_amount = Math.max(0, order.total_amount - (Number(order.paid_amount) || 0));
-    order.financial_status =
-      order.total_amount === 0
-        ? 'ISENTO'
-        : (order.paid_amount || 0) >= order.total_amount
-          ? 'PAGO'
-          : (order.paid_amount || 0) > 0
-            ? 'PAGO_PARCIAL'
-            : 'PENDENTE';
-    order.updated_at = nowIso;
+    this.recalculateOrderTotals(order, nowIso);
 
     this.saveStoreData(data);
 
@@ -5368,6 +5821,8 @@ export class AppStore {
       cash_register_mode: s.cash_register_mode || 'SHARED',
       cash_register_policy: s.cash_register_policy || 'AUTO_OPEN',
       default_cash_register_float: s.default_cash_register_float ?? 0,
+      service_change_mode: s.service_change_mode || 'REPLACE',
+      waive_verification_if_refilled: s.waive_verification_if_refilled ?? true,
       sync_operation_mode: s.sync_operation_mode || 'CLOUD_ONLY',
       lan_hub_url: s.lan_hub_url || '',
       lan_hub_token: s.lan_hub_token || '',
@@ -5476,6 +5931,8 @@ export class AppStore {
         cash_register_mode: updated.cash_register_mode || 'SHARED',
         cash_register_policy: updated.cash_register_policy || 'AUTO_OPEN',
         default_cash_register_float: updated.default_cash_register_float ?? 0,
+        service_change_mode: updated.service_change_mode || 'REPLACE',
+        waive_verification_if_refilled: updated.waive_verification_if_refilled ?? true,
         sync_operation_mode: updated.sync_operation_mode || 'CLOUD_ONLY',
         lan_hub_url: updated.lan_hub_url ?? null,
         lan_hub_token: updated.lan_hub_token ?? null,
@@ -5544,6 +6001,12 @@ export class AppStore {
     }
     if (updates.default_cash_register_float !== undefined && updates.default_cash_register_float !== old.default_cash_register_float) {
       diffs.push(`Fundo de troco padrão: R$ ${Number(updates.default_cash_register_float).toFixed(2)}`);
+    }
+    if (updates.service_change_mode !== undefined && updates.service_change_mode !== old.service_change_mode) {
+      diffs.push(`Modo de troca de serviços na OS: ${updates.service_change_mode === 'KEEP_CANCELLED' ? 'Manter anterior Cancelado' : 'Substituir diretamente'}`);
+    }
+    if (updates.waive_verification_if_refilled !== undefined && updates.waive_verification_if_refilled !== old.waive_verification_if_refilled) {
+      diffs.push(`Isentar verificação ao adicionar recarga: ${updates.waive_verification_if_refilled ? 'Sim' : 'Não'}`);
     }
     if (updates.sync_operation_mode !== undefined && updates.sync_operation_mode !== old.sync_operation_mode) {
       diffs.push(`Modo de sincronização: ${updates.sync_operation_mode === 'HYBRID_LAN_HUB' ? 'Nível 2 (Híbrido Hub LAN + Nuvem)' : 'Nível 1 (Nuvem + Offline Local)'}`);

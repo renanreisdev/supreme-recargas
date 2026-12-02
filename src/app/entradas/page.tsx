@@ -52,6 +52,7 @@ function EntriesListContent() {
   const canAllowZeroValue = hasPermission('allow_zero_value_delivery') || currentUser?.role === 'ADMINISTRADOR';
   const canReopenEntry = hasPermission('reopen_entry') || hasPermission('orders_reopen') || currentUser?.role === 'ADMINISTRADOR';
   const canDeleteEntry = hasPermission('delete_entry') || hasPermission('orders_cancel') || currentUser?.role === 'ADMINISTRADOR';
+  const canAdjustItemServices = hasPermission('adjust_item_services') || currentUser?.role === 'ADMINISTRADOR';
 
   const loadData = () => {
     const data = AppStore.getServiceOrders(currentCompany.id);
@@ -423,6 +424,7 @@ function EntriesListContent() {
         currentUser={currentUser}
         canAllowZeroValue={canAllowZeroValue}
         canApplyDiscount={canApplyDiscount}
+        canAdjustItemServices={canAdjustItemServices}
         autoPrintOnDelivery={settings.auto_print_on_delivery}
         printDeliveryCopies={settings.print_delivery_copies}
       />

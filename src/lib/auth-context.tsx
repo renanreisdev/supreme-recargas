@@ -405,6 +405,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       case 'change_assigned_technician':
       case 'transfer_assigned_tech_order':
       case 'edit_other_technician_orders':
+      case 'adjust_item_services':
       case 'orders_cancel':
       case 'orders_reopen':
       case 'orders_discount':

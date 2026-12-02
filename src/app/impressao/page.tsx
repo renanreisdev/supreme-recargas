@@ -257,12 +257,15 @@ function ThermalPrintContent() {
                   {cfg.show_item_services && it.services && it.services.length > 0 && (
                     <div className="pl-2 text-[9px] text-gray-800">
                       {it.services.map((s, sIdx) => {
-                        const isCourtesy = Boolean(s.is_courtesy || s.field_data?.is_courtesy);
+                        const isCancelled = s.status === 'CANCELADO';
+                        const isCourtesy = !isCancelled && Boolean(s.is_courtesy || s.field_data?.is_courtesy);
                         return (
-                          <div key={s.id || sIdx} className="flex justify-between gap-2">
-                            <span>• {s.service_name}{isCourtesy ? ' (CORTESIA)' : ''}</span>
+                          <div key={s.id || sIdx} className={`flex justify-between gap-2 ${isCancelled ? 'line-through opacity-60' : ''}`}>
+                            <span>• {s.service_name}{isCancelled ? ' (CANCELADO)' : isCourtesy ? ' (CORTESIA)' : ''}</span>
                             {cfg.show_prices && (
-                              <span className="shrink-0">{isCourtesy ? 'CORTESIA (R$ 0,00)' : formatCurrency(s.total_amount)}</span>
+                              <span className="shrink-0">
+                                {isCancelled ? 'R$ 0,00' : isCourtesy ? 'CORTESIA (R$ 0,00)' : formatCurrency(s.total_amount)}
+                              </span>
                             )}
                           </div>
                         );
