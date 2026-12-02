@@ -90,6 +90,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
   const roleConfig = getRoleBadgeConfig(currentUser.role);
   const isGlobalSuperAdmin = currentUser.role === 'SUPER_ADMIN' && !impersonatedTenantId;
   const companyLimits = currentCompany && !isGlobalSuperAdmin ? AppStore.getEffectiveLimits(currentCompany.id) : null;
+  const companySettings = currentCompany && !isGlobalSuperAdmin ? AppStore.getSettings(currentCompany.id) : null;
 
   const handleOpenAccountModal = (tab: 'timeout' | 'password' = 'timeout') => {
     setAccountTab(tab);
@@ -239,7 +240,10 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
           title: 'Frente de Caixa (PDV)',
           href: '/caixa',
           icon: Banknote,
-          show: ['ADMINISTRADOR', 'ATENDENTE'].includes(currentUser.role) && AppStore.isModuleEnabledForTenant(currentCompany.id, 'frente_caixa')
+          show:
+            ['ADMINISTRADOR', 'ATENDENTE'].includes(currentUser.role) &&
+            AppStore.isModuleEnabledForTenant(currentCompany.id, 'frente_caixa') &&
+            companySettings?.cash_register_policy !== 'DISABLED'
         },
         {
           title: 'Bancada Técnica (Kanban)',
