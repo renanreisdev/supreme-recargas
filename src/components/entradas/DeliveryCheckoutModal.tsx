@@ -9,7 +9,8 @@ import {
   CheckCircle2,
   Gift,
   Wrench,
-  Banknote
+  Banknote,
+  PlusCircle
 } from 'lucide-react';
 import { ServiceOrder, PaymentMethod, Profile } from '@/types';
 import { AppStore } from '@/lib/store';
@@ -52,6 +53,8 @@ export function DeliveryCheckoutModal({
   const [receiverRelation, setReceiverRelation] = useState('Próprio Cliente');
   const [payments, setPayments] = useState<Array<{ id: string; method: PaymentMethod; amount: number }>>([]);
   const [deliveryNotes, setDeliveryNotes] = useState('');
+  const [extraSurcharge, setExtraSurcharge] = useState<number>(0);
+  const [extraSurchargeLabel, setExtraSurchargeLabel] = useState('');
   const [showServicesAdjuster, setShowServicesAdjuster] = useState(false);
   const [refundMethod, setRefundMethod] = useState<PaymentMethod>('DINHEIRO');
 
@@ -69,6 +72,8 @@ export function DeliveryCheckoutModal({
       setReceiverDoc(order.customer?.document || '');
       setReceiverRelation('Próprio Cliente');
       setDeliveryNotes('');
+      setExtraSurcharge(0);
+      setExtraSurchargeLabel('');
       setShowServicesAdjuster(false);
       setRefundMethod('DINHEIRO');
       setShowZeroValueModal(false);
@@ -79,7 +84,7 @@ export function DeliveryCheckoutModal({
         {
           id: `pay-${Date.now()}-1`,
           method: 'PIX',
-          amount: remainingToPay
+          amount: remainingToPay > 0 ? remainingToPay : 0
         }
       ]);
     }
@@ -107,16 +112,35 @@ export function DeliveryCheckoutModal({
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
   );
 
-  const overpaymentAmount = Math.max(0, (Number(currentOrder.paid_amount) || 0) - currentOrder.total_amount);
-  const modalRemainingToPay = Math.max(0, currentOrder.total_amount - (currentOrder.paid_amount || 0));
+  const safeExtraSurcharge = Math.max(0, Number(extraSurcharge) || 0);
+  const effectiveTotal = Math.max(0, (Number(currentOrder.total_amount) || 0) + safeExtraSurcharge);
+  const paidAlready = Number(currentOrder.paid_amount) || 0;
+  const overpaymentAmount = Math.max(0, paidAlready - effectiveTotal);
+  const modalRemainingToPay = Math.max(0, effectiveTotal - paidAlready);
+  const isFullyPaid = modalRemainingToPay <= 0;
   const totalPaidSum = payments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
   const diff = totalPaidSum - modalRemainingToPay;
   const liveChange = diff > 0 ? diff : 0;
   const liveRemaining = diff < 0 ? Math.abs(diff) : 0;
 
+  const handleExtraSurchargeChange = (rawValue: string) => {
+    const nextVal = Math.max(0, parseFloat(rawValue) || 0);
+    setExtraSurcharge(nextVal);
+    const nextRemaining = Math.max(0, (Number(currentOrder.total_amount) || 0) + nextVal - paidAlready);
+    setPayments(prev => {
+      if (prev.length === 1) {
+        return [{ ...prev[0], amount: nextRemaining }];
+      }
+      if (prev.length === 0 && nextRemaining > 0) {
+        return [{ id: `pay-${Date.now()}-1`, method: 'PIX', amount: nextRemaining }];
+      }
+      return prev;
+    });
+  };
+
   const handleOrderAdjustedInModal = (updated: ServiceOrder) => {
     setActiveOrder({ ...updated, items: [...(updated.items || [])] });
-    const newRemaining = Math.max(0, updated.total_amount - (updated.paid_amount || 0));
+    const newRemaining = Math.max(0, updated.total_amount + safeExtraSurcharge - (updated.paid_amount || 0));
     setPayments(prev =>
       prev.length === 1
         ? [{ ...prev[0], amount: newRemaining }]
@@ -151,7 +175,7 @@ export function DeliveryCheckoutModal({
         currentUser?.full_name || 'Atendente'
       );
       setActiveOrder({ ...updated, items: [...(updated.items || [])] });
-      const newRemaining = Math.max(0, updated.total_amount - (updated.paid_amount || 0));
+      const newRemaining = Math.max(0, updated.total_amount + safeExtraSurcharge - (updated.paid_amount || 0));
       setPayments(prev =>
         prev.length === 1
           ? [{ ...prev[0], amount: newRemaining }]
@@ -166,7 +190,7 @@ export function DeliveryCheckoutModal({
 
   const handleAddPaymentLine = () => {
     const currentPaidSum = payments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
-    const orderRemaining = Math.max(0, currentOrder.total_amount - (currentOrder.paid_amount || 0));
+    const orderRemaining = Math.max(0, currentOrder.total_amount + safeExtraSurcharge - (currentOrder.paid_amount || 0));
     const stillDue = Math.max(0, orderRemaining - currentPaidSum);
 
     setPayments([
@@ -206,10 +230,12 @@ export function DeliveryCheckoutModal({
         receiver_document: receiverDoc.trim(),
         receiver_relation: receiverRelation,
         notes: options.customNotes || deliveryNotes,
-        payments: options.isZeroValue 
-          ? [] 
+        payments: (options.isZeroValue || modalRemainingToPay <= 0)
+          ? []
           : payments.filter(p => Number(p.amount) > 0).map(p => ({ payment_method: p.method, amount: Number(p.amount) })),
         apply_discount: options.applyDiscount,
+        apply_surcharge: safeExtraSurcharge > 0 ? safeExtraSurcharge : undefined,
+        surcharge_label: extraSurchargeLabel.trim() || undefined,
         is_zero_value: options.isZeroValue
       }, currentUser?.full_name || 'Atendente', currentUser?.id);
 
@@ -514,66 +540,135 @@ export function DeliveryCheckoutModal({
               </div>
             </div>
 
-            {/* Payments Split Box */}
-            <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-900 dark:text-white">Pagamentos & Baixa Financeira</span>
-                <span className="font-bold text-emerald-600">Saldo a Pagar: {formatCurrency(modalRemainingToPay)}</span>
-              </div>
-
-              {payments.map((p) => (
-                <div key={p.id} className="flex items-center gap-2">
-                  <Select
-                    value={p.method}
-                    onChange={e => handleUpdatePaymentLine(p.id, 'method', e.target.value)}
-                    className="h-10 text-xs rounded-xl flex-1"
-                  >
-                    <option value="PIX">PIX</option>
-                    <option value="DINHEIRO">Dinheiro</option>
-                    <option value="CARTAO_DEBITO">Cartão de Débito</option>
-                    <option value="CARTAO_CREDITO">Cartão de Crédito</option>
-                    <option value="A_PRAZO">A Prazo / Faturado</option>
-                    <option value="ISENTO">Isento / Garantia</option>
-                  </Select>
-
-                  <Input
-                    type="number"
-                    step="0.01"
-                    placeholder="Valor"
-                    value={p.amount || ''}
-                    onChange={e => handleUpdatePaymentLine(p.id, 'amount', e.target.value)}
-                    className="h-10 text-xs rounded-xl w-28 text-right font-bold"
-                  />
-
-                  {payments.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemovePaymentLine(p.id)}
-                      className="text-rose-500 hover:text-rose-700 p-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+            {/* Extra Charge / Surcharge Box */}
+            <div className="p-3.5 bg-slate-50/80 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                    <PlusCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>Valor Extra / Taxa (Opcional)</span>
+                  </div>
+                  {(currentOrder.surcharge_amount || 0) > 0 && (
+                    <span className="inline-block mt-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                      Já incluso na OS: + {formatCurrency(currentOrder.surcharge_amount)}
+                    </span>
                   )}
                 </div>
-              ))}
-
-              <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-800">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleAddPaymentLine}
-                  className="text-xs text-emerald-600 h-7 px-2"
-                >
-                  + Dividir em Outra Forma (Split)
-                </Button>
-
-                <div className="text-right text-xs">
-                  {liveChange > 0 && <span className="text-emerald-600 font-bold">Troco: {formatCurrency(liveChange)}</span>}
-                  {liveRemaining > 0 && <span className="text-amber-600 font-bold">Faltante: {formatCurrency(liveRemaining)}</span>}
+                <div className="w-28 shrink-0">
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="R$ 0,00"
+                    value={extraSurcharge || ''}
+                    onChange={e => handleExtraSurchargeChange(e.target.value)}
+                    className="h-9 text-xs rounded-xl text-right font-bold bg-white dark:bg-slate-900"
+                  />
                 </div>
               </div>
+
+              {safeExtraSurcharge > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <Input
+                    placeholder="Descrição (ex: Taxa de entrega, motoboy...)"
+                    value={extraSurchargeLabel}
+                    onChange={e => setExtraSurchargeLabel(e.target.value)}
+                    className="h-9 text-xs rounded-xl bg-white dark:bg-slate-900"
+                  />
+                  <div className="flex justify-between items-center text-[11px] font-bold text-slate-700 dark:text-slate-300 px-0.5">
+                    <span>Total atualizado:</span>
+                    <span className="text-emerald-600 dark:text-emerald-400">{formatCurrency(effectiveTotal)}</span>
+                  </div>
+                </div>
+              )}
             </div>
+
+            {/* Payments Split Box or Paid Confirmation */}
+            {isFullyPaid ? (
+              <div className="p-4 bg-emerald-50/90 dark:bg-emerald-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    {effectiveTotal === 0
+                      ? 'OS Isenta / Cortesia (R$ 0,00)'
+                      : 'OS já quitada — nenhum pagamento pendente'}
+                  </span>
+                </div>
+                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Total: {formatCurrency(effectiveTotal)} • Já pago: {formatCurrency(paidAlready)} • Saldo: R$ 0,00
+                </p>
+                <p className="text-[11px] text-emerald-700/85 dark:text-emerald-300/85">
+                  Não há valor restante a cobrar. Confira o recebedor e clique em &quot;Confirmar Baixa &amp; Entregar&quot;.
+                </p>
+              </div>
+            ) : (
+              <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-900 dark:text-white">Pagamentos &amp; Baixa Financeira</span>
+                    <span className="font-bold text-emerald-600">Saldo a Pagar: {formatCurrency(modalRemainingToPay)}</span>
+                  </div>
+                  {(paidAlready > 0 || safeExtraSurcharge > 0) && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Total: {formatCurrency(effectiveTotal)} • Já pago: {formatCurrency(paidAlready)}
+                    </div>
+                  )}
+                </div>
+
+                {payments.map((p) => (
+                  <div key={p.id} className="flex items-center gap-2">
+                    <Select
+                      value={p.method}
+                      onChange={e => handleUpdatePaymentLine(p.id, 'method', e.target.value)}
+                      className="h-10 text-xs rounded-xl flex-1"
+                    >
+                      <option value="PIX">PIX</option>
+                      <option value="DINHEIRO">Dinheiro</option>
+                      <option value="CARTAO_DEBITO">Cartão de Débito</option>
+                      <option value="CARTAO_CREDITO">Cartão de Crédito</option>
+                      <option value="A_PRAZO">A Prazo / Faturado</option>
+                      <option value="ISENTO">Isento / Garantia</option>
+                    </Select>
+
+                    <Input
+                      type="number"
+                      step="0.01"
+                      placeholder="Valor"
+                      value={p.amount || ''}
+                      onChange={e => handleUpdatePaymentLine(p.id, 'amount', e.target.value)}
+                      className="h-10 text-xs rounded-xl w-28 text-right font-bold"
+                    />
+
+                    {payments.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePaymentLine(p.id)}
+                        className="text-rose-500 hover:text-rose-700 p-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+
+                <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleAddPaymentLine}
+                    className="text-xs text-emerald-600 h-7 px-2"
+                  >
+                    + Dividir em Outra Forma (Split)
+                  </Button>
+
+                  <div className="text-right text-xs">
+                    {liveChange > 0 && <span className="text-emerald-600 font-bold">Troco: {formatCurrency(liveChange)}</span>}
+                    {liveRemaining > 0 && <span className="text-amber-600 font-bold">Faltante: {formatCurrency(liveRemaining)}</span>}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Delivery Notes */}
             <div>

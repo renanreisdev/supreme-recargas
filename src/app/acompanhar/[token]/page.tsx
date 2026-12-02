@@ -484,9 +484,31 @@ export default function PublicTrackingPage() {
             </div>
 
             {/* Total Financial Summary */}
-            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 flex justify-between items-center text-xs">
-              <span className="font-bold text-slate-400">Total do Atendimento:</span>
-              <span className="text-base font-black text-emerald-400">{formatCurrency(order.total_amount)}</span>
+            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800/80 space-y-1.5 text-xs">
+              {((order.discount_amount || 0) > 0 || (order.surcharge_amount || 0) > 0) && (
+                <div className="space-y-1 pb-1.5 border-b border-slate-800/80 text-[11px] text-slate-400">
+                  <div className="flex justify-between items-center">
+                    <span>Subtotal:</span>
+                    <span>{formatCurrency(order.subtotal_amount)}</span>
+                  </div>
+                  {(order.discount_amount || 0) > 0 && (
+                    <div className="flex justify-between items-center text-rose-400">
+                      <span>Desconto:</span>
+                      <span>- {formatCurrency(order.discount_amount)}</span>
+                    </div>
+                  )}
+                  {(order.surcharge_amount || 0) > 0 && (
+                    <div className="flex justify-between items-center text-amber-400">
+                      <span>Acréscimo / Taxa Extra:</span>
+                      <span>+ {formatCurrency(order.surcharge_amount)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex justify-between items-center">
+                <span className="font-bold text-slate-400">Total do Atendimento:</span>
+                <span className="text-base font-black text-emerald-400">{formatCurrency(order.total_amount)}</span>
+              </div>
             </div>
 
             {/* WhatsApp Contact Action */}

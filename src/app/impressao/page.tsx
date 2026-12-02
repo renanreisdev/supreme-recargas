@@ -328,6 +328,12 @@ function ThermalPrintContent() {
                     <span>- {formatCurrency(currentOrder.discount_amount)}</span>
                   </div>
                 )}
+                {(currentOrder.surcharge_amount || 0) > 0 && (
+                  <div className="flex justify-between">
+                    <span>Acréscimo / Taxa Extra:</span>
+                    <span>+ {formatCurrency(currentOrder.surcharge_amount)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between font-bold text-xs pt-1 border-t border-dotted border-black">
                   <span>{isDelivery ? 'TOTAL QUITADO:' : 'VALOR TOTAL:'}</span>
                   <span>{currentOrder.total_amount === 0 ? 'R$ 0,00 (ISENTO / CORTESIA)' : formatCurrency(currentOrder.total_amount)}</span>

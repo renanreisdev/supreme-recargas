@@ -4419,6 +4419,8 @@ export class AppStore {
       notes?: string;
       internal_notes?: string;
       discount_amount?: number;
+      surcharge_amount?: number;
+      surcharge_label?: string;
       initial_payment?: {
         amount: number;
         payment_method: PaymentMethod;
@@ -4527,8 +4529,14 @@ export class AppStore {
       };
     });
 
-    const discount = orderData.discount_amount || 0;
-    const total = Math.max(0, subtotal - discount);
+    const discount = Math.max(0, Number(orderData.discount_amount) || 0);
+    const surcharge = Math.max(0, Number(orderData.surcharge_amount) || 0);
+    const total = Math.max(0, subtotal - discount + surcharge);
+    const surchargeNote =
+      surcharge > 0 && orderData.surcharge_label?.trim()
+        ? `Acréscimo (${orderData.surcharge_label.trim()}): +R$ ${surcharge.toFixed(2).replace('.', ',')}`
+        : '';
+    const effectiveNotes = [orderData.notes?.trim(), surchargeNote].filter(Boolean).join(' | ') || undefined;
     const paid = orderData.initial_payment ? Math.min(total, orderData.initial_payment.amount) : 0;
     const remaining = Math.max(0, total - paid);
     const financialStatus: FinancialStatus = paid >= total && total > 0 ? 'PAGO' : paid > 0 ? 'PAGO_PARCIAL' : 'PENDENTE';
@@ -4552,12 +4560,12 @@ export class AppStore {
       financial_status: financialStatus,
       subtotal_amount: subtotal,
       discount_amount: discount,
-      surcharge_amount: 0,
+      surcharge_amount: surcharge,
       total_amount: total,
       paid_amount: paid,
       remaining_amount: remaining,
       tracking_token: trackingToken,
-      notes: orderData.notes,
+      notes: effectiveNotes,
       internal_notes: orderData.internal_notes,
       items: orderItems,
       customer: customerObj,
@@ -4618,7 +4626,7 @@ export class AppStore {
         financial_status: newOrder.financial_status,
         subtotal_amount: newOrder.subtotal_amount,
         discount_amount: newOrder.discount_amount,
-        surcharge_amount: 0,
+        surcharge_amount: newOrder.surcharge_amount,
         total_amount: newOrder.total_amount,
         paid_amount: newOrder.paid_amount,
         tracking_token: newOrder.tracking_token,
@@ -5604,6 +5612,8 @@ export class AppStore {
       notes?: string;
       payments?: Array<{ payment_method: PaymentMethod; amount: number }>;
       apply_discount?: number;
+      apply_surcharge?: number;
+      surcharge_label?: string;
       is_zero_value?: boolean;
     },
     performedByName?: string,
@@ -5649,18 +5659,31 @@ export class AppStore {
       }
     }
 
+    const addedSurcharge = Math.max(0, Number(deliveryData.apply_surcharge) || 0);
+    if (addedSurcharge > 0) {
+      order.surcharge_amount = (Number(order.surcharge_amount) || 0) + addedSurcharge;
+    }
+
     // Se for baixa com valor zerado (cortesia / isenção total)
     if (deliveryData.is_zero_value) {
-      order.discount_amount = order.subtotal_amount;
+      order.discount_amount = (Number(order.subtotal_amount) || 0) + (Number(order.surcharge_amount) || 0);
       order.total_amount = 0;
       order.paid_amount = 0;
       order.remaining_amount = 0;
       order.financial_status = 'PAGO';
     } else {
-      // Apply Discount on Delivery if provided
-      if (deliveryData.apply_discount && deliveryData.apply_discount > 0) {
-        order.discount_amount = (order.discount_amount || 0) + deliveryData.apply_discount;
-        order.total_amount = Math.max(0, order.subtotal_amount - order.discount_amount);
+      // Apply Discount and/or Surcharge on Delivery if provided
+      const addedDiscount = deliveryData.apply_discount && deliveryData.apply_discount > 0
+        ? deliveryData.apply_discount
+        : 0;
+      if (addedDiscount > 0) {
+        order.discount_amount = (Number(order.discount_amount) || 0) + addedDiscount;
+      }
+      if (addedDiscount > 0 || addedSurcharge > 0) {
+        order.total_amount = Math.max(
+          0,
+          (Number(order.subtotal_amount) || 0) - (Number(order.discount_amount) || 0) + (Number(order.surcharge_amount) || 0)
+        );
       }
 
       const totalPaidAllTime = (order.paid_amount || 0) + totalPaidInCheckout;
@@ -5673,6 +5696,11 @@ export class AppStore {
     order.delivered_at = deliveredAt;
     order.closed_at = deliveredAt;
 
+    const surchargeNote = addedSurcharge > 0
+      ? `[${deliveryData.surcharge_label?.trim() ? `Acréscimo (${deliveryData.surcharge_label.trim()})` : 'Valor Extra'}: +R$ ${addedSurcharge.toFixed(2).replace('.', ',')}]`
+      : '';
+    const effectiveDeliveryNotes = [surchargeNote, deliveryData.notes?.trim()].filter(Boolean).join(' | ') || undefined;
+
     // Register Delivery Object
     order.delivery_info = {
       delivered_at: deliveredAt,
@@ -5681,7 +5709,7 @@ export class AppStore {
       receiver_name: deliveryData.receiver_name,
       receiver_document: deliveryData.receiver_document,
       receiver_relation: deliveryData.receiver_relation || 'Próprio Cliente',
-      notes: deliveryData.notes
+      notes: effectiveDeliveryNotes
     };
 
     // Mark all items as ENTREGUE
@@ -5716,6 +5744,7 @@ export class AppStore {
         delivered_at: deliveredAt,
         closed_at: deliveredAt,
         discount_amount: order.discount_amount,
+        surcharge_amount: order.surcharge_amount || 0,
         total_amount: order.total_amount,
         paid_amount: order.paid_amount,
         remaining_amount: order.remaining_amount,

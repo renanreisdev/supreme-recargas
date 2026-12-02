@@ -97,6 +97,8 @@ export default function NovaEntradaPage() {
   const [assignedTechnicianId, setAssignedTechnicianId] = useState<string>('');
   const [generalNotes, setGeneralNotes] = useState('');
   const [generalDiscount, setGeneralDiscount] = useState<number>(0);
+  const [generalSurcharge, setGeneralSurcharge] = useState<number>(0);
+  const [surchargeLabel, setSurchargeLabel] = useState<string>('');
   const [hasInitialPayment, setHasInitialPayment] = useState(false);
   const [initialPaymentAmount, setInitialPaymentAmount] = useState<number>(0);
   const [initialPaymentMethod, setInitialPaymentMethod] = useState<PaymentMethod>('PIX');
@@ -187,6 +189,8 @@ export default function NovaEntradaPage() {
     setAssignedTechnicianId('');
     setGeneralNotes('');
     setGeneralDiscount(0);
+    setGeneralSurcharge(0);
+    setSurchargeLabel('');
     setHasInitialPayment(false);
     setInitialPaymentAmount(0);
 
@@ -411,7 +415,7 @@ export default function NovaEntradaPage() {
   };
 
   const subtotal = calculateSubtotal();
-  const finalTotal = Math.max(0, subtotal - (generalDiscount || 0));
+  const finalTotal = Math.max(0, subtotal - (generalDiscount || 0) + (generalSurcharge || 0));
 
   // Submit Order
   const handleSubmitOrder = (e: React.FormEvent) => {
@@ -498,6 +502,8 @@ export default function NovaEntradaPage() {
       assigned_technician_name: assignedTech ? assignedTech.full_name : undefined,
       notes: generalNotes,
       discount_amount: generalDiscount,
+      surcharge_amount: generalSurcharge || 0,
+      surcharge_label: surchargeLabel.trim() || undefined,
       initial_payment: hasInitialPayment && initialPaymentAmount > 0 ? {
         amount: Math.min(finalTotal, initialPaymentAmount),
         payment_method: initialPaymentMethod
@@ -1052,6 +1058,31 @@ export default function NovaEntradaPage() {
                   </div>
                 </div>
 
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">Valor Extra / Taxa:</span>
+                    <div className="w-28">
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="R$ 0,00"
+                        value={generalSurcharge || ''}
+                        onChange={e => setGeneralSurcharge(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="h-10 text-xs rounded-xl text-right font-bold"
+                      />
+                    </div>
+                  </div>
+                  {generalSurcharge > 0 && (
+                    <Input
+                      placeholder="Descrição (ex: Taxa de entrega, motoboy, urgência...)"
+                      value={surchargeLabel}
+                      onChange={e => setSurchargeLabel(e.target.value)}
+                      className="h-9 text-xs rounded-xl bg-white dark:bg-slate-900"
+                    />
+                  )}
+                </div>
+
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex justify-between items-center">
                   <span className="text-sm font-black text-slate-900 dark:text-white">Valor Total da OS:</span>
                   <span className="text-xl font-black text-emerald-600 dark:text-emerald-400">{formatCurrency(finalTotal)}</span>
@@ -1290,6 +1321,12 @@ export default function NovaEntradaPage() {
                 <span className="text-slate-500">Itens / Aparelhos:</span>
                 <span className="font-semibold text-slate-900 dark:text-white">{createdOrder.items?.length} item(ns)</span>
               </div>
+              {(createdOrder.surcharge_amount || 0) > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Valor Extra / Taxa:</span>
+                  <span className="font-semibold text-amber-600 dark:text-amber-400">+ {formatCurrency(createdOrder.surcharge_amount)}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-500">Valor Total:</span>
                 <span className="font-black text-emerald-600 dark:text-emerald-400">{formatCurrency(createdOrder.total_amount)}</span>
