@@ -119,7 +119,7 @@ export function ModelsTab({
     setModelBrandId(model.brand_id || '');
     setModelCategoryId(model.category_id || '');
     setModelInternalCode(model.internal_code || '');
-    setModelBarcode(model.barcode || '');
+    setModelBarcode(model.barcode || model.attributes?.barcode || model.custom_attributes?.barcode || '');
     setModelDesc(model.description || '');
     
     // Merge existing attributes
@@ -209,8 +209,10 @@ export function ModelsTab({
     // Build numeric service price overrides
     const numericServicePrices: Record<string, number> = {};
     Object.entries(modelServicePrices).forEach(([srvId, priceStr]) => {
-      const p = parseFloat(priceStr);
-      if (!isNaN(p) && p > 0) {
+      const normalized = String(priceStr || '').trim().replace(',', '.');
+      if (!normalized) return;
+      const p = parseFloat(normalized);
+      if (!isNaN(p) && p >= 0) {
         numericServicePrices[srvId] = p;
       }
     });
@@ -227,7 +229,7 @@ export function ModelsTab({
       custom_attributes: modelCustomAttributes,
       empty_weight_grams: modelEmptyWeight ? parseFloat(modelEmptyWeight) : undefined,
       full_weight_grams: modelFullWeight ? parseFloat(modelFullWeight) : undefined,
-      service_prices: Object.keys(numericServicePrices).length > 0 ? numericServicePrices : undefined,
+      service_prices: numericServicePrices,
       is_active: true
     };
 

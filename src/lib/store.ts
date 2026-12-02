@@ -1731,15 +1731,87 @@ export class AppStore {
     return String(error.code) === '23505' || /duplicate key|unique constraint/i.test(String(error.message || ''));
   }
 
+  private static sanitizeItemModelDbPayload(raw: Record<string, any> | null | undefined): Record<string, any> {
+    if (!raw || typeof raw !== 'object') return {};
+
+    const ALLOWED_COLUMNS = new Set([
+      'id',
+      'tenant_id',
+      'category_id',
+      'brand_id',
+      'brand_name',
+      'name',
+      'internal_code',
+      'description',
+      'technical_notes',
+      'attributes',
+      'service_prices',
+      'empty_weight_grams',
+      'full_weight_grams',
+      'is_active',
+      'updated_at'
+    ]);
+    const NULLABLE_COLUMNS = new Set([
+      'internal_code',
+      'description',
+      'technical_notes',
+      'brand_name',
+      'empty_weight_grams',
+      'full_weight_grams'
+    ]);
+
+    const out: Record<string, any> = {};
+
+    if ('attributes' in raw || 'custom_attributes' in raw || 'barcode' in raw) {
+      const mergedAttrs: Record<string, any> = {
+        ...(raw.attributes && typeof raw.attributes === 'object' ? raw.attributes : {}),
+        ...(raw.custom_attributes && typeof raw.custom_attributes === 'object' ? raw.custom_attributes : {})
+      };
+      if ('barcode' in raw) {
+        const cleanBarcode = typeof raw.barcode === 'string' ? raw.barcode.trim() : raw.barcode;
+        if (cleanBarcode) {
+          mergedAttrs.barcode = cleanBarcode;
+        } else {
+          delete mergedAttrs.barcode;
+        }
+      }
+      out.attributes = mergedAttrs;
+    }
+
+    for (const key of Object.keys(raw)) {
+      if (!ALLOWED_COLUMNS.has(key) || key === 'attributes') continue;
+      const val = raw[key];
+
+      if (key === 'brand_id') {
+        out.brand_id = val ? val : null;
+      } else if (key === 'category_id') {
+        if (val) out.category_id = val;
+      } else if (key === 'service_prices') {
+        out.service_prices = val && typeof val === 'object' ? val : {};
+      } else if (NULLABLE_COLUMNS.has(key)) {
+        out[key] = val === undefined || val === '' ? null : val;
+      } else if (val !== undefined) {
+        out[key] = val;
+      }
+    }
+
+    return out;
+  }
+
   private static async executeSingleMutation(item: OfflineMutation): Promise<any> {
+    const payload =
+      item.table === 'item_models' && (item.action === 'UPDATE' || item.action === 'INSERT') && item.payload
+        ? this.sanitizeItemModelDbPayload(item.payload)
+        : item.payload;
+
     if (item.action === 'INSERT') {
-      return await supabase.from(item.table).insert(item.payload);
+      return await supabase.from(item.table).insert(payload);
     } else if (item.action === 'UPSERT') {
       const conflict = item.onConflict || (item.table === 'company_settings' ? 'tenant_id' : undefined);
-      return await supabase.from(item.table).upsert(item.payload, conflict ? { onConflict: conflict } : undefined);
+      return await supabase.from(item.table).upsert(payload, conflict ? { onConflict: conflict } : undefined);
     } else if (item.action === 'UPDATE') {
       const field = item.matchField || 'id';
-      return await supabase.from(item.table).update(item.payload).eq(field, item.matchValue);
+      return await supabase.from(item.table).update(payload).eq(field, item.matchValue);
     } else if (item.action === 'DELETE') {
       const field = item.matchField || 'id';
       return await supabase.from(item.table).delete().eq(field, item.matchValue);
@@ -1957,6 +2029,17 @@ export class AppStore {
 
     for (let idx = 0; idx < queue.length; idx++) {
       const item = queue[idx];
+
+      // Mutações antigas de item_models que falharam por colunas inexistentes (custom_attributes/barcode/PGRST204)
+      // são recuperadas automaticamente após a sanitização do payload
+      if (
+        item.status === 'CONFLICT' &&
+        item.table === 'item_models' &&
+        /custom_attributes|barcode|PGRST204|schema cache/i.test(String(item.last_error || ''))
+      ) {
+        item.status = 'PENDING';
+        item.retry_count = 0;
+      }
 
       // Mutações marcadas como CONFLICT ficam preservadas na fila até ação manual do usuário
       if (item.status === 'CONFLICT') {
@@ -3735,7 +3818,7 @@ export class AppStore {
     this.enqueueOrExecuteMutation({
       table: 'item_models',
       action: 'INSERT',
-      payload: {
+      payload: this.sanitizeItemModelDbPayload({
         id: newModel.id,
         tenant_id: newModel.tenant_id,
         category_id: newModel.category_id,
@@ -3745,12 +3828,13 @@ export class AppStore {
         internal_code: newModel.internal_code || null,
         description: newModel.description || null,
         technical_notes: newModel.technical_notes || null,
-        attributes: newModel.attributes || {},
+        attributes: mergedAttributes,
+        barcode: newModel.barcode,
         service_prices: newModel.service_prices || {},
         empty_weight_grams: newModel.empty_weight_grams ?? null,
         full_weight_grams: newModel.full_weight_grams ?? null,
         is_active: newModel.is_active !== false
-      },
+      }),
       tenant_id: newModel.tenant_id
     });
 
@@ -3772,10 +3856,40 @@ export class AppStore {
     const idx = data.models.findIndex((m: ItemModel) => m.id === id);
     if (idx === -1) throw new Error('Modelo não encontrado');
     const old = data.models[idx];
-    const updated = { ...old, ...updates, updated_at: new Date().toISOString() };
+    const nowIso = new Date().toISOString();
+    const hasAttrChanges = 'attributes' in updates || 'custom_attributes' in updates || 'barcode' in updates;
+    const mergedAttributes: Record<string, any> = hasAttrChanges
+      ? {
+          ...(old.attributes || {}),
+          ...(old.custom_attributes || {}),
+          ...(updates.attributes || {}),
+          ...(updates.custom_attributes || {})
+        }
+      : { ...(old.attributes || {}) };
+    if ('barcode' in updates) {
+      const cleanBarcode = typeof updates.barcode === 'string' ? updates.barcode.trim() : updates.barcode;
+      if (cleanBarcode) {
+        mergedAttributes.barcode = cleanBarcode;
+      } else {
+        delete mergedAttributes.barcode;
+      }
+    }
+
+    const updated: ItemModel = {
+      ...old,
+      ...updates,
+      ...(hasAttrChanges ? { attributes: mergedAttributes, custom_attributes: mergedAttributes } : {}),
+      updated_at: nowIso
+    };
     data.models[idx] = updated;
     this.saveStoreData(data);
-    this.enqueueOrExecuteMutation({ table: 'item_models', action: 'UPDATE', payload: updates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+
+    const dbPayload = this.sanitizeItemModelDbPayload({
+      ...updates,
+      ...(hasAttrChanges ? { attributes: mergedAttributes } : {}),
+      updated_at: nowIso
+    });
+    this.enqueueOrExecuteMutation({ table: 'item_models', action: 'UPDATE', payload: dbPayload, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
 
     const diffs: string[] = [];
     if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);
@@ -6460,6 +6574,9 @@ export class AppStore {
       const pendingCustomerIds = new Set(
         pendingQueue.filter(q => q.table === 'customers').map(q => q.payload?.id || q.matchValue).filter(Boolean)
       );
+      const pendingModelIds = new Set(
+        pendingQueue.filter(q => q.table === 'item_models').map(q => q.payload?.id || q.matchValue).filter(Boolean)
+      );
 
       const current = this.getStoreData();
       if (companiesData && companiesData.length > 0) current.companies = companiesData;
@@ -6481,7 +6598,17 @@ export class AppStore {
 
       if (Array.isArray(categoriesData)) current.categories = categoriesData;
       if (Array.isArray(brandsData)) current.brands = brandsData;
-      if (Array.isArray(modelsData)) current.models = modelsData;
+      if (Array.isArray(modelsData)) {
+        const localModelMap = new Map<string, ItemModel>((current.models || []).map((m: ItemModel) => [m.id, m]));
+        const remoteModelIds = new Set(modelsData.map((m: ItemModel) => m.id));
+        const localOnlyModels = (current.models || []).filter(
+          (m: ItemModel) => !remoteModelIds.has(m.id) && pendingModelIds.has(m.id)
+        );
+        const mergedRemoteModels = modelsData.map((m: ItemModel) =>
+          pendingModelIds.has(m.id) && localModelMap.has(m.id) ? localModelMap.get(m.id)! : m
+        );
+        current.models = [...localOnlyModels, ...mergedRemoteModels];
+      }
       if (Array.isArray(servicesData)) current.services = servicesData;
       if (workflowStatesData && workflowStatesData.length > 0) {
         const otherStates = (current.workflowStates || []).filter((s: WorkflowState) => s.tenant_id && s.tenant_id !== targetTenant);

@@ -519,4 +519,107 @@ describe('Nível 1 & Nível 2: Resiliência Offline, Resolução de Colisões & 
     expect(healthErr.ok).toBe(false);
     expect(healthErr.error).toContain('https://192.168.15.130:4322');
   });
+
+  it('sanitiza custom_attributes/barcode ao atualizar item_models e preserva service_prices (inclusive ao limpar)', async () => {
+    const tenantId = 'b2000000-0000-0000-0000-000000000001';
+    const modelId = 'mod-preco-custom-1';
+
+    const storeData = (AppStore as any).getStoreData();
+    storeData.models = [
+      {
+        id: modelId,
+        tenant_id: tenantId,
+        category_id: 'cat-1',
+        name: 'HP 667 Preto XL',
+        attributes: { Cor: 'Preto' },
+        service_prices: { 'srv-1': 35 },
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      }
+    ];
+    (AppStore as any).saveStoreData(storeData, false);
+
+    const capturedUpdates: any[] = [];
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => ({
+      insert: async () => ({ error: null }),
+      update: (payload: any) => {
+        if (table === 'item_models') capturedUpdates.push(payload);
+        return {
+          eq: async () => ({ error: null })
+        };
+      }
+    }) as any);
+
+    AppStore.updateModel(
+      modelId,
+      {
+        name: 'HP 667 Preto XL',
+        barcode: '789000123',
+        custom_attributes: { Cor: 'Preto', Rendimento: '400p' },
+        service_prices: { 'srv-1': 49.9 }
+      },
+      'Admin Teste'
+    );
+
+    await AppStore.waitForPendingMutations();
+
+    expect(capturedUpdates.length).toBe(1);
+    expect(capturedUpdates[0]).not.toHaveProperty('custom_attributes');
+    expect(capturedUpdates[0]).not.toHaveProperty('barcode');
+    expect(capturedUpdates[0].attributes).toEqual({
+      Cor: 'Preto',
+      Rendimento: '400p',
+      barcode: '789000123'
+    });
+    expect(capturedUpdates[0].service_prices).toEqual({ 'srv-1': 49.9 });
+
+    // Limpando service_prices envia {} ao invés de omitir o campo
+    AppStore.updateModel(modelId, { service_prices: {} }, 'Admin Teste');
+    await AppStore.waitForPendingMutations();
+    expect(capturedUpdates.length).toBe(2);
+    expect(capturedUpdates[1].service_prices).toEqual({});
+  });
+
+  it('recupera automaticamente mutações antigas de item_models presas em CONFLICT por PGRST204', async () => {
+    const modelId = 'mod-conflito-antigo';
+    AppStore.saveOfflineQueue([
+      {
+        id: 'mut-item-model-antiga',
+        table: 'item_models',
+        action: 'UPDATE',
+        matchField: 'id',
+        matchValue: modelId,
+        payload: {
+          name: 'HP 664 Color',
+          custom_attributes: { Cor: 'Colorido' },
+          barcode: '123456',
+          service_prices: { 'srv-recarga': 55 }
+        },
+        created_at: new Date().toISOString(),
+        retry_count: 10,
+        status: 'CONFLICT',
+        last_error: "Could not find the 'custom_attributes' column of 'item_models' in the schema cache (PGRST204)"
+      }
+    ]);
+
+    const sentPayloads: any[] = [];
+    vi.spyOn(supabase, 'from').mockImplementation(() => ({
+      update: (payload: any) => {
+        sentPayloads.push(payload);
+        return {
+          eq: async () => ({ error: null })
+        };
+      }
+    }) as any);
+
+    const res = await AppStore.flushOfflineQueue();
+    expect(res.processed).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(AppStore.getOfflineQueue().length).toBe(0);
+    expect(sentPayloads[0]).not.toHaveProperty('custom_attributes');
+    expect(sentPayloads[0]).not.toHaveProperty('barcode');
+    expect(sentPayloads[0].attributes).toEqual({ Cor: 'Colorido', barcode: '123456' });
+    expect(sentPayloads[0].service_prices).toEqual({ 'srv-recarga': 55 });
+  });
 });
