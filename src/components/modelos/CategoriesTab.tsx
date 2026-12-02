@@ -13,9 +13,10 @@ import {
   ArrowDown, 
   Sparkles, 
   FileCheck, 
-  CheckSquare 
+  CheckSquare,
+  Scale
 } from 'lucide-react';
-import { ItemCategory, ItemModel, Service, CategoryCustomField, Company, Profile } from '@/types';
+import { ItemCategory, ItemModel, Service, CategoryCustomField, CategoryFieldVisibility, Company, Profile } from '@/types';
 import { AppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
@@ -72,6 +73,8 @@ export function CategoriesTab({
   const [catInspectionTypeLabel, setCatInspectionTypeLabel] = useState('');
   const [catIcon, setCatIcon] = useState('Laptop');
   const [catChecklistItems, setCatChecklistItems] = useState<string[]>([]);
+  const [catChecklistVisibility, setCatChecklistVisibility] = useState<CategoryFieldVisibility>('BOTH');
+  const [catInputWeightVisibility, setCatInputWeightVisibility] = useState<CategoryFieldVisibility>('BOTH');
   const [newChecklistInput, setNewChecklistInput] = useState('');
 
   // Category Custom Optionals / Specifications builder
@@ -103,6 +106,8 @@ export function CategoriesTab({
     setCatInspectionType('CHECKLIST');
     setCatInspectionTypeLabel('');
     setCatIcon('Laptop');
+    setCatChecklistVisibility('BOTH');
+    setCatInputWeightVisibility('BOTH');
     setCatChecklistItems([
       'Liga normalmente e dá vídeo',
       'Sem riscos ou trincas na carcaça',
@@ -161,6 +166,8 @@ export function CategoriesTab({
     setCatInspectionTypeLabel(cat.inspection_type_label || '');
     setCatIcon(cat.icon || 'Laptop');
     setCatChecklistItems(cat.checklist_items || []);
+    setCatChecklistVisibility(cat.checklist_visibility || 'BOTH');
+    setCatInputWeightVisibility(cat.input_weight_visibility || 'BOTH');
     
     // Custom Fields fallback if empty
     let fields = cat.custom_fields || [];
@@ -534,6 +541,8 @@ export function CategoriesTab({
       inspection_type: catInspectionType,
       inspection_type_label: catInspectionTypeLabel.trim() || undefined,
       checklist_items: catChecklistItems,
+      checklist_visibility: catChecklistVisibility,
+      input_weight_visibility: catInputWeightVisibility,
       custom_fields: catCustomFields,
       technical_verdicts: catTechnicalVerdicts,
       icon: catIcon,
@@ -775,6 +784,54 @@ export function CategoriesTab({
                       />
                     </div>
                   </div>
+
+                  {/* Peso de Entrada Visibility Option — ONLY when Inspection Type is SCALE */}
+                  {catInspectionType === 'SCALE' && (
+                    <div className="sm:col-span-2 p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-900/50 space-y-2 animate-in fade-in-0">
+                      <label className="text-xs font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
+                        <Scale className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Onde exibir o campo &quot;Peso de Entrada (g)&quot; para esta categoria?</span>
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <label
+                          className={cn(
+                            'p-2.5 rounded-lg border cursor-pointer flex items-center gap-2 transition-colors',
+                            catInputWeightVisibility === 'BOTH'
+                              ? 'bg-white dark:bg-slate-900 border-amber-500 font-bold text-amber-950 dark:text-amber-200 shadow-xs'
+                              : 'bg-white/60 dark:bg-slate-900/50 border-amber-200/70 dark:border-amber-900/40 text-slate-600 dark:text-slate-300'
+                          )}
+                        >
+                          <input
+                            type="radio"
+                            name="input_weight_visibility"
+                            value="BOTH"
+                            checked={catInputWeightVisibility === 'BOTH'}
+                            onChange={() => setCatInputWeightVisibility('BOTH')}
+                            className="text-amber-600 focus:ring-amber-500"
+                          />
+                          <span>Balcão (Entrada) e Bancada Técnica</span>
+                        </label>
+                        <label
+                          className={cn(
+                            'p-2.5 rounded-lg border cursor-pointer flex items-center gap-2 transition-colors',
+                            catInputWeightVisibility === 'WORKBENCH_ONLY'
+                              ? 'bg-white dark:bg-slate-900 border-amber-500 font-bold text-amber-950 dark:text-amber-200 shadow-xs'
+                              : 'bg-white/60 dark:bg-slate-900/50 border-amber-200/70 dark:border-amber-900/40 text-slate-600 dark:text-slate-300'
+                          )}
+                        >
+                          <input
+                            type="radio"
+                            name="input_weight_visibility"
+                            value="WORKBENCH_ONLY"
+                            checked={catInputWeightVisibility === 'WORKBENCH_ONLY'}
+                            onChange={() => setCatInputWeightVisibility('WORKBENCH_ONLY')}
+                            className="text-amber-600 focus:ring-amber-500"
+                          />
+                          <span>Somente na Bancada Técnica</span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="sm:col-span-2">
                     <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
@@ -1172,6 +1229,51 @@ export function CategoriesTab({
                     <span>4. Checklist de Conferência de Entrada</span>
                   </label>
                   <span className="text-[11px] text-slate-400 font-bold">{catChecklistItems.length} itens</span>
+                </div>
+
+                {/* Checklist Visibility Config */}
+                <div className="p-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/25 border border-blue-200/70 dark:border-blue-900/50 space-y-2">
+                  <span className="text-[11px] font-bold text-blue-950 dark:text-blue-200 block">
+                    Onde exibir este Checklist?
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <label
+                      className={cn(
+                        'p-2 rounded-lg border cursor-pointer flex items-center gap-2 transition-colors',
+                        catChecklistVisibility === 'BOTH'
+                          ? 'bg-white dark:bg-slate-900 border-blue-500 font-bold text-blue-950 dark:text-blue-200 shadow-xs'
+                          : 'bg-white/60 dark:bg-slate-900/50 border-blue-200/70 dark:border-blue-900/40 text-slate-600 dark:text-slate-300'
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="checklist_visibility"
+                        value="BOTH"
+                        checked={catChecklistVisibility === 'BOTH'}
+                        onChange={() => setCatChecklistVisibility('BOTH')}
+                        className="text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>Balcão (Entrada) e Bancada Técnica</span>
+                    </label>
+                    <label
+                      className={cn(
+                        'p-2 rounded-lg border cursor-pointer flex items-center gap-2 transition-colors',
+                        catChecklistVisibility === 'WORKBENCH_ONLY'
+                          ? 'bg-white dark:bg-slate-900 border-blue-500 font-bold text-blue-950 dark:text-blue-200 shadow-xs'
+                          : 'bg-white/60 dark:bg-slate-900/50 border-blue-200/70 dark:border-blue-900/40 text-slate-600 dark:text-slate-300'
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="checklist_visibility"
+                        value="WORKBENCH_ONLY"
+                        checked={catChecklistVisibility === 'WORKBENCH_ONLY'}
+                        onChange={() => setCatChecklistVisibility('WORKBENCH_ONLY')}
+                        className="text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>Somente na Bancada Técnica</span>
+                    </label>
+                  </div>
                 </div>
 
                 <div className="flex gap-2">

@@ -218,11 +218,22 @@ export function enrichCategoryWithDefaults(cat: ItemCategory): ItemCategory {
 
   const needsFields = !Array.isArray(cat.custom_fields) || cat.custom_fields.length === 0;
   const needsVerdicts = !Array.isArray(cat.technical_verdicts) || cat.technical_verdicts.length === 0;
+  const checklistVisibility = cat.checklist_visibility || 'BOTH';
+  const inputWeightVisibility = cat.input_weight_visibility || 'BOTH';
 
-  if (!needsFields && !needsVerdicts) return cat;
+  if (
+    !needsFields &&
+    !needsVerdicts &&
+    cat.checklist_visibility === checklistVisibility &&
+    cat.input_weight_visibility === inputWeightVisibility
+  ) {
+    return cat;
+  }
 
   return {
     ...cat,
+    checklist_visibility: checklistVisibility,
+    input_weight_visibility: inputWeightVisibility,
     custom_fields: needsFields ? defaultFields.map(f => ({ ...f, options: f.options ? [...f.options] : undefined })) : cat.custom_fields,
     technical_verdicts: needsVerdicts ? [...defaultVerdicts] : cat.technical_verdicts
   };
@@ -3556,6 +3567,8 @@ export class AppStore {
     const data = this.getStoreData();
     const newCategory: ItemCategory = {
       ...category,
+      checklist_visibility: category.checklist_visibility || 'BOTH',
+      input_weight_visibility: category.input_weight_visibility || 'BOTH',
       id: generateUUID(),
       slug: category.slug || category.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
       is_active: category.is_active !== false,
@@ -3579,6 +3592,8 @@ export class AppStore {
         inspection_type: newCategory.inspection_type || 'STANDARD',
         inspection_type_label: newCategory.inspection_type_label || null,
         checklist_items: newCategory.checklist_items || [],
+        checklist_visibility: newCategory.checklist_visibility || 'BOTH',
+        input_weight_visibility: newCategory.input_weight_visibility || 'BOTH',
         custom_fields: newCategory.custom_fields || [],
         technical_verdicts: newCategory.technical_verdicts || [],
         is_system: newCategory.is_system || false,
@@ -3614,6 +3629,12 @@ export class AppStore {
     if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);
     if (updates.inspection_type !== undefined && updates.inspection_type !== old.inspection_type) diffs.push(`Tipo de inspeção de "${old.inspection_type}" para "${updates.inspection_type}"`);
     if (updates.identifier_label !== undefined && updates.identifier_label !== old.identifier_label) diffs.push(`Rótulo do identificador de "${old.identifier_label}" para "${updates.identifier_label}"`);
+    if (updates.checklist_visibility !== undefined && updates.checklist_visibility !== (old.checklist_visibility || 'BOTH')) {
+      diffs.push(`Visibilidade do checklist: ${updates.checklist_visibility === 'WORKBENCH_ONLY' ? 'Somente na Bancada' : 'Balcão e Bancada'}`);
+    }
+    if (updates.input_weight_visibility !== undefined && updates.input_weight_visibility !== (old.input_weight_visibility || 'BOTH')) {
+      diffs.push(`Visibilidade do peso de entrada: ${updates.input_weight_visibility === 'WORKBENCH_ONLY' ? 'Somente na Bancada' : 'Balcão e Bancada'}`);
+    }
     if (updates.technical_verdicts) diffs.push(`Pareceres técnicos atualizados (${updates.technical_verdicts.length} opções)`);
     if (updates.custom_fields) diffs.push(`Campos personalizados atualizados (${updates.custom_fields.length} campos)`);
 

@@ -235,6 +235,8 @@ export interface CategoryCustomField {
   is_required?: boolean;
 }
 
+export type CategoryFieldVisibility = 'BOTH' | 'WORKBENCH_ONLY';
+
 export interface ItemCategory {
   id: string;
   tenant_id?: string;
@@ -246,6 +248,8 @@ export interface ItemCategory {
   inspection_type?: 'SCALE' | 'CHECKLIST' | 'STANDARD' | string;
   inspection_type_label?: string; // Rótulo customizado do tipo de inspeção
   checklist_items?: string[]; // Custom checklist items per category
+  checklist_visibility?: CategoryFieldVisibility;
+  input_weight_visibility?: CategoryFieldVisibility;
   custom_fields?: CategoryCustomField[]; // Opcionais & Especificações Técnicas editáveis pelo usuário
   technical_verdicts?: string[]; // Pareceres Técnicos / Resultados customizados por categoria
   is_system?: boolean;

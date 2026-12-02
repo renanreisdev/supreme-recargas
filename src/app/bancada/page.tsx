@@ -261,7 +261,11 @@ export default function TechnicianWorkbenchPage() {
     setTechNotes(item.technical_notes || '');
     setTargetStatus(item.status);
     setModalAssignedTechId(item.assigned_technician_id || '');
-    setChecklistState(item.checklist || []);
+    const resolvedChecklist =
+      item.checklist && item.checklist.length > 0
+        ? item.checklist
+        : (cat?.checklist_items || []).map(c => ({ item: c, checked: false }));
+    setChecklistState(resolvedChecklist);
 
     const existingReview: ItemQualityReview | undefined = item.custom_field_values?.quality_review || item.quality_review;
     setQualityPhotos(Array.isArray(existingReview?.photos) ? existingReview.photos : []);

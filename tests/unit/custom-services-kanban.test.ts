@@ -777,5 +777,55 @@ describe('Custom Services, Kanban & Financial Report Suite', () => {
       expect(activeTechKeys).toContain('update_tech_status');
     });
   });
+
+  describe('25. Category Field Visibility (Balcão + Bancada vs Somente Bancada)', () => {
+    it('persists checklist_visibility and input_weight_visibility with BOTH default and audits changes', () => {
+      const cat = AppStore.addCategory(
+        {
+          tenant_id: tenantId,
+          name: 'Cartucho Teste Visibilidade',
+          slug: 'cartucho-teste-visibilidade',
+          inspection_type: 'SCALE',
+          checklist_items: ['Teste circuito'],
+          checklist_visibility: 'WORKBENCH_ONLY',
+          input_weight_visibility: 'WORKBENCH_ONLY',
+          is_active: true
+        },
+        'Admin Teste'
+      );
+
+      expect(cat.checklist_visibility).toBe('WORKBENCH_ONLY');
+      expect(cat.input_weight_visibility).toBe('WORKBENCH_ONLY');
+
+      const allCats = AppStore.getCategories(tenantId);
+      const found = allCats.find(c => c.id === cat.id);
+      expect(found?.checklist_visibility).toBe('WORKBENCH_ONLY');
+      expect(found?.input_weight_visibility).toBe('WORKBENCH_ONLY');
+
+      const updated = AppStore.updateCategory(
+        cat.id,
+        {
+          checklist_visibility: 'BOTH',
+          input_weight_visibility: 'BOTH'
+        },
+        'Admin Teste'
+      );
+      expect(updated.checklist_visibility).toBe('BOTH');
+      expect(updated.input_weight_visibility).toBe('BOTH');
+
+      const defaultCat = AppStore.addCategory(
+        {
+          tenant_id: tenantId,
+          name: 'Categoria Padrão Visibilidade',
+          slug: 'cat-padrao-visibilidade',
+          inspection_type: 'CHECKLIST',
+          is_active: true
+        },
+        'Admin Teste'
+      );
+      expect(defaultCat.checklist_visibility).toBe('BOTH');
+      expect(defaultCat.input_weight_visibility).toBe('BOTH');
+    });
+  });
 });
 

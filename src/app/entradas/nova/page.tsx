@@ -233,6 +233,7 @@ export default function NovaEntradaPage() {
         ...it,
         category_id: newCatId,
         model_id: '', // reset model on category change
+        input_weight_grams: undefined,
         checklist: newChecklist,
         services: compatibleServices.map((s, sIdx) => ({
           service_id: s.id,
@@ -449,33 +450,40 @@ export default function NovaEntradaPage() {
         amount: Math.min(finalTotal, initialPaymentAmount),
         payment_method: initialPaymentMethod
       } : undefined,
-      items: items.map(it => ({
-        model_id: it.model_id,
-        variant_id: it.variant_id,
-        internal_identifier: it.internal_identifier || 'S/N',
-        reported_issue: it.reported_issue,
-        reception_notes: it.reception_notes,
-        accessories: it.accessories,
-        checklist: it.checklist,
-        assigned_technician_id: assignedTechnicianId || undefined,
-        assigned_technician_name: assignedTech ? assignedTech.full_name : undefined,
-        custom_field_values: {
-          ...it.custom_field_values,
-          input_weight_grams: it.input_weight_grams
-        },
-        services: it.services.filter(s => s.selected).map(s => {
-          const qty = s.quantity || 1;
-          const courtesyDiscount = s.is_courtesy ? (s.unit_price * qty) : (s.discount_amount || 0);
-          return {
-            service_id: s.service_id,
-            quantity: qty,
-            unit_price: s.unit_price,
-            discount_amount: courtesyDiscount,
-            is_courtesy: Boolean(s.is_courtesy),
-            field_data: it.input_weight_grams !== undefined ? { input_weight: it.input_weight_grams } : undefined
-          };
-        })
-      }))
+      items: items.map(it => {
+        const itCat = categories.find(c => c.id === it.category_id);
+        const allowWeightOnCounter =
+          itCat?.inspection_type === 'SCALE' && (itCat?.input_weight_visibility || 'BOTH') !== 'WORKBENCH_ONLY';
+        const effectiveInputWeight = allowWeightOnCounter ? it.input_weight_grams : undefined;
+
+        return {
+          model_id: it.model_id,
+          variant_id: it.variant_id,
+          internal_identifier: it.internal_identifier || 'S/N',
+          reported_issue: it.reported_issue,
+          reception_notes: it.reception_notes,
+          accessories: it.accessories,
+          checklist: it.checklist,
+          assigned_technician_id: assignedTechnicianId || undefined,
+          assigned_technician_name: assignedTech ? assignedTech.full_name : undefined,
+          custom_field_values: {
+            ...it.custom_field_values,
+            ...(effectiveInputWeight !== undefined ? { input_weight_grams: effectiveInputWeight } : {})
+          },
+          services: it.services.filter(s => s.selected).map(s => {
+            const qty = s.quantity || 1;
+            const courtesyDiscount = s.is_courtesy ? (s.unit_price * qty) : (s.discount_amount || 0);
+            return {
+              service_id: s.service_id,
+              quantity: qty,
+              unit_price: s.unit_price,
+              discount_amount: courtesyDiscount,
+              is_courtesy: Boolean(s.is_courtesy),
+              field_data: effectiveInputWeight !== undefined ? { input_weight: effectiveInputWeight } : undefined
+            };
+          })
+        };
+      })
     };
 
     try {
@@ -649,6 +657,10 @@ export default function NovaEntradaPage() {
             const currentCat = categories.find(c => c.id === item.category_id);
             const categoryModels = models.filter(m => m.category_id === item.category_id);
             const isScaleInspection = currentCat?.inspection_type === 'SCALE';
+            const showInputWeightOnCounter =
+              isScaleInspection && (currentCat?.input_weight_visibility || 'BOTH') !== 'WORKBENCH_ONLY';
+            const showChecklistOnCounter =
+              (currentCat?.checklist_visibility || 'BOTH') !== 'WORKBENCH_ONLY';
             const itemTotal = calculateItemTotal(item);
 
             return (
@@ -720,7 +732,9 @@ export default function NovaEntradaPage() {
                               ...it,
                               model_id: modelId,
                               services: updatedServices,
-                              input_weight_grams: it.input_weight_grams !== undefined ? it.input_weight_grams : chosenModel?.empty_weight_grams
+                              input_weight_grams: showInputWeightOnCounter
+                                ? (it.input_weight_grams !== undefined ? it.input_weight_grams : chosenModel?.empty_weight_grams)
+                                : undefined
                             };
                           }));
                         }}
@@ -750,7 +764,7 @@ export default function NovaEntradaPage() {
                   </div>
 
                   {/* Refill Balance Weight Input if applicable */}
-                  {isScaleInspection && (
+                  {showInputWeightOnCounter && (
                     <div className="p-3 bg-amber-50/50 dark:bg-amber-950/30 rounded-xl border border-amber-200/60 dark:border-amber-900/40 flex items-center gap-3">
                       <Scale className="w-5 h-5 text-amber-600 shrink-0" />
                       <div className="flex-1">
@@ -808,8 +822,8 @@ export default function NovaEntradaPage() {
                     </div>
                   </div>
 
-                  {/* Checklist of Entry Inspection (if defined for this category) */}
-                  {item.checklist && item.checklist.length > 0 && (
+                  {/* Checklist of Entry Inspection (if defined and enabled for counter) */}
+                  {showChecklistOnCounter && item.checklist && item.checklist.length > 0 && (
                     <div className="p-3 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
