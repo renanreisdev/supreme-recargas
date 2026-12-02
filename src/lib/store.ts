@@ -5864,9 +5864,68 @@ export class AppStore {
     return order;
   }
 
-  static deleteServiceOrder(orderId: string, performedByName?: string): boolean {
+  private static deletedOrderMemory = new Map<string, number>();
+
+  private static getDeletedOrderIds(): Set<string> {
+    const now = Date.now();
+    const ttlMs = 24 * 60 * 60 * 1000;
+    const result = new Set<string>();
+    for (const [id, ts] of this.deletedOrderMemory.entries()) {
+      if (now - ts <= ttlMs) {
+        result.add(id);
+      } else {
+        this.deletedOrderMemory.delete(id);
+      }
+    }
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('agilos_deleted_orders_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, number>;
+          const kept: Record<string, number> = {};
+          let changed = false;
+          for (const [id, ts] of Object.entries(parsed)) {
+            if (typeof ts === 'number' && now - ts <= ttlMs) {
+              kept[id] = ts;
+              result.add(id);
+            } else {
+              changed = true;
+            }
+          }
+          if (changed) {
+            localStorage.setItem('agilos_deleted_orders_v1', JSON.stringify(kept));
+          }
+        }
+      } catch {}
+    }
+    return result;
+  }
+
+  private static recordDeletedOrderId(orderId: string): void {
+    if (!orderId) return;
+    const now = Date.now();
+    const ttlMs = 24 * 60 * 60 * 1000;
+    this.deletedOrderMemory.set(orderId, now);
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('agilos_deleted_orders_v1');
+        const parsed: Record<string, number> = raw ? JSON.parse(raw) : {};
+        const next: Record<string, number> = {};
+        for (const [id, ts] of Object.entries(parsed)) {
+          if (typeof ts === 'number' && now - ts <= ttlMs) {
+            next[id] = ts;
+          }
+        }
+        next[orderId] = now;
+        localStorage.setItem('agilos_deleted_orders_v1', JSON.stringify(next));
+      } catch {}
+    }
+  }
+
+  static deleteServiceOrder(orderId: string, performedByName?: string, reason?: string): boolean {
     const data = this.getStoreData();
     const order = (data.serviceOrders || []).find((o: ServiceOrder) => o.id === orderId);
+    this.recordDeletedOrderId(orderId);
     data.serviceOrders = (data.serviceOrders || []).filter((o: ServiceOrder) => o.id !== orderId);
     data.payments = (data.payments || []).filter((p: Payment) => p.service_order_id !== orderId);
     this.saveStoreData(data);
@@ -5880,13 +5939,16 @@ export class AppStore {
       tenant_id: order?.tenant_id
     });
 
+    const cleanReason = reason?.trim();
     this.logAudit({
       tenant_id: order?.tenant_id,
       user_name: performedByName || 'Administrador',
       action: 'EXCLUSAO_ORDEM_SERVICO',
       resource: 'service_orders',
       resource_id: orderId,
-      details: `Excluída permanentemente OS nº ${order?.order_number || orderId}`
+      details: cleanReason
+        ? `Excluída permanentemente OS nº ${order?.order_number || orderId} — Motivo: ${cleanReason}`
+        : `Excluída permanentemente OS nº ${order?.order_number || orderId}`
     });
     return true;
   }
@@ -6867,6 +6929,15 @@ export class AppStore {
       if (entitySnapshot?.serviceOrder && entitySnapshot.serviceOrder.tenant_id === tenantId) {
         data.serviceOrders = this.upsertById(data.serviceOrders || [], entitySnapshot.serviceOrder);
         changed = true;
+      } else if (mutation.table === 'service_orders' && mutation.action === 'DELETE' && mutation.matchValue) {
+        this.recordDeletedOrderId(mutation.matchValue);
+        const beforeOrders = (data.serviceOrders || []).length;
+        const beforePayments = (data.payments || []).length;
+        data.serviceOrders = (data.serviceOrders || []).filter((o: ServiceOrder) => o.id !== mutation.matchValue);
+        data.payments = (data.payments || []).filter((p: Payment) => p.service_order_id !== mutation.matchValue);
+        if (data.serviceOrders.length !== beforeOrders || data.payments.length !== beforePayments) {
+          changed = true;
+        }
       } else if (mutation.table === 'service_orders' && mutation.action === 'UPDATE' && mutation.matchValue) {
         const idx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === mutation.matchValue);
         if (idx !== -1) {
@@ -6912,10 +6983,31 @@ export class AppStore {
       const data = this.getStoreData();
       let changed = false;
 
+      const deletedIds = this.getDeletedOrderIds();
+      if (Array.isArray(statePayload?.recentMutations)) {
+        for (const ev of statePayload.recentMutations) {
+          const mut = ev?.mutation;
+          if (mut?.table === 'service_orders' && mut?.action === 'DELETE' && mut?.matchValue) {
+            deletedIds.add(mut.matchValue);
+            this.recordDeletedOrderId(mut.matchValue);
+          }
+        }
+      }
+
+      if (deletedIds.size > 0) {
+        const prevOrdersLen = (data.serviceOrders || []).length;
+        const prevPaymentsLen = (data.payments || []).length;
+        data.serviceOrders = (data.serviceOrders || []).filter((o: ServiceOrder) => !deletedIds.has(o.id));
+        data.payments = (data.payments || []).filter((p: Payment) => !deletedIds.has(p.service_order_id));
+        if (data.serviceOrders.length !== prevOrdersLen || data.payments.length !== prevPaymentsLen) {
+          changed = true;
+        }
+      }
+
       if (Array.isArray(snap.serviceOrders) && snap.serviceOrders.length > 0) {
         let orders: ServiceOrder[] = data.serviceOrders || [];
         for (const remoteOrder of snap.serviceOrders) {
-          if (remoteOrder.tenant_id === tenantId) {
+          if (remoteOrder.tenant_id === tenantId && !deletedIds.has(remoteOrder.id)) {
             const existing = orders.find(o => o.id === remoteOrder.id);
             if (!existing || new Date(remoteOrder.updated_at || 0).getTime() >= new Date(existing.updated_at || 0).getTime()) {
               orders = this.upsertById(orders, remoteOrder);
@@ -6940,7 +7032,7 @@ export class AppStore {
       if (Array.isArray(snap.payments) && snap.payments.length > 0) {
         let payments: Payment[] = data.payments || [];
         for (const p of snap.payments) {
-          if (p.tenant_id === tenantId && !payments.some(x => x.id === p.id)) {
+          if (p.tenant_id === tenantId && !deletedIds.has(p.service_order_id) && !payments.some(x => x.id === p.id)) {
             payments = [...payments, p];
             changed = true;
           }
@@ -7159,16 +7251,40 @@ export class AppStore {
         };
       });
 
-      // Update store preserving pending local offline/conflict entries cleanly
+      // Update store preserving ONLY genuinely pending local offline/conflict entries cleanly
       const pendingQueue = this.getOfflineQueue();
+      const pendingInsertOrderIds = new Set(
+        pendingQueue
+          .filter(q => q.table === 'service_orders' && (q.action === 'INSERT' || q.action === 'UPSERT'))
+          .map(q => q.payload?.id)
+          .filter(Boolean)
+      );
+      const pendingDeleteOrderIds = new Set(
+        pendingQueue
+          .filter(q => q.table === 'service_orders' && q.action === 'DELETE')
+          .map(q => q.matchValue || q.payload?.id)
+          .filter(Boolean)
+      );
       const pendingOrderIds = new Set(
         pendingQueue
-          .filter(q => q.table === 'service_orders' || q.table === 'service_order_items')
+          .filter(q => (q.table === 'service_orders' || q.table === 'service_order_items') && q.action !== 'DELETE')
           .map(q => q.payload?.id || q.matchValue || q.payload?.service_order_id)
+          .filter(Boolean)
+      );
+      const pendingInsertCustomerIds = new Set(
+        pendingQueue
+          .filter(q => q.table === 'customers' && (q.action === 'INSERT' || q.action === 'UPSERT'))
+          .map(q => q.payload?.id)
           .filter(Boolean)
       );
       const pendingCustomerIds = new Set(
         pendingQueue.filter(q => q.table === 'customers').map(q => q.payload?.id || q.matchValue).filter(Boolean)
+      );
+      const pendingInsertPaymentIds = new Set(
+        pendingQueue
+          .filter(q => q.table === 'payments' && (q.action === 'INSERT' || q.action === 'UPSERT'))
+          .map(q => q.payload?.id)
+          .filter(Boolean)
       );
       const pendingModelIds = new Set(
         pendingQueue.filter(q => q.table === 'item_models').map(q => q.payload?.id || q.matchValue).filter(Boolean)
@@ -7211,19 +7327,38 @@ export class AppStore {
         current.workflowStates = [...otherStates, ...workflowStatesData];
       }
 
-      // Merge orders preserving locally created offline ones & pending local edits
+      // Merge orders: purge any local order absent from Supabase unless it is a pending offline INSERT
+      const deletedTombstoneIds = this.getDeletedOrderIds();
       const localOrderMap = new Map<string, ServiceOrder>((current.serviceOrders || []).map((o: ServiceOrder) => [o.id, o]));
       const remoteOrderIds = new Set(assembledOrders.map(o => o.id));
-      const localOnlyOrders = (current.serviceOrders || []).filter((o: ServiceOrder) => !remoteOrderIds.has(o.id));
-      const mergedRemoteOrders = assembledOrders.map(o =>
-        pendingOrderIds.has(o.id) && localOrderMap.has(o.id) ? localOrderMap.get(o.id)! : o
-      );
+      const purgedOrderIds = new Set<string>([
+        ...pendingDeleteOrderIds,
+        ...deletedTombstoneIds,
+        ...(current.serviceOrders || [])
+          .filter((o: ServiceOrder) => o.tenant_id === targetTenant && !remoteOrderIds.has(o.id) && !pendingInsertOrderIds.has(o.id))
+          .map((o: ServiceOrder) => o.id)
+      ]);
+      const localOnlyOrders = (current.serviceOrders || []).filter((o: ServiceOrder) => {
+        if (o.tenant_id !== targetTenant) return true;
+        if (remoteOrderIds.has(o.id) || pendingDeleteOrderIds.has(o.id) || deletedTombstoneIds.has(o.id)) return false;
+        return pendingInsertOrderIds.has(o.id);
+      });
+      const mergedRemoteOrders = assembledOrders
+        .filter(o => !pendingDeleteOrderIds.has(o.id))
+        .map(o => (pendingOrderIds.has(o.id) && localOrderMap.has(o.id) ? localOrderMap.get(o.id)! : o));
       current.serviceOrders = [...localOnlyOrders, ...mergedRemoteOrders];
 
-      // Merge payments preserving locally created pending payments
+      // Merge payments: preserve local pending payments while purging payments linked to deleted/purged orders
       const remotePayIds = new Set((paymentsData || []).map(p => p.id));
-      const localOnlyPayments = (current.payments || []).filter((p: Payment) => !remotePayIds.has(p.id));
-      current.payments = [...localOnlyPayments, ...(paymentsData || [])];
+      const localOnlyPayments = (current.payments || []).filter((p: Payment) => {
+        if (remotePayIds.has(p.id)) return false;
+        if (p.service_order_id && purgedOrderIds.has(p.service_order_id)) return false;
+        return true;
+      });
+      current.payments = [
+        ...localOnlyPayments,
+        ...(paymentsData || []).filter((p: Payment) => !pendingDeleteOrderIds.has(p.service_order_id))
+      ];
 
       current.auditLogs = auditLogsData || [];
 
@@ -7353,6 +7488,32 @@ export class AppStore {
       ];
 
       for (const table of tenantScopedTables) {
+        if (table === 'service_orders') {
+          channel = channel.on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'service_orders' },
+            (payload: any) => {
+              if (payload?.eventType === 'DELETE') {
+                const deletedId = payload?.old?.id;
+                if (deletedId) {
+                  this.recordDeletedOrderId(deletedId);
+                  const data = this.getStoreData();
+                  const prevLen = (data.serviceOrders || []).length;
+                  data.serviceOrders = (data.serviceOrders || []).filter((o: ServiceOrder) => o.id !== deletedId);
+                  data.payments = (data.payments || []).filter((p: Payment) => p.service_order_id !== deletedId);
+                  if (data.serviceOrders.length !== prevLen) {
+                    this.saveStoreData(data, true);
+                  }
+                }
+                this.scheduleRealtimeSync(tenantId);
+                return;
+              }
+              if (payload?.new?.tenant_id && payload.new.tenant_id !== tenantId) return;
+              this.scheduleRealtimeSync(tenantId);
+            }
+          );
+          continue;
+        }
         channel = channel.on(
           'postgres_changes',
           { event: '*', schema: 'public', table, filter: `tenant_id=eq.${tenantId}` },
