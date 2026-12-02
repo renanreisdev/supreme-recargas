@@ -6720,6 +6720,16 @@ export class AppStore {
 
   private static realtimeChannel: any = null;
   private static realtimeDebounceTimer: any = null;
+  private static lastSyncedAt = 0;
+  private static lastRealtimeTenantId: string | null = null;
+
+  static getLastSyncedAt(): number {
+    return this.lastSyncedAt;
+  }
+
+  static getLastRealtimeTenantId(): string | null {
+    return this.lastRealtimeTenantId;
+  }
 
   private static scheduleRealtimeSync(tenantId: string) {
     if (typeof window === 'undefined') return;
@@ -7123,6 +7133,7 @@ export class AppStore {
           cashRegisters: (current.cashRegisters || []).filter((r: CashRegisterSession) => r.tenant_id === targetTenant)
         }).catch(() => {});
       }
+      this.lastSyncedAt = Date.now();
       this.notifySyncStatus();
       return current;
     } catch (err) {
@@ -7192,38 +7203,50 @@ export class AppStore {
 
   static initRealtime(tenantId: string) {
     if (typeof window === 'undefined') return;
+    this.lastRealtimeTenantId = tenantId;
     if (this.realtimeChannel) {
       supabase.removeChannel(this.realtimeChannel);
       this.realtimeChannel = null;
     }
 
     try {
-      this.realtimeChannel = supabase
-        .channel(`realtime:${tenantId}`)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'service_orders', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'service_order_items', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'service_order_item_services', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'customers', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'payments', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_registers', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_register_movements', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'company_settings', filter: `tenant_id=eq.${tenantId}` }, () => {
-          this.scheduleRealtimeSync(tenantId);
-        })
+      let channel = supabase.channel(`realtime:${tenantId}`);
+
+      const tenantScopedTables = [
+        'service_orders',
+        'service_order_items',
+        'service_order_item_services',
+        'customers',
+        'payments',
+        'cash_registers',
+        'cash_register_movements',
+        'item_models',
+        'services',
+        'item_categories',
+        'brands',
+        'workflow_states',
+        'company_settings',
+        'permission_groups'
+      ];
+
+      for (const table of tenantScopedTables) {
+        channel = channel.on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table, filter: `tenant_id=eq.${tenantId}` },
+          () => {
+            this.scheduleRealtimeSync(tenantId);
+          }
+        );
+      }
+
+      channel = channel
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'companies', filter: `id=eq.${tenantId}` },
+          () => {
+            this.scheduleRealtimeSync(tenantId);
+          }
+        )
         .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, (payload: any) => {
           if (payload.new && payload.new.id) {
             const data = this.getStoreData();
@@ -7234,8 +7257,9 @@ export class AppStore {
             }
           }
           this.scheduleRealtimeSync(tenantId);
-        })
-        .subscribe();
+        });
+
+      this.realtimeChannel = channel.subscribe();
 
       this.syncLanHubConnection(tenantId);
     } catch (e) {
@@ -7667,6 +7691,25 @@ if (typeof window !== 'undefined') {
   window.addEventListener('offline', () => {
     AppStore.notifySyncStatus();
   });
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+        Date.now() - AppStore.getLastSyncedAt() > 30000
+      ) {
+        const current = (AppStore as any).getStoreData();
+        const tenant =
+          AppStore.getLastRealtimeTenantId() ||
+          current?.company?.id ||
+          current?.companies?.[0]?.id;
+        if (tenant) {
+          AppStore.syncFromSupabase(tenant);
+        }
+      }
+    });
+  }
 
   setInterval(() => {
     if (typeof navigator !== 'undefined' && navigator.onLine !== false && AppStore.getOfflineQueue().length > 0) {

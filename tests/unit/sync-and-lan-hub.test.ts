@@ -622,4 +622,49 @@ describe('Nível 1 & Nível 2: Resiliência Offline, Resolução de Colisões & 
     expect(sentPayloads[0].attributes).toEqual({ Cor: 'Colorido', barcode: '123456' });
     expect(sentPayloads[0].service_prices).toEqual({ 'srv-recarga': 55 });
   });
+
+  it('assina Realtime para todas as 16 tabelas operacionais, catálogo, Kanban e permissões', () => {
+    const tenantId = 't-realtime-1';
+    const subscribedTables: string[] = [];
+    const subscribeMock = vi.fn().mockReturnValue({ topic: `realtime:${tenantId}` });
+
+    const channelObj: any = {
+      on: vi.fn((_event: string, filter: any) => {
+        if (filter?.table) subscribedTables.push(filter.table);
+        return channelObj;
+      }),
+      subscribe: subscribeMock
+    };
+
+    vi.spyOn(supabase, 'channel').mockReturnValue(channelObj);
+    vi.spyOn(supabase, 'removeChannel').mockResolvedValue('ok' as any);
+    vi.spyOn(AppStore, 'syncLanHubConnection').mockImplementation(() => {});
+
+    AppStore.initRealtime(tenantId);
+
+    const expectedTables = [
+      'service_orders',
+      'service_order_items',
+      'service_order_item_services',
+      'customers',
+      'payments',
+      'cash_registers',
+      'cash_register_movements',
+      'item_models',
+      'services',
+      'item_categories',
+      'brands',
+      'workflow_states',
+      'company_settings',
+      'permission_groups',
+      'companies',
+      'profiles'
+    ];
+
+    expect(subscribeMock).toHaveBeenCalledTimes(1);
+    expect(subscribedTables.length).toBe(16);
+    for (const tbl of expectedTables) {
+      expect(subscribedTables).toContain(tbl);
+    }
+  });
 });
