@@ -667,4 +667,85 @@ describe('Nível 1 & Nível 2: Resiliência Offline, Resolução de Colisões & 
       expect(subscribedTables).toContain(tbl);
     }
   });
+
+  it('hidrata assigned_technician_name e service_name no syncFromSupabase e envia campos completos em updateOrderItemStatus', async () => {
+    const tenantId = 't-hydrate-1';
+    const techId = '11111111-1111-4111-8111-111111111111';
+    const srvId = '22222222-2222-4222-8222-222222222222';
+    const ordId = '33333333-3333-4333-8333-333333333333';
+    const itemId = '44444444-4444-4444-8444-444444444444';
+
+    vi.spyOn(AppStore, 'flushOfflineQueue').mockResolvedValue({ processed: 0, failed: 0 });
+    vi.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      const tableRows: Record<string, any[]> = {
+        companies: [{ id: tenantId, trade_name: 'WorkPrint' }],
+        profiles: [{ id: techId, tenant_id: tenantId, full_name: 'Rafael Gonçalves', role: 'TECNICO' }],
+        services: [{ id: srvId, tenant_id: tenantId, name: 'Recarga Completa', code: 'RECARGA', default_price: 35 }],
+        service_orders: [{ id: ordId, tenant_id: tenantId, order_number: '2026-000005', customer_id: 'c-1', opened_by: techId, status: 'PRONTA' }],
+        service_order_items: [{
+          id: itemId,
+          tenant_id: tenantId,
+          service_order_id: ordId,
+          model_id: 'm-1',
+          internal_identifier: '4026',
+          status: 'FINALIZADO',
+          assigned_technician_id: techId,
+          assigned_technician_name: null
+        }],
+        service_order_item_services: [{
+          id: 'isrv-1',
+          tenant_id: tenantId,
+          service_order_item_id: itemId,
+          service_id: srvId,
+          service_name: null,
+          total_amount: 35
+        }]
+      };
+      const rows = tableRows[table] || [];
+      const chain: any = {
+        select: () => chain,
+        eq: () => chain,
+        or: () => chain,
+        is: () => chain,
+        order: () => chain,
+        limit: () => chain,
+        maybeSingle: async () => ({ data: rows[0] || null, error: null }),
+        then: (resolve: any) => resolve({ data: rows, error: null })
+      };
+      return chain;
+    });
+
+    await AppStore.syncFromSupabase(tenantId);
+
+    const cartridges = AppStore.getCartridges(tenantId);
+    expect(cartridges.length).toBe(1);
+    expect(cartridges[0].assigned_technician_name).toBe('Rafael Gonçalves');
+    expect(cartridges[0].services?.[0]?.service_name).toBe('Recarga Completa');
+
+    vi.restoreAllMocks();
+    const capturedItemUpdates: any[] = [];
+    vi.spyOn(AppStore, 'enqueueOrExecuteMutation').mockImplementation(async (mut: any) => {
+      if (mut.table === 'service_order_items' && mut.action === 'UPDATE') {
+        capturedItemUpdates.push(mut.payload);
+      }
+      return undefined as any;
+    });
+
+    AppStore.updateOrderItemStatus(
+      itemId,
+      {
+        status: 'FINALIZADO',
+        assigned_technician_id: techId,
+        result_code: '100% OK / Concluído',
+        result_description: 'Teste perfeito'
+      },
+      'Rafael Gonçalves'
+    );
+
+    expect(capturedItemUpdates.length).toBe(1);
+    expect(capturedItemUpdates[0].assigned_technician_id).toBe(techId);
+    expect(capturedItemUpdates[0].assigned_technician_name).toBe('Rafael Gonçalves');
+    expect(capturedItemUpdates[0].result_code).toBe('100% OK / Concluído');
+    expect(capturedItemUpdates[0].result_description).toBe('Teste perfeito');
+  });
 });

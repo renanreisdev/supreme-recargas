@@ -4629,6 +4629,7 @@ export class AppStore {
           current_state_id: validStateId,
           status: item.status,
           assigned_technician_id: isValidUUID(item.assigned_technician_id) ? item.assigned_technician_id : null,
+          assigned_technician_name: item.assigned_technician_name || null,
           subtotal_amount: item.subtotal_amount,
           discount_amount: item.discount_amount,
           total_amount: item.total_amount,
@@ -4646,6 +4647,7 @@ export class AppStore {
             tenant_id: srv.tenant_id,
             service_order_item_id: srv.service_order_item_id,
             service_id: srv.service_id,
+            service_name: srv.service_name || null,
             technician_id: isValidUUID(srv.technician_id) ? srv.technician_id : null,
             quantity: srv.quantity,
             unit_price: srv.unit_price,
@@ -5413,7 +5415,12 @@ export class AppStore {
         const updatedItem = {
           ...currentItem,
           ...updates,
-          assigned_technician_name: techName !== undefined ? techName : currentItem.assigned_technician_name,
+          assigned_technician_name:
+            updates.assigned_technician_id === ''
+              ? undefined
+              : techName !== undefined
+                ? techName
+                : currentItem.assigned_technician_name,
           custom_field_values: mergedCustomFields,
           quality_review: mergedCustomFields?.quality_review || currentItem.quality_review,
           updated_at: new Date().toISOString()
@@ -5449,9 +5456,25 @@ export class AppStore {
     };
     if (updates.status) dbItemUpdates.status = updates.status;
     if (updates.current_state_id && isValidUUID(updates.current_state_id)) dbItemUpdates.current_state_id = updates.current_state_id;
-    if (updates.result_code && isValidUUID(updates.result_code)) dbItemUpdates.result_id = updates.result_code;
-    if (updates.technical_notes) dbItemUpdates.technical_notes = updates.technical_notes;
-    if (updates.assigned_technician_id && isValidUUID(updates.assigned_technician_id)) dbItemUpdates.assigned_technician_id = updates.assigned_technician_id;
+    if (updates.result_code !== undefined) {
+      dbItemUpdates.result_code = updates.result_code || null;
+      if (updates.result_code && isValidUUID(updates.result_code)) {
+        dbItemUpdates.result_id = updates.result_code;
+      }
+    }
+    if (updates.result_description !== undefined) {
+      dbItemUpdates.result_description = updates.result_description || null;
+    }
+    if (updates.technical_notes !== undefined) dbItemUpdates.technical_notes = updates.technical_notes || null;
+    if (updates.assigned_technician_id !== undefined) {
+      if (updates.assigned_technician_id && isValidUUID(updates.assigned_technician_id)) {
+        dbItemUpdates.assigned_technician_id = updates.assigned_technician_id;
+        dbItemUpdates.assigned_technician_name = techName || targetItem.assigned_technician_name || null;
+      } else if (updates.assigned_technician_id === '') {
+        dbItemUpdates.assigned_technician_id = null;
+        dbItemUpdates.assigned_technician_name = null;
+      }
+    }
     if (updates.custom_field_values) dbItemUpdates.custom_field_values = targetItem.custom_field_values;
     if (updates.checklist) dbItemUpdates.checklist = updates.checklist;
 
@@ -7007,6 +7030,9 @@ export class AppStore {
       }));
 
       // Merge items & services into orders
+      const profilesById = new Map<string, Profile>((profilesData || []).map((p: Profile) => [p.id, p]));
+      const servicesById = new Map<string, Service>((servicesData || []).map((s: Service) => [s.id, s]));
+
       const assembledOrders: ServiceOrder[] = (ordersData || []).map(o => {
         const items = (orderItemsData || [])
           .filter(it => it.service_order_id === o.id)
@@ -7015,11 +7041,16 @@ export class AppStore {
               .filter(s => s.service_order_item_id === it.id)
               .map(s => ({
                 ...s,
+                service_name: s.service_name || servicesById.get(s.service_id)?.name || 'Serviço',
                 is_courtesy: Boolean(s.is_courtesy || s.field_data?.is_courtesy)
               }));
             const modelObj = (modelsData || []).find(m => m.id === it.model_id);
+            const resolvedTechName =
+              it.assigned_technician_name ||
+              (it.assigned_technician_id ? profilesById.get(it.assigned_technician_id)?.full_name : undefined);
             return {
               ...it,
+              assigned_technician_name: resolvedTechName,
               order_number: o.order_number,
               quality_review: it.custom_field_values?.quality_review || it.quality_review,
               model: modelObj,
@@ -7028,9 +7059,17 @@ export class AppStore {
           });
 
         const cust = (customersData || []).find(c => c.id === o.customer_id);
+        const resolvedOrderTechName =
+          o.assigned_technician_name ||
+          (o.assigned_technician_id ? profilesById.get(o.assigned_technician_id)?.full_name : undefined) ||
+          items.find(it => it.assigned_technician_name)?.assigned_technician_name;
+        const resolvedOpenedByName =
+          o.opened_by_name || (o.opened_by ? profilesById.get(o.opened_by)?.full_name : undefined);
 
         return {
           ...o,
+          assigned_technician_name: resolvedOrderTechName,
+          opened_by_name: resolvedOpenedByName,
           customer: cust,
           items
         };
@@ -7273,12 +7312,31 @@ export class AppStore {
   static getEntries(tenantId: string) { return this.getServiceOrders(tenantId); }
   static getEntryById(id: string) { return this.getServiceOrderById(id); }
   static getCartridges(tenantId: string): ServiceOrderItem[] {
+    const data = this.getStoreData();
+    const profileMap = new Map<string, string>(
+      (data.profiles || []).map((p: Profile) => [p.id, p.full_name])
+    );
+    const serviceMap = new Map<string, string>(
+      (data.services || []).map((s: Service) => [s.id, s.name])
+    );
     const orders = this.getServiceOrders(tenantId);
     const allItems: ServiceOrderItem[] = [];
     orders.forEach(o => {
       (o.items || []).forEach(it => {
+        const resolvedTechName =
+          it.assigned_technician_name ||
+          (it.assigned_technician_id ? profileMap.get(it.assigned_technician_id) : undefined);
+        const resolvedServices = (it.services || []).map(srv => ({
+          ...srv,
+          service_name:
+            srv.service_name && srv.service_name !== 'Serviço'
+              ? srv.service_name
+              : serviceMap.get(srv.service_id) || srv.service_name || 'Serviço'
+        }));
         allItems.push({
           ...it,
+          assigned_technician_name: resolvedTechName,
+          services: resolvedServices,
           order_number: o.order_number,
           customer_name: o.customer?.name,
           customer: o.customer
