@@ -28,7 +28,8 @@ import {
   Camera,
   Image as ImageIcon,
   ThumbsUp,
-  ThumbsDown
+  ThumbsDown,
+  StickyNote
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -770,11 +771,13 @@ export default function TechnicianWorkbenchPage() {
       const cust = it.customer_name || '';
       const osNum = it.order_number || '';
       const tech = it.assigned_technician_name || '';
+      const notes = it.order_notes || '';
       const matches = modelName.toLowerCase().includes(query) ||
         serial.toLowerCase().includes(query) ||
         cust.toLowerCase().includes(query) ||
         osNum.toLowerCase().includes(query) ||
-        tech.toLowerCase().includes(query);
+        tech.toLowerCase().includes(query) ||
+        notes.toLowerCase().includes(query);
       if (!matches) return false;
     }
 
@@ -966,6 +969,17 @@ export default function TechnicianWorkbenchPage() {
                           </div>
                         )}
 
+                        {/* Order notes preview on card */}
+                        {item.order_notes?.trim() && (
+                          <div
+                            title={item.order_notes.trim()}
+                            className="px-2 py-1 rounded-lg bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 text-[10px] text-amber-900 dark:text-amber-200 flex items-start gap-1 leading-snug"
+                          >
+                            <StickyNote className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
+                            <span className="line-clamp-2 break-words">{item.order_notes.trim()}</span>
+                          </div>
+                        )}
+
                         {/* Weight info if refill */}
                         {(inW !== undefined || outW !== undefined) && (
                           <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between text-[10px] text-slate-500">
@@ -1133,6 +1147,28 @@ export default function TechnicianWorkbenchPage() {
                   </div>
                 )}
 
+                {/* Order & Reception Observations */}
+                {(selectedItem.order_notes?.trim() || selectedItem.reception_notes?.trim()) && (
+                  <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
+                    <StickyNote className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      {selectedItem.order_notes?.trim() && (
+                        <div>
+                          <span className="font-bold text-[11px] uppercase tracking-wide text-amber-800 dark:text-amber-300 block">
+                            Observações da Comanda (Balcão)
+                          </span>
+                          <p className="whitespace-pre-line break-words leading-snug">{selectedItem.order_notes.trim()}</p>
+                        </div>
+                      )}
+                      {selectedItem.reception_notes?.trim() && (
+                        <div className="text-[11px] opacity-90 whitespace-pre-line break-words">
+                          <span className="font-bold">Obs. do Item:</span> {selectedItem.reception_notes.trim()}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Target Status & Responsible Technician Selects */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -1194,6 +1230,7 @@ export default function TechnicianWorkbenchPage() {
                       setSelectedItem({
                         ...refreshed,
                         order_number: selectedItem.order_number,
+                        order_notes: selectedItem.order_notes,
                         model: selectedItem.model,
                         customer: selectedItem.customer,
                         customer_name: selectedItem.customer_name

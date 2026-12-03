@@ -10,7 +10,8 @@ import {
   Gift,
   Wrench,
   Banknote,
-  PlusCircle
+  PlusCircle,
+  StickyNote
 } from 'lucide-react';
 import { ServiceOrder, PaymentMethod, Profile, Company } from '@/types';
 import { AppStore } from '@/lib/store';
@@ -421,6 +422,21 @@ export function DeliveryCheckoutModal({
           </div>
 
           <form onSubmit={handleRegisterDelivery} className="space-y-4">
+            {/* Order Observations (e.g. delivery address, urgency) */}
+            {currentOrder.notes?.trim() && (
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
+                <StickyNote className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-bold text-[11px] uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                    Observações da Comanda
+                  </div>
+                  <p className="text-xs whitespace-pre-line break-words mt-0.5 leading-snug">
+                    {currentOrder.notes.trim()}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* Adjust Item Services Section (configurable by permission) */}
             {canAdjustItemServices && (currentOrder.items || []).length > 0 && (
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-2.5">

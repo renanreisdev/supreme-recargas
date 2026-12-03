@@ -19,7 +19,8 @@ import {
   User,
   Search,
   Layers,
-  ClipboardList
+  ClipboardList,
+  StickyNote
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -245,8 +246,17 @@ export default function DashboardPage() {
                       <td className="py-3.5 px-4 font-mono font-bold text-slate-800 dark:text-slate-200">
                         {item.internal_identifier}
                       </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-900 dark:text-white">
-                        {item.model?.name}
+                      <td className="py-3.5 px-4">
+                        <div className="font-semibold text-slate-900 dark:text-white">{item.model?.name}</div>
+                        {item.order_notes?.trim() && (
+                          <div
+                            title={item.order_notes.trim()}
+                            className="text-[10.5px] text-amber-700 dark:text-amber-300 flex items-center gap-1 mt-0.5 max-w-xs truncate"
+                          >
+                            <StickyNote className="w-3 h-3 shrink-0" />
+                            <span className="truncate">Obs.: {item.order_notes.trim()}</span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400">
                         {item.customer_name}

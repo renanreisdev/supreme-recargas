@@ -109,6 +109,9 @@ describe('Valor Extra / Acréscimo e Baixa de OS já Quitada', () => {
     expect(order.notes).toContain('Retirar à tarde');
     expect(order.notes).toContain('Acréscimo (Taxa de entrega): +R$ 15,00');
 
+    const benchItems = AppStore.getCartridges(tenantId);
+    expect(benchItems[0]?.order_notes).toBe(order.notes);
+
     const insertCall = mutationSpy.mock.calls.find(
       (c: any) => c[0]?.table === 'service_orders' && c[0]?.action === 'INSERT'
     );

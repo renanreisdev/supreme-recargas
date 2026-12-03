@@ -7603,6 +7603,7 @@ export class AppStore {
           assigned_technician_name: resolvedTechName,
           services: resolvedServices,
           order_number: o.order_number,
+          order_notes: o.notes,
           customer_name: o.customer?.name,
           customer: o.customer
         });

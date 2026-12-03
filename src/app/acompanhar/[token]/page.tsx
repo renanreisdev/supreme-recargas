@@ -26,7 +26,8 @@ import {
   ThumbsDown,
   Gift,
   X,
-  ZoomIn
+  ZoomIn,
+  StickyNote
 } from 'lucide-react';
 import { AppStore, MOCK_COMPANY_SUPREME } from '@/lib/store';
 import { ServiceOrder, Company, ItemQualityReview } from '@/types';
@@ -255,6 +256,15 @@ export default function PublicTrackingPage() {
               <p className="text-xs text-slate-400 pt-1">
                 Cliente: <strong className="text-white">{maskedName}</strong> | Abertura: {formatDateTime(order.opened_at)}
               </p>
+
+              {order.notes?.trim() && (
+                <div className="mt-2 p-2.5 rounded-lg bg-amber-950/35 border border-amber-800/50 text-[11px] text-amber-200 flex items-start gap-2">
+                  <StickyNote className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="whitespace-pre-line break-words leading-snug">
+                    <span className="font-bold">Observações:</span> {order.notes.trim()}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Items and Services */}

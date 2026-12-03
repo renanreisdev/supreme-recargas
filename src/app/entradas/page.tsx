@@ -14,7 +14,8 @@ import {
   Phone, 
   QrCode,
   MessageCircle,
-  Calendar
+  Calendar,
+  StickyNote
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -183,12 +184,14 @@ function EntriesListContent() {
     const custName = o.customer?.name.toLowerCase() || '';
     const custPhone = o.customer?.phone.toLowerCase() || '';
     const custDoc = o.customer?.document?.toLowerCase() || '';
+    const orderNotes = o.notes?.toLowerCase() || '';
+    const delivNotes = o.delivery_info?.notes?.toLowerCase() || '';
     const hasMatchingItem = o.items?.some(it => 
       it.internal_identifier.toLowerCase().includes(query) || 
       (it.model?.name || '').toLowerCase().includes(query)
     );
 
-    return orderNum.includes(query) || custName.includes(query) || custPhone.includes(query) || custDoc.includes(query) || !!hasMatchingItem;
+    return orderNum.includes(query) || custName.includes(query) || custPhone.includes(query) || custDoc.includes(query) || orderNotes.includes(query) || delivNotes.includes(query) || !!hasMatchingItem;
   });
 
   return (
@@ -410,9 +413,9 @@ function EntriesListContent() {
                         )}
                       </td>
 
-                      {/* Items Summary */}
+                      {/* Items Summary & Order Observations */}
                       <td className="py-3.5 px-4">
-                        <div className="space-y-0.5 max-w-xs">
+                        <div className="space-y-1 max-w-xs">
                           {order.items?.map((it, i) => {
                             const itemDisplayName = settings.item_description_display_mode === 'FULL'
                               ? (it.model?.description || it.model?.name || 'Item')
@@ -425,6 +428,23 @@ function EntriesListContent() {
                               </div>
                             );
                           })}
+                          {(order.notes?.trim() || (isDelivered && order.delivery_info?.notes?.trim())) && (
+                            <div className="mt-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-[10.5px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5 leading-snug">
+                              <StickyNote className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
+                              <div className="min-w-0 space-y-0.5">
+                                {order.notes?.trim() && (
+                                  <div className="whitespace-pre-line break-words">
+                                    <span className="font-bold">Obs.:</span> {order.notes.trim()}
+                                  </div>
+                                )}
+                                {isDelivered && order.delivery_info?.notes?.trim() && (
+                                  <div className="whitespace-pre-line break-words text-[10px] opacity-85">
+                                    <span className="font-bold">Entrega:</span> {order.delivery_info.notes.trim()}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </td>
 

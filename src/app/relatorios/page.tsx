@@ -435,8 +435,16 @@ export default function ReportsPage() {
                       <td className="py-3.5 px-4 text-slate-500">
                         {formatDate(order.opened_at)}
                       </td>
-                      <td className="py-3.5 px-4 font-bold text-slate-900 dark:text-white">
-                        {order.customer?.name}
+                      <td className="py-3.5 px-4">
+                        <div className="font-bold text-slate-900 dark:text-white">{order.customer?.name}</div>
+                        {order.notes?.trim() && (
+                          <div
+                            title={order.notes.trim()}
+                            className="text-[10.5px] text-amber-700 dark:text-amber-300 max-w-xs truncate mt-0.5"
+                          >
+                            Obs.: {order.notes.trim()}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400">
                         {order.items?.length || 0} item(ns)

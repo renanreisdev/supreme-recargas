@@ -568,6 +568,7 @@ export interface ServiceOrderItem {
   technician?: Profile;
   services?: ServiceOrderItemService[];
   order_number?: string;
+  order_notes?: string;
   customer_name?: string;
   customer?: Customer;
 }
