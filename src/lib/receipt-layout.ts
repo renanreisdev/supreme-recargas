@@ -1113,3 +1113,165 @@ export function syncLegacyFlagsFromLayoutRows(
     show_attendant_signature: isOn('attendant_signature', cfg.show_attendant_signature)
   };
 }
+
+export function resolveRowColumnWidths(elements: ReceiptLayoutElement[]): number[] {
+  const n = elements.length;
+  if (n === 0) return [];
+  if (n === 1) return [100];
+
+  const minWidth = 15;
+  const raw = elements.map((el) =>
+    typeof el.width_pct === 'number' && Number.isFinite(el.width_pct) && el.width_pct > 0
+      ? el.width_pct
+      : null
+  );
+
+  const explicitSum = raw.reduce<number>((acc, v) => acc + (v ?? 0), 0);
+  const unsetCount = raw.filter((v) => v === null).length;
+
+  let floats: number[];
+  if (unsetCount === n) {
+    floats = Array(n).fill(100 / n);
+  } else if (unsetCount === 0) {
+    floats = raw.map((v) => v as number);
+  } else {
+    const remaining = Math.max(unsetCount * minWidth, 100 - explicitSum);
+    const eachUnset = remaining / unsetCount;
+    floats = raw.map((v) => (v !== null ? v : eachUnset));
+  }
+
+  // Enforce minimum before scaling so no column collapses below 15%
+  const totalFloat = floats.reduce((a, b) => a + b, 0) || 100;
+  const ints = floats.map((f) => Math.max(minWidth, Math.round((f / totalFloat) * 100)));
+  let diff = 100 - ints.reduce((a, b) => a + b, 0);
+
+  // Reconcile rounding difference cleanly on columns with room
+  let guard = 0;
+  while (diff !== 0 && guard < 200) {
+    guard++;
+    if (diff > 0) {
+      // Add 1 to largest or last column
+      let targetIdx = n - 1;
+      for (let i = 0; i < n; i++) {
+        if (ints[i] >= ints[targetIdx]) targetIdx = i;
+      }
+      ints[targetIdx] += 1;
+      diff -= 1;
+    } else {
+      // Subtract 1 from widest column still above minWidth
+      let bestIdx = -1;
+      for (let i = 0; i < n; i++) {
+        if (ints[i] > minWidth && (bestIdx === -1 || ints[i] > ints[bestIdx])) {
+          bestIdx = i;
+        }
+      }
+      if (bestIdx === -1) break;
+      ints[bestIdx] -= 1;
+      diff += 1;
+    }
+  }
+
+  return ints;
+}
+
+export function resizeRowElementWidth(
+  rows: ReceiptLayoutRow[],
+  elementId: ReceiptElementId,
+  targetPct: number
+): ReceiptLayoutRow[] {
+  return rows.map((row) => {
+    const enabledEls = row.elements.filter((e) => e.enabled);
+    const targetEnabledIdx = enabledEls.findIndex((e) => e.id === elementId);
+    if (targetEnabledIdx === -1 || enabledEls.length < 2) return row;
+
+    const minEach = 15;
+    const maxAllowed = 100 - minEach * (enabledEls.length - 1);
+    const clampedTarget = Math.round(clampNumber(targetPct, minEach, maxAllowed, Math.floor(100 / enabledEls.length)));
+    const remainingForSiblings = 100 - clampedTarget;
+
+    const currentWidths = resolveRowColumnWidths(enabledEls);
+    const siblingIndices = enabledEls
+      .map((_, i) => i)
+      .filter((i) => i !== targetEnabledIdx);
+    const siblingSum = siblingIndices.reduce((acc, idx) => acc + currentWidths[idx], 0) || siblingIndices.length;
+
+    const nextWidths = [...currentWidths];
+    nextWidths[targetEnabledIdx] = clampedTarget;
+
+    let assigned = 0;
+    for (let s = 0; s < siblingIndices.length; s++) {
+      const idx = siblingIndices[s];
+      if (s === siblingIndices.length - 1) {
+        nextWidths[idx] = Math.max(minEach, remainingForSiblings - assigned);
+      } else {
+        const share = Math.max(
+          minEach,
+          Math.round((currentWidths[idx] / siblingSum) * remainingForSiblings)
+        );
+        const maxShareHere = remainingForSiblings - assigned - minEach * (siblingIndices.length - 1 - s);
+        const bounded = Math.min(share, maxShareHere);
+        nextWidths[idx] = bounded;
+        assigned += bounded;
+      }
+    }
+
+    const widthById = new Map<ReceiptElementId, number>();
+    enabledEls.forEach((el, i) => widthById.set(el.id, nextWidths[i]));
+
+    return {
+      ...row,
+      elements: row.elements.map((el) =>
+        widthById.has(el.id) ? { ...el, width_pct: widthById.get(el.id) } : el
+      )
+    };
+  });
+}
+
+export function resizeAdjacentRowElements(
+  rows: ReceiptLayoutRow[],
+  rowId: string,
+  leftElementId: ReceiptElementId,
+  rightElementId: ReceiptElementId,
+  newLeftPct: number
+): ReceiptLayoutRow[] {
+  return rows.map((row) => {
+    if (row.id !== rowId) return row;
+    const enabledEls = row.elements.filter((e) => e.enabled);
+    const leftIdx = enabledEls.findIndex((e) => e.id === leftElementId);
+    const rightIdx = enabledEls.findIndex((e) => e.id === rightElementId);
+    if (leftIdx === -1 || rightIdx === -1 || leftIdx === rightIdx) return row;
+
+    const currentWidths = resolveRowColumnWidths(enabledEls);
+    const pairTotal = currentWidths[leftIdx] + currentWidths[rightIdx];
+    const minEach = 15;
+    if (pairTotal < minEach * 2) return row;
+
+    const clampedLeft = Math.round(
+      clampNumber(newLeftPct, minEach, pairTotal - minEach, Math.round(pairTotal / 2))
+    );
+    const nextWidths = [...currentWidths];
+    nextWidths[leftIdx] = clampedLeft;
+    nextWidths[rightIdx] = pairTotal - clampedLeft;
+
+    const widthById = new Map<ReceiptElementId, number>();
+    enabledEls.forEach((el, i) => widthById.set(el.id, nextWidths[i]));
+
+    return {
+      ...row,
+      elements: row.elements.map((el) =>
+        widthById.has(el.id) ? { ...el, width_pct: widthById.get(el.id) } : el
+      )
+    };
+  });
+}
+
+export function resetRowColumnWidths(
+  rows: ReceiptLayoutRow[],
+  rowId: string
+): ReceiptLayoutRow[] {
+  return rows.map((row) =>
+    row.id === rowId
+      ? { ...row, elements: row.elements.map((el) => ({ ...el, width_pct: undefined })) }
+      : row
+  );
+}

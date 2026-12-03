@@ -14,7 +14,11 @@ import {
   moveReceiptSectionByStep,
   normalizeReceiptSectionOrder,
   reorderReceiptSections,
+  resetRowColumnWidths,
+  resizeAdjacentRowElements,
+  resizeRowElementWidth,
   resolveReceiptStyleConfig,
+  resolveRowColumnWidths,
   splitElementToOwnRow,
   syncLegacyFlagsFromLayoutRows,
   updateReceiptElement
@@ -266,5 +270,50 @@ describe('Central de Configurações de Impressão & Comandas Térmicas', () => 
     expect(renderedOsRow?.cells[1].elementId).toBe('order_date');
     expect(renderedOsRow?.cells[1].fontSizePx).toBe(10);
     expect(renderedOsRow?.cells[1].align).toBe('right');
+  });
+
+  it('10. Deve redimensionar e rebalancear larguras (%) de campos lado a lado (ex: 35% OS e 65% Entrada)', () => {
+    const baseCfg = buildFullReceiptCopyConfig();
+    let rows = buildDefaultReceiptLayoutRows(baseCfg);
+    rows = mergeElementWithAdjacentRow(rows, 'order_date', 'up');
+
+    // Inicialmente sem width_pct explícito -> divide igualmente em 50/50
+    const rowInitial = rows.find((r) => r.elements.some((e) => e.id === 'order_number'))!;
+    expect(resolveRowColumnWidths(rowInitial.elements)).toEqual([50, 50]);
+
+    // Redimensionar order_number para 35% -> deve rebalancear order_date para 65% automaticamente
+    rows = resizeRowElementWidth(rows, 'order_number', 35);
+    const rowResized = rows.find((r) => r.id === rowInitial.id)!;
+    expect(rowResized.elements[0].width_pct).toBe(35);
+    expect(rowResized.elements[1].width_pct).toBe(65);
+    expect(resolveRowColumnWidths(rowResized.elements)).toEqual([35, 65]);
+
+    // Testar resizeAdjacentRowElements (ex: arrasto da divisória para 42%) e bounds mínimos (15%)
+    rows = resizeAdjacentRowElements(rows, rowInitial.id, 'order_number', 'order_date', 42);
+    const rowDragged = rows.find((r) => r.id === rowInitial.id)!;
+    expect(resolveRowColumnWidths(rowDragged.elements)).toEqual([42, 58]);
+
+    rows = resizeAdjacentRowElements(rows, rowInitial.id, 'order_number', 'order_date', 5);
+    expect(resolveRowColumnWidths(rows.find((r) => r.id === rowInitial.id)!.elements)).toEqual([15, 85]);
+
+    // Voltar para 35/65 e verificar propagação no payload de impressão direta
+    rows = resizeRowElementWidth(rows, 'order_number', 35);
+    const updated = AppStore.updateSettings(
+      tenantId,
+      { receipt_copy_1_config: syncLegacyFlagsFromLayoutRows(baseCfg, rows) },
+      'Ajuste 35/65'
+    );
+    const company = AppStore.getCompany(tenantId)!;
+    const demoOrder = buildDemoReceiptOrder(tenantId);
+    const doc = buildStructuredReceiptPayload(demoOrder, company, updated, 'entry', 1);
+    const renderedOsRow = doc.copies[0].renderedRows?.find((r) =>
+      r.cells.some((c) => c.elementId === 'order_number')
+    );
+    expect(renderedOsRow?.cells[0].widthPct).toBe(35);
+    expect(renderedOsRow?.cells[1].widthPct).toBe(65);
+
+    // Resetar para proporção automática
+    rows = resetRowColumnWidths(rows, rowInitial.id);
+    expect(resolveRowColumnWidths(rows.find((r) => r.id === rowInitial.id)!.elements)).toEqual([50, 50]);
   });
 });

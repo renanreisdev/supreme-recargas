@@ -27,7 +27,8 @@ import {
   RECEIPT_ELEMENT_META,
   normalizeReceiptSectionOrder,
   resolveReceiptLayoutRows,
-  resolveReceiptStyleConfig
+  resolveReceiptStyleConfig,
+  resolveRowColumnWidths
 } from '@/lib/receipt-layout';
 import { normalizeHubUrl, resolveEffectiveHubUrl } from '@/lib/lan-hub-client';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
@@ -612,10 +613,19 @@ function buildCopyPayload(
   const renderedRows: PrintRenderedRow[] = [];
   for (const row of resolveReceiptLayoutRows(cfg)) {
     const isInlineRow = row.elements.length > 1;
-    const cells = row.elements
-      .map((el) => resolveCell(el, isInlineRow))
-      .filter((c): c is PrintRenderedCell => c !== null);
-    if (cells.length > 0) {
+    const resolvedPairs = row.elements
+      .map((el) => ({ el, cell: resolveCell(el, isInlineRow) }))
+      .filter((pair): pair is { el: ReceiptLayoutElement; cell: PrintRenderedCell } => pair.cell !== null);
+
+    if (resolvedPairs.length > 0) {
+      let cells = resolvedPairs.map((p) => p.cell);
+      if (resolvedPairs.length > 1) {
+        const widths = resolveRowColumnWidths(resolvedPairs.map((p) => p.el));
+        cells = cells.map((cell, idx) => ({
+          ...cell,
+          widthPct: widths[idx]
+        }));
+      }
       renderedRows.push({
         id: row.id,
         dividerBottom: row.divider_bottom,

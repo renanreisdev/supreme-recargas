@@ -18,7 +18,8 @@ import {
   DEFAULT_RECEIPT_STYLE_CONFIG,
   RECEIPT_ELEMENT_META,
   getReceiptFontCss,
-  resolveReceiptLayoutRows
+  resolveReceiptLayoutRows,
+  resolveRowColumnWidths
 } from '@/lib/receipt-layout';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 
@@ -204,6 +205,12 @@ export interface ReceiptCopyRendererProps {
   selectedElementId?: ReceiptElementId | null;
   onSelectElement?: (elementId: ReceiptElementId) => void;
   onDropElement?: (fromId: ReceiptElementId, targetRowId: string, placement: DropPlacement) => void;
+  onResizeAdjacentElements?: (
+    rowId: string,
+    leftId: ReceiptElementId,
+    rightId: ReceiptElementId,
+    newLeftPct: number
+  ) => void;
 }
 
 export function ReceiptCopyRenderer({
@@ -222,13 +229,20 @@ export function ReceiptCopyRenderer({
   interactiveReorder = false,
   selectedElementId = null,
   onSelectElement,
-  onDropElement
+  onDropElement,
+  onResizeAdjacentElements
 }: ReceiptCopyRendererProps) {
   const [draggingElId, setDraggingElId] = useState<ReceiptElementId | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     rowId: string;
     elementId: ReceiptElementId;
     placement: DropPlacement;
+  } | null>(null);
+  const [activeResize, setActiveResize] = useState<{
+    rowId: string;
+    dividerIdx: number;
+    leftPct: number;
+    rightPct: number;
   } | null>(null);
 
   const isDelivery = mode === 'delivery';
@@ -720,27 +734,113 @@ export function ReceiptCopyRenderer({
 
         if (visibleElements.length === 0) return null;
         const isMulti = visibleElements.length > 1;
+        const colWidths = resolveRowColumnWidths(visibleElements);
 
         return (
           <div
             key={row.id}
-            className={`flex items-start gap-1.5 w-full ${
+            style={
+              isMulti
+                ? {
+                    display: 'grid',
+                    gridTemplateColumns: colWidths.map((w) => `${w}fr`).join(' '),
+                    gap: '6px',
+                    alignItems: 'start',
+                    position: 'relative'
+                  }
+                : { position: 'relative' }
+            }
+            className={`w-full ${
               row.divider_bottom ? 'border-b border-dashed border-black pb-1.5 mb-1.5' : 'py-[1px]'
             }`}
           >
+            {/* Interactive Column Divider Drag Handles between side-by-side elements */}
+            {interactiveReorder &&
+              isMulti &&
+              onResizeAdjacentElements &&
+              visibleElements.slice(0, -1).map((leftEl, dIdx) => {
+                const rightEl = visibleElements[dIdx + 1];
+                const leftPct = colWidths[dIdx];
+                const rightPct = colWidths[dIdx + 1];
+                const cumulativePct = colWidths.slice(0, dIdx + 1).reduce((a, b) => a + b, 0);
+                const isResizingHere =
+                  activeResize?.rowId === row.id && activeResize?.dividerIdx === dIdx;
+
+                return (
+                  <div
+                    key={`resize-${row.id}-${dIdx}`}
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Arraste para ajustar a largura (%) entre os campos"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const rowEl = e.currentTarget.parentElement;
+                      const rowWidth = rowEl?.getBoundingClientRect().width || 280;
+                      const startX = e.clientX;
+                      const startLeft = leftPct;
+                      const pairTotal = leftPct + rightPct;
+                      setActiveResize({
+                        rowId: row.id,
+                        dividerIdx: dIdx,
+                        leftPct: startLeft,
+                        rightPct
+                      });
+
+                      const onMove = (ev: PointerEvent) => {
+                        const deltaPct = ((ev.clientX - startX) / Math.max(120, rowWidth)) * 100;
+                        const clampedLeft = Math.min(
+                          pairTotal - 15,
+                          Math.max(15, Math.round(startLeft + deltaPct))
+                        );
+                        setActiveResize({
+                          rowId: row.id,
+                          dividerIdx: dIdx,
+                          leftPct: clampedLeft,
+                          rightPct: pairTotal - clampedLeft
+                        });
+                        onResizeAdjacentElements(row.id, leftEl.id, rightEl.id, clampedLeft);
+                      };
+
+                      const onUp = () => {
+                        setActiveResize(null);
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                      };
+
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    style={{ left: `calc(${cumulativePct}% - 5px)` }}
+                    className={`group/resizer absolute top-0 bottom-0 w-[10px] z-30 cursor-col-resize flex items-center justify-center touch-none ${
+                      isResizingHere ? 'opacity-100' : 'opacity-65 hover:opacity-100'
+                    }`}
+                  >
+                    <div
+                      className={`w-[2px] h-full rounded-full transition-colors ${
+                        isResizingHere
+                          ? 'bg-emerald-600 shadow-xs'
+                          : 'bg-indigo-400/70 group-hover/resizer:bg-indigo-600'
+                      }`}
+                    />
+                    {isResizingHere && (
+                      <div className="pointer-events-none absolute -top-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-sans font-bold whitespace-nowrap shadow-md">
+                        {activeResize.leftPct}% | {activeResize.rightPct}%
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
             {visibleElements.map((el) => {
               const content = renderElementContent(el, isMulti);
               if (!content) return null;
 
-              const widthStyle: React.CSSProperties = isMulti
-                ? el.width_pct
-                  ? { width: `${el.width_pct}%`, flex: `0 0 ${el.width_pct}%`, minWidth: 0 }
-                  : { flex: '1 1 0%', minWidth: 0 }
-                : { flex: '1 1 100%', minWidth: 0 };
+              const cellStyle: React.CSSProperties = { minWidth: 0 };
 
               if (!interactiveReorder) {
                 return (
-                  <div key={el.id} style={widthStyle}>
+                  <div key={el.id} style={cellStyle}>
                     {content}
                   </div>
                 );
@@ -766,8 +866,8 @@ export function ReceiptCopyRenderer({
               return (
                 <div
                   key={el.id}
-                  style={widthStyle}
-                  draggable
+                  style={cellStyle}
+                  draggable={!activeResize}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectElement?.(el.id);

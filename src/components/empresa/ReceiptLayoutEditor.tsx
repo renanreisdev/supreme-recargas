@@ -48,7 +48,11 @@ import {
   moveElementToRow,
   moveRowByStep,
   normalizeReceiptSectionOrder,
+  resetRowColumnWidths,
+  resizeAdjacentRowElements,
+  resizeRowElementWidth,
   resolveReceiptLayoutRows,
+  resolveRowColumnWidths,
   splitElementToOwnRow,
   syncLegacyFlagsFromLayoutRows,
   toggleRowDivider,
@@ -667,24 +671,6 @@ export function ReceiptLayoutEditor({
                     <SplitSquareVertical className="w-3 h-3" />
                     <span>Separar p/ Própria Linha</span>
                   </Button>
-
-                  <div className="flex items-center gap-1 ml-auto">
-                    <span className="text-[10px] font-bold text-slate-500">Largura:</span>
-                    {([undefined, 35, 50, 65] as const).map((pct) => (
-                      <button
-                        key={String(pct)}
-                        type="button"
-                        onClick={() => applyRows(updateReceiptElement(rows, selectedEl.id, { width_pct: pct }))}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                          selectedEl.width_pct === pct
-                            ? 'bg-indigo-600 text-white border-indigo-600'
-                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                        }`}
-                      >
-                        {pct ? `${pct}%` : 'Auto'}
-                      </button>
-                    ))}
-                  </div>
                 </>
               )}
 
@@ -700,6 +686,192 @@ export function ReceiptLayoutEditor({
                 {selectedRow.divider_bottom ? '✓ Linha pontilhada abaixo' : '+ Linha pontilhada abaixo'}
               </button>
             </div>
+
+            {/* Largura Exata (% + Arrastar Barra Divisória) para Campos Lado a Lado */}
+            {(() => {
+              const enabledInRow = selectedRow.elements.filter((e) => e.enabled);
+              const selEnabledIdx = enabledInRow.findIndex((e) => e.id === selectedEl.id);
+              if (enabledInRow.length < 2 || selEnabledIdx === -1) return null;
+
+              const colWidths = resolveRowColumnWidths(enabledInRow);
+              const currentPct = colWidths[selEnabledIdx];
+              const maxPct = 100 - 15 * (enabledInRow.length - 1);
+
+              return (
+                <div className="pt-2.5 border-t border-indigo-200/70 dark:border-indigo-800/60 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                      Largura na Linha: <span className="text-indigo-600 dark:text-indigo-400">{RECEIPT_ELEMENT_META[selectedEl.id].shortLabel} ({currentPct}%)</span>
+                    </label>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => applyRows(resizeRowElementWidth(rows, selectedEl.id, currentPct - 5))}
+                        className="p-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100"
+                        title="Diminuir 5%"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <Input
+                        type="number"
+                        min={15}
+                        max={maxPct}
+                        value={currentPct}
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            applyRows(resizeRowElementWidth(rows, selectedEl.id, parsed));
+                          }
+                        }}
+                        className="w-16 h-7 text-xs font-mono font-bold text-center bg-white dark:bg-slate-900"
+                      />
+                      <span className="text-[11px] font-mono font-bold text-slate-500">%</span>
+                      <button
+                        type="button"
+                        onClick={() => applyRows(resizeRowElementWidth(rows, selectedEl.id, currentPct + 5))}
+                        className="p-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100"
+                        title="Aumentar 5%"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Slider contínuo */}
+                  <input
+                    type="range"
+                    min={15}
+                    max={maxPct}
+                    step={1}
+                    value={currentPct}
+                    onChange={(e) => applyRows(resizeRowElementWidth(rows, selectedEl.id, Number(e.target.value)))}
+                    className="w-full accent-indigo-600 cursor-pointer"
+                  />
+
+                  {/* Barra Proporcional Interativa (Arraste entre as colunas) */}
+                  <div className="space-y-1">
+                    <p className="text-[10px] text-slate-500">
+                      Arraste a divisória verde abaixo ou digite a porcentagem:
+                    </p>
+                    <div className="relative flex h-7 w-full rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 select-none">
+                      {enabledInRow.map((colEl, cIdx) => {
+                        const w = colWidths[cIdx];
+                        const isSelCol = colEl.id === selectedEl.id;
+                        return (
+                          <div
+                            key={colEl.id}
+                            onClick={() => onSelectElement(colEl.id)}
+                            style={{ width: `${w}%` }}
+                            className={`flex items-center justify-center px-1.5 text-[10px] font-bold truncate cursor-pointer transition-colors border-r last:border-r-0 border-slate-300/70 dark:border-slate-700 ${
+                              isSelCol
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                            }`}
+                          >
+                            <span className="truncate">{RECEIPT_ELEMENT_META[colEl.id].shortLabel}</span>
+                            <span className="ml-1 font-mono opacity-90">{w}%</span>
+                          </div>
+                        );
+                      })}
+
+                      {enabledInRow.slice(0, -1).map((leftEl, dIdx) => {
+                        const rightEl = enabledInRow[dIdx + 1];
+                        const cumulativePct = colWidths.slice(0, dIdx + 1).reduce((a, b) => a + b, 0);
+                        return (
+                          <div
+                            key={`bar-handle-${dIdx}`}
+                            role="separator"
+                            title="Arraste para redimensionar as colunas"
+                            onPointerDown={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const container = e.currentTarget.parentElement;
+                              const totalW = container?.getBoundingClientRect().width || 300;
+                              const startX = e.clientX;
+                              const startLeft = colWidths[dIdx];
+                              const pairTotal = startLeft + colWidths[dIdx + 1];
+
+                              const onMove = (ev: PointerEvent) => {
+                                const deltaPct = ((ev.clientX - startX) / Math.max(120, totalW)) * 100;
+                                const nextLeft = Math.min(
+                                  pairTotal - 15,
+                                  Math.max(15, Math.round(startLeft + deltaPct))
+                                );
+                                applyRows(
+                                  resizeAdjacentRowElements(
+                                    rows,
+                                    selectedRow.id,
+                                    leftEl.id,
+                                    rightEl.id,
+                                    nextLeft
+                                  )
+                                );
+                              };
+
+                              const onUp = () => {
+                                window.removeEventListener('pointermove', onMove);
+                                window.removeEventListener('pointerup', onUp);
+                              };
+
+                              window.addEventListener('pointermove', onMove);
+                              window.addEventListener('pointerup', onUp);
+                            }}
+                            style={{ left: `calc(${cumulativePct}% - 5px)` }}
+                            className="absolute inset-y-0 w-[10px] z-20 cursor-col-resize flex items-center justify-center touch-none"
+                          >
+                            <div className="w-[3px] h-5 rounded-full bg-emerald-500 shadow-xs" />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Quick presets */}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] font-bold text-slate-500 mr-1">Atalhos:</span>
+                    {enabledInRow.length === 2 &&
+                      ([
+                        { label: '30 / 70', val: 30 },
+                        { label: '35 / 65', val: 35 },
+                        { label: '40 / 60', val: 40 },
+                        { label: '50 / 50', val: 50 },
+                        { label: '65 / 35', val: 65 }
+                      ] as const).map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            applyRows(
+                              resizeAdjacentRowElements(
+                                rows,
+                                selectedRow.id,
+                                enabledInRow[0].id,
+                                enabledInRow[1].id,
+                                preset.val
+                              )
+                            )
+                          }
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                            colWidths[0] === preset.val
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      onClick={() => applyRows(resetRowColumnWidths(rows, selectedRow.id))}
+                      className="px-2 py-0.5 rounded text-[10px] font-semibold border bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400 ml-auto"
+                    >
+                      Igualar (Auto)
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Subcampos internos de Itens quando items_list selecionado */}
             {selectedEl.id === 'items_list' && (
@@ -787,7 +959,9 @@ export function ReceiptLayoutEditor({
 
                   {/* Chips horizontais da linha */}
                   <div className="flex flex-wrap sm:flex-nowrap items-stretch gap-1.5 flex-1 min-w-0">
-                    {visibleEls.map((el) => {
+                    {(() => {
+                      const chipWidths = resolveRowColumnWidths(visibleEls);
+                      return visibleEls.map((el, elIdx) => {
                       const meta = RECEIPT_ELEMENT_META[el.id];
                       const isSelected = selectedElementId === el.id;
                       const isDragging = draggingElId === el.id;
@@ -808,6 +982,11 @@ export function ReceiptLayoutEditor({
                       return (
                         <div
                           key={el.id}
+                          style={
+                            visibleEls.length > 1
+                              ? { width: `${chipWidths[elIdx]}%`, flex: `0 1 ${chipWidths[elIdx]}%` }
+                              : undefined
+                          }
                           draggable
                           onClick={() => onSelectElement(el.id)}
                           onDragStart={(e) => {
@@ -870,6 +1049,11 @@ export function ReceiptLayoutEditor({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0 text-[9px] font-mono">
+                            {visibleEls.length > 1 && (
+                              <span className="px-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold">
+                                {chipWidths[elIdx]}%
+                              </span>
+                            )}
                             <span className="px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
                               {el.font_size_px ?? receiptStyle.font_size_px}px
                             </span>
@@ -880,7 +1064,8 @@ export function ReceiptLayoutEditor({
                           </div>
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                   </div>
 
                   {/* Quick divider toggle button */}

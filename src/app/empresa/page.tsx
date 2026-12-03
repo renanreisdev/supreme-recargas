@@ -63,6 +63,7 @@ import { ReceiptCopyRenderer, buildDemoReceiptOrder } from '@/components/impress
 import {
   getReceiptFontCss,
   moveElementToRow,
+  resizeAdjacentRowElements,
   resolveReceiptLayoutRows,
   resolveReceiptStyleConfig,
   syncLegacyFlagsFromLayoutRows
@@ -2731,6 +2732,18 @@ function CompanySettingsContent() {
                                     return syncLegacyFlagsFromLayoutRows(prev, nextRows);
                                   });
                                 }}
+                                onResizeAdjacentElements={(rowId, leftId, rightId, newLeftPct) => {
+                                  setCopy1Config(prev => {
+                                    const nextRows = resizeAdjacentRowElements(
+                                      resolveReceiptLayoutRows(prev),
+                                      rowId,
+                                      leftId,
+                                      rightId,
+                                      newLeftPct
+                                    );
+                                    return syncLegacyFlagsFromLayoutRows(prev, nextRows);
+                                  });
+                                }}
                               />
 
                               {shouldShowSecondCopy && (
@@ -2765,6 +2778,18 @@ function CompanySettingsContent() {
                                             fromId,
                                             targetRowId,
                                             placement
+                                          );
+                                          return syncLegacyFlagsFromLayoutRows(prev, nextRows);
+                                        });
+                                      }}
+                                      onResizeAdjacentElements={(rowId, leftId, rightId, newLeftPct) => {
+                                        setCopy2Config(prev => {
+                                          const nextRows = resizeAdjacentRowElements(
+                                            resolveReceiptLayoutRows(prev),
+                                            rowId,
+                                            leftId,
+                                            rightId,
+                                            newLeftPct
                                           );
                                           return syncLegacyFlagsFromLayoutRows(prev, nextRows);
                                         });
