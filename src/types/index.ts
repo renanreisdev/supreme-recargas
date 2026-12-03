@@ -237,6 +237,13 @@ export interface CategoryCustomField {
 
 export type CategoryFieldVisibility = 'BOTH' | 'WORKBENCH_ONLY';
 
+export interface TechnicalVerdictOption {
+  label: string;
+  waive_charge?: boolean; // true = zera o valor dos serviços do item (R$ 0,00) ao selecionar este parecer
+}
+
+export type TechnicalVerdictEntry = string | TechnicalVerdictOption;
+
 export interface ItemCategory {
   id: string;
   tenant_id?: string;
@@ -251,7 +258,7 @@ export interface ItemCategory {
   checklist_visibility?: CategoryFieldVisibility;
   input_weight_visibility?: CategoryFieldVisibility;
   custom_fields?: CategoryCustomField[]; // Opcionais & Especificações Técnicas editáveis pelo usuário
-  technical_verdicts?: string[]; // Pareceres Técnicos / Resultados customizados por categoria
+  technical_verdicts?: TechnicalVerdictEntry[]; // Pareceres Técnicos / Resultados customizados por categoria
   is_system?: boolean;
   is_active: boolean;
   created_at?: string;
@@ -1042,7 +1049,7 @@ export interface PresetImportCategoryInput {
   identifier_label?: string;
   inspection_type?: 'SCALE' | 'CHECKLIST' | 'STANDARD' | string;
   checklist_items?: string[];
-  technical_verdicts?: string[];
+  technical_verdicts?: TechnicalVerdictEntry[];
   custom_fields?: CategoryCustomField[];
 }
 

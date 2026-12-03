@@ -16,8 +16,22 @@ import {
   CheckSquare,
   Scale
 } from 'lucide-react';
-import { ItemCategory, ItemModel, Service, CategoryCustomField, CategoryFieldVisibility, Company, Profile } from '@/types';
+import {
+  ItemCategory,
+  ItemModel,
+  Service,
+  CategoryCustomField,
+  CategoryFieldVisibility,
+  Company,
+  Profile,
+  TechnicalVerdictOption
+} from '@/types';
 import { AppStore } from '@/lib/store';
+import {
+  DEFAULT_CARTRIDGE_VERDICTS,
+  DEFAULT_WORKBENCH_VERDICTS,
+  normalizeTechnicalVerdicts
+} from '@/lib/verdicts';
 import { cn } from '@/lib/utils';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -87,10 +101,11 @@ export function CategoriesTab({
   const [newFieldIncludeInDescription, setNewFieldIncludeInDescription] = useState(true);
 
   // Category Technical Verdicts / Resultados
-  const [catTechnicalVerdicts, setCatTechnicalVerdicts] = useState<string[]>([]);
+  const [catTechnicalVerdicts, setCatTechnicalVerdicts] = useState<TechnicalVerdictOption[]>([]);
   const [editingVerdictIndex, setEditingVerdictIndex] = useState<number | null>(null);
   const [editingVerdictOldText, setEditingVerdictOldText] = useState<string | null>(null);
   const [newVerdictInput, setNewVerdictInput] = useState('');
+  const [newVerdictWaiveCharge, setNewVerdictWaiveCharge] = useState(false);
 
   const handleCloseModal = () => {
     setShowCategoryModal(false);
@@ -129,14 +144,7 @@ export function CategoriesTab({
         include_in_description: false
       }
     ]);
-    setCatTechnicalVerdicts([
-      '100% OK / Concluído',
-      'Reparo Concluído com Sucesso',
-      'Reparado com Ressalvas',
-      'Sem Reparo / Placa Inviável',
-      'Aguardando Peça do Cliente',
-      'Orçamento Reprovado / Devolvido'
-    ]);
+    setCatTechnicalVerdicts(DEFAULT_WORKBENCH_VERDICTS.map(v => ({ ...v })));
     setEditingFieldId(null);
     setEditingVerdictIndex(null);
     setEditingVerdictOldText(null);
@@ -147,6 +155,7 @@ export function CategoriesTab({
     setNewFieldOptionsInput('');
     setNewFieldIncludeInDescription(true);
     setNewVerdictInput('');
+    setNewVerdictWaiveCharge(false);
     setShowCategoryModal(true);
   };
 
@@ -195,25 +204,12 @@ export function CategoriesTab({
     setCatCustomFields(fields);
 
     // Technical Verdicts fallback if empty
-    let verdicts = cat.technical_verdicts || [];
+    let verdicts = normalizeTechnicalVerdicts(cat.technical_verdicts);
     if (verdicts.length === 0) {
       if (cat.slug.includes('cartucho') || cat.slug.includes('toner')) {
-        verdicts = [
-          '100% OK / Concluído',
-          'CID / Circuito Queimado',
-          'Queimado / Sem Reparo',
-          'Entupido Irrecuperável',
-          'Recusado / Devolvido'
-        ];
+        verdicts = DEFAULT_CARTRIDGE_VERDICTS.map(v => ({ ...v }));
       } else {
-        verdicts = [
-          '100% OK / Concluído',
-          'Reparo Concluído com Sucesso',
-          'Reparado com Ressalvas',
-          'Sem Reparo / Placa Inviável',
-          'Aguardando Peça do Cliente',
-          'Orçamento Reprovado / Devolvido'
-        ];
+        verdicts = DEFAULT_WORKBENCH_VERDICTS.map(v => ({ ...v }));
       }
     }
     setCatTechnicalVerdicts(verdicts);
@@ -228,6 +224,7 @@ export function CategoriesTab({
     setNewFieldOptionsInput('');
     setNewFieldIncludeInDescription(true);
     setNewVerdictInput('');
+    setNewVerdictWaiveCharge(false);
     setShowCategoryModal(true);
   };
 
@@ -269,31 +266,52 @@ export function CategoriesTab({
   };
 
   const handleStartEditTechnicalVerdict = (index: number) => {
+    const target = catTechnicalVerdicts[index];
     setEditingVerdictIndex(index);
-    setEditingVerdictOldText(catTechnicalVerdicts[index]);
-    setNewVerdictInput(catTechnicalVerdicts[index]);
+    setEditingVerdictOldText(target.label);
+    setNewVerdictInput(target.label);
+    setNewVerdictWaiveCharge(Boolean(target.waive_charge));
   };
 
   const handleCancelEditTechnicalVerdict = () => {
     setEditingVerdictIndex(null);
     setEditingVerdictOldText(null);
     setNewVerdictInput('');
+    setNewVerdictWaiveCharge(false);
+  };
+
+  const handleToggleVerdictWaiveCharge = (index: number) => {
+    const updated = catTechnicalVerdicts.map((v, idx) =>
+      idx === index ? { ...v, waive_charge: !v.waive_charge } : v
+    );
+    setCatTechnicalVerdicts(updated);
+    const toggled = updated[index];
+    showToast(
+      toggled.waive_charge
+        ? `"${toggled.label}" agora zera o valor (R$ 0,00) ao ser selecionado.`
+        : `"${toggled.label}" voltará a cobrar normalmente.`
+    );
   };
 
   const handleSaveTechnicalVerdict = () => {
     if (!newVerdictInput.trim()) return;
     const newVal = newVerdictInput.trim();
+    const nextOption: TechnicalVerdictOption = {
+      label: newVal,
+      waive_charge: newVerdictWaiveCharge
+    };
 
     if (editingVerdictIndex !== null) {
-      const oldVal = editingVerdictOldText || catTechnicalVerdicts[editingVerdictIndex];
+      const oldVal = editingVerdictOldText || catTechnicalVerdicts[editingVerdictIndex]?.label;
 
       const proceedUpdate = () => {
         const updated = [...catTechnicalVerdicts];
-        updated[editingVerdictIndex] = newVal;
+        updated[editingVerdictIndex] = nextOption;
         setCatTechnicalVerdicts(updated);
         setEditingVerdictIndex(null);
         setEditingVerdictOldText(null);
         setNewVerdictInput('');
+        setNewVerdictWaiveCharge(false);
         showToast(`Parecer técnico atualizado para "${newVal}"!`);
       };
 
@@ -323,12 +341,13 @@ export function CategoriesTab({
 
       proceedUpdate();
     } else {
-      if (catTechnicalVerdicts.includes(newVal)) {
+      if (catTechnicalVerdicts.some(v => v.label.toLowerCase() === newVal.toLowerCase())) {
         showToast('Este parecer técnico já está cadastrado nesta categoria.', 'error');
         return;
       }
-      setCatTechnicalVerdicts([...catTechnicalVerdicts, newVal]);
+      setCatTechnicalVerdicts([...catTechnicalVerdicts, nextOption]);
       setNewVerdictInput('');
+      setNewVerdictWaiveCharge(false);
       showToast(`Parecer técnico "${newVal}" adicionado!`);
     }
   };
@@ -344,7 +363,7 @@ export function CategoriesTab({
       return;
     }
 
-    const verdictText = catTechnicalVerdicts[index];
+    const verdictText = catTechnicalVerdicts[index].label;
     const orders = AppStore.getServiceOrders(currentCompany.id);
     let usedCount = 0;
     orders.forEach(ord => {
@@ -1106,40 +1125,52 @@ export function CategoriesTab({
                   </div>
                 )}
 
-                <div className="flex gap-2">
-                  <Input
-                    value={newVerdictInput}
-                    onChange={e => setNewVerdictInput(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSaveTechnicalVerdict();
-                      }
-                    }}
-                    placeholder="Ex: 100% OK / Concluído, Circuito Queimado, Sem Reparo..."
-                    className="text-xs h-8"
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleSaveTechnicalVerdict}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 h-8 gap-1"
-                  >
-                    {editingVerdictIndex !== null ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        Salvar Parecer
-                      </>
-                    ) : (
-                      <>
-                        <PlusCircle className="w-3.5 h-3.5" />
-                        Adicionar Parecer
-                      </>
-                    )}
-                  </Button>
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <Input
+                      value={newVerdictInput}
+                      onChange={e => setNewVerdictInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSaveTechnicalVerdict();
+                        }
+                      }}
+                      placeholder="Ex: 100% OK / Concluído, CID / Circuito Queimado, Sem Reparo..."
+                      className="text-xs h-8"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleSaveTechnicalVerdict}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 h-8 gap-1"
+                    >
+                      {editingVerdictIndex !== null ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Salvar Parecer
+                        </>
+                      ) : (
+                        <>
+                          <PlusCircle className="w-3.5 h-3.5" />
+                          Adicionar Parecer
+                        </>
+                      )}
+                    </Button>
+                  </div>
+
+                  <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 cursor-pointer text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={newVerdictWaiveCharge}
+                      onChange={e => setNewVerdictWaiveCharge(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-amber-600 cursor-pointer shrink-0"
+                    />
+                    <span>Não cobrar valor (zerar serviços do item para R$ 0,00 ao selecionar este parecer)</span>
+                  </label>
                 </div>
 
-                <div className="space-y-1.5 max-h-48 overflow-y-auto bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800">
+                <div className="space-y-1.5 max-h-56 overflow-y-auto bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800">
                   {catTechnicalVerdicts.map((verdict, idx) => {
                     const isFirst = idx === 0;
                     const isLast = idx === catTechnicalVerdicts.length - 1;
@@ -1149,13 +1180,13 @@ export function CategoriesTab({
                       <div
                         key={idx}
                         className={cn(
-                          "flex items-center justify-between gap-2 p-2 rounded-lg border text-xs transition-colors",
+                          "flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border text-xs transition-colors",
                           isEditing
                             ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 dark:border-emerald-700"
                             : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"
                         )}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
                           <div className="flex items-center gap-0.5">
                             <button
                               type="button"
@@ -1187,8 +1218,8 @@ export function CategoriesTab({
                             #{idx + 1}
                           </span>
 
-                          <span className="text-slate-800 dark:text-slate-200 font-semibold flex items-center gap-1.5">
-                            📋 {verdict}
+                          <span className="text-slate-800 dark:text-slate-200 font-semibold flex items-center gap-1.5 flex-wrap">
+                            <span>📋 {verdict.label}</span>
                             {isFirst && (
                               <Badge className="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[9px] px-1 py-0">
                                 Padrão Inicial
@@ -1197,7 +1228,25 @@ export function CategoriesTab({
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleVerdictWaiveCharge(idx)}
+                            title={
+                              verdict.waive_charge
+                                ? 'Clique para voltar a cobrar normalmente quando este parecer for selecionado'
+                                : 'Clique para zerar o valor (R$ 0,00) automaticamente ao selecionar este parecer'
+                            }
+                            className={cn(
+                              "px-2 py-0.5 rounded-full border text-[10px] font-bold transition-colors",
+                              verdict.waive_charge
+                                ? "bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700"
+                                : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-amber-300"
+                            )}
+                          >
+                            {verdict.waive_charge ? 'Não cobrar (R$ 0,00)' : 'Cobrar normal'}
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleStartEditTechnicalVerdict(idx)}

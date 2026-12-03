@@ -34,6 +34,12 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import {
+  DEFAULT_CARTRIDGE_VERDICTS,
+  DEFAULT_WORKBENCH_VERDICTS,
+  normalizeTechnicalVerdicts,
+  shouldWaiveChargeForVerdict
+} from '@/lib/verdicts';
+import {
   ServiceOrderItem,
   WorkflowState,
   CompanySettings,
@@ -41,7 +47,8 @@ import {
   StageType,
   ItemCategory,
   ItemQualityPhoto,
-  ItemQualityReview
+  ItemQualityReview,
+  TechnicalVerdictOption
 } from '@/types';
 
 async function compressQualityImageFile(file: File): Promise<string> {
@@ -249,15 +256,16 @@ export default function TechnicianWorkbenchPage() {
 
     const cat = categories.find(c => c.id === item.category_id || c.id === item.model?.category_id);
     const isScaleInspection = cat?.inspection_type === 'SCALE';
-    const verdicts = (cat?.technical_verdicts && cat.technical_verdicts.length > 0)
-      ? cat.technical_verdicts
+    const customVerdicts = normalizeTechnicalVerdicts(cat?.technical_verdicts);
+    const verdicts = customVerdicts.length > 0
+      ? customVerdicts
       : isScaleInspection
-        ? ['100% OK / Concluído', 'CID / Circuito Queimado', 'Queimado / Sem Reparo', 'Entupido Irrecuperável', 'Recusado / Devolvido']
-        : ['100% OK / Concluído', 'Reparo Concluído com Sucesso', 'Reparado com Ressalvas', 'Sem Reparo / Placa Inviável', 'Aguardando Peça do Cliente', 'Orçamento Reprovado / Devolvido'];
+        ? DEFAULT_CARTRIDGE_VERDICTS
+        : DEFAULT_WORKBENCH_VERDICTS;
 
     setInputWeight(inWeight);
     setOutputWeight(outWeight);
-    setResultCode(item.result_code || verdicts[0] || '100% OK / Concluído');
+    setResultCode(item.result_code || verdicts[0]?.label || '100% OK / Concluído');
     setResultDesc(item.result_description || '');
     setTechNotes(item.technical_notes || '');
     setTargetStatus(item.status);
@@ -454,7 +462,7 @@ export default function TechnicianWorkbenchPage() {
         selectedItem.custom_field_values?.quality_review || selectedItem.quality_review
       );
 
-      AppStore.updateOrderItemStatus(selectedItem.id, {
+      const updatedItem = AppStore.updateOrderItemStatus(selectedItem.id, {
         status: targetStatus,
         result_code: resultCode,
         result_description: resultDesc,
@@ -470,7 +478,13 @@ export default function TechnicianWorkbenchPage() {
         checklist: checklistState
       }, currentUser.full_name);
 
-      toast.success(`Atualização técnica do item (${selectedItem.internal_identifier}) salva com sucesso!`);
+      const catForToast = categories.find(c => c.id === selectedItem.category_id || c.id === selectedItem.model?.category_id);
+      const isWaiveToast = shouldWaiveChargeForVerdict(catForToast?.technical_verdicts, resultCode);
+      if (isWaiveToast && updatedItem.total_amount === 0) {
+        toast.success(`Parecer "${resultCode}" salvo! Valor do item (${selectedItem.internal_identifier}) zerado para R$ 0,00.`);
+      } else {
+        toast.success(`Atualização técnica do item (${selectedItem.internal_identifier}) salva com sucesso!`);
+      }
       setSelectedItem(null);
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao salvar atualização técnica.');
@@ -500,13 +514,14 @@ export default function TechnicianWorkbenchPage() {
       const outNum = outputWeight ? parseFloat(outputWeight) : undefined;
       const cat = categories.find(c => c.id === selectedItem.category_id || c.id === selectedItem.model?.category_id);
       const isScaleInspection = cat?.inspection_type === 'SCALE';
-      const verdicts = (cat?.technical_verdicts && cat.technical_verdicts.length > 0)
-        ? cat.technical_verdicts
+      const customVerdicts = normalizeTechnicalVerdicts(cat?.technical_verdicts);
+      const verdicts = customVerdicts.length > 0
+        ? customVerdicts
         : isScaleInspection
-          ? ['100% OK / Concluído', 'CID / Circuito Queimado', 'Queimado / Sem Reparo', 'Entupido Irrecuperável', 'Recusado / Devolvido']
-          : ['100% OK / Concluído', 'Reparo Concluído com Sucesso', 'Reparado com Ressalvas', 'Sem Reparo / Placa Inviável', 'Aguardando Peça do Cliente', 'Orçamento Reprovado / Devolvido'];
+          ? DEFAULT_CARTRIDGE_VERDICTS
+          : DEFAULT_WORKBENCH_VERDICTS;
 
-      const successVerdict = verdicts[0] || '100% OK / Concluído';
+      const successVerdict = verdicts[0]?.label || '100% OK / Concluído';
       const updatedQualityReview = buildUpdatedQualityReview(
         selectedItem.custom_field_values?.quality_review || selectedItem.quality_review
       );
@@ -1094,24 +1109,24 @@ export default function TechnicianWorkbenchPage() {
           : (selectedItem.model?.name || 'Equipamento');
         const isOtherTech = Boolean(selectedItem.assigned_technician_id && selectedItem.assigned_technician_id !== currentUser.id);
         const isReadOnlyMode = isOtherTech && !canEditOtherTechOrder;
-        const availableVerdicts: string[] = (itemCat?.technical_verdicts && itemCat.technical_verdicts.length > 0)
-          ? itemCat.technical_verdicts
+        const customVerdicts = normalizeTechnicalVerdicts(itemCat?.technical_verdicts);
+        const availableVerdicts: TechnicalVerdictOption[] = customVerdicts.length > 0
+          ? customVerdicts
           : isScaleInspection
-            ? [
-                '100% OK / Concluído',
-                'CID / Circuito Queimado',
-                'Queimado / Sem Reparo',
-                'Entupido Irrecuperável',
-                'Recusado / Devolvido'
-              ]
-            : [
-                '100% OK / Concluído',
-                'Reparo Concluído com Sucesso',
-                'Reparado com Ressalvas',
-                'Sem Reparo / Placa Inviável',
-                'Aguardando Peça do Cliente',
-                'Orçamento Reprovado / Devolvido'
-              ];
+            ? DEFAULT_CARTRIDGE_VERDICTS
+            : DEFAULT_WORKBENCH_VERDICTS;
+        const selectedVerdictMeta = availableVerdicts.find(v => v.label === resultCode);
+        const hasMissingResultCode = Boolean(resultCode && !availableVerdicts.some(v => v.label === resultCode));
+        const liveParentOrder = AppStore.getServiceOrders(currentCompany.id).find(o => o.id === selectedItem.service_order_id);
+        const liveItem = liveParentOrder?.items?.find(it => it.id === selectedItem.id) || selectedItem;
+        const currentItemAmount = Number(liveItem.total_amount) || 0;
+        const projectedOrderTotal = Math.max(0, (Number(liveParentOrder?.total_amount) || 0) - currentItemAmount);
+        const willExceedPaid = Boolean(
+          selectedVerdictMeta?.waive_charge &&
+          currentItemAmount > 0 &&
+          liveParentOrder &&
+          (Number(liveParentOrder.paid_amount) || 0) > projectedOrderTotal
+        );
 
         return (
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -1312,10 +1327,13 @@ export default function TechnicianWorkbenchPage() {
                         className="text-xs"
                       >
                         {availableVerdicts.map((verdict, vIdx) => (
-                          <option key={vIdx} value={verdict}>
-                            {verdict}
+                          <option key={vIdx} value={verdict.label}>
+                            {verdict.label}{verdict.waive_charge ? ' — Não cobrar (R$ 0,00)' : ''}
                           </option>
                         ))}
+                        {hasMissingResultCode && (
+                          <option value={resultCode}>{resultCode}</option>
+                        )}
                       </Select>
                     </div>
 
@@ -1332,6 +1350,24 @@ export default function TechnicianWorkbenchPage() {
                       />
                     </div>
                   </div>
+
+                  {selectedVerdictMeta?.waive_charge && (
+                    <div className="p-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="font-bold">
+                          Parecer sem cobrança: {currentItemAmount > 0
+                            ? `o valor deste item (${formatCurrency(currentItemAmount)}) será zerado para R$ 0,00 ao salvar.`
+                            : 'este item permanecerá com valor zerado (R$ 0,00).'}
+                        </p>
+                        {willExceedPaid && (
+                          <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                            Atenção: esta OS já possui sinal/pagamento de {formatCurrency(liveParentOrder?.paid_amount || 0)} acima do novo total ({formatCurrency(projectedOrderTotal)}). Confira eventual estorno ou troco na entrega.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">

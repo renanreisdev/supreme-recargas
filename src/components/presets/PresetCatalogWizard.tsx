@@ -30,7 +30,8 @@ import {
   KanbanColumnColor,
   PresetImportResult,
   PresetImportSelection,
-  StageType
+  StageType,
+  TechnicalVerdictEntry
 } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -59,7 +60,7 @@ interface DraftCategory {
   inspection_type?: string;
   checklist_items?: string[];
   custom_fields?: CategoryCustomField[];
-  technical_verdicts?: string[];
+  technical_verdicts?: TechnicalVerdictEntry[];
   selected: boolean;
   alreadyExists: boolean;
   sourceSegments: string[];

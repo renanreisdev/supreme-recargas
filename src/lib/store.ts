@@ -10,6 +10,12 @@ import {
   normalizeReceiptSectionOrder,
   resolveReceiptLayoutRows
 } from '@/lib/receipt-layout';
+import {
+  DEFAULT_CARTRIDGE_VERDICTS,
+  DEFAULT_TONER_VERDICTS,
+  DEFAULT_WORKBENCH_VERDICTS,
+  shouldWaiveChargeForVerdict
+} from '@/lib/verdicts';
 import { 
   Profile, 
   UserRole, 
@@ -135,14 +141,7 @@ const CARTRIDGE_DEFAULT_FIELDS: CategoryCustomField[] = [
   { id: 'f-cap', name: 'Capacidade', type: 'number', unit: 'ml', include_in_description: false }
 ];
 
-const CARTRIDGE_DEFAULT_VERDICTS: string[] = [
-  '100% OK / Concluído',
-  'CID / Circuito Queimado',
-  'Queimado / Sem Reparo',
-  'Entupido Irrecuperável',
-  'Falha de Impressão Persistente',
-  'Recusado / Devolvido'
-];
+const CARTRIDGE_DEFAULT_VERDICTS = DEFAULT_CARTRIDGE_VERDICTS;
 
 const TONER_DEFAULT_FIELDS: CategoryCustomField[] = [
   { id: 'f-cor-toner', name: 'Cor do Toner', type: 'select', options: ['Preto (Black)', 'Ciano', 'Magenta', 'Amarelo'], include_in_description: true },
@@ -150,13 +149,7 @@ const TONER_DEFAULT_FIELDS: CategoryCustomField[] = [
   { id: 'f-gram', name: 'Carga de Pó', type: 'number', unit: 'g', include_in_description: false }
 ];
 
-const TONER_DEFAULT_VERDICTS: string[] = [
-  '100% OK / Concluído',
-  'Cilindro / PCR Danificado',
-  'Chip Queimado / Bloqueado',
-  'Carcaça Danificada / Vazando',
-  'Sem Reparo (Inviável)'
-];
+const TONER_DEFAULT_VERDICTS = DEFAULT_TONER_VERDICTS;
 
 const PRINTER_DEFAULT_FIELDS: CategoryCustomField[] = [
   { id: 'f-imp-tec', name: 'Tecnologia de Impressão', type: 'select', options: ['Tanque de Tinta', 'Laser Mono', 'Laser Color', 'Jato de Tinta', 'Térmica'], include_in_description: true },
@@ -191,14 +184,7 @@ const GENERAL_DEFAULT_FIELDS: CategoryCustomField[] = [
   { id: 'f-gen-pot', name: 'Potência', type: 'number', unit: 'W', include_in_description: false }
 ];
 
-const WORKBENCH_DEFAULT_VERDICTS: string[] = [
-  '100% OK / Concluído',
-  'Reparo Concluído com Sucesso',
-  'Reparado com Ressalvas',
-  'Sem Reparo / Placa Inviável',
-  'Aguardando Peça do Cliente',
-  'Orçamento Reprovado / Devolvido'
-];
+const WORKBENCH_DEFAULT_VERDICTS = DEFAULT_WORKBENCH_VERDICTS;
 
 export function enrichCategoryWithDefaults(cat: ItemCategory): ItemCategory {
   const slug = (cat.slug || cat.name || '').toLowerCase();
@@ -242,7 +228,7 @@ export function enrichCategoryWithDefaults(cat: ItemCategory): ItemCategory {
     checklist_visibility: checklistVisibility,
     input_weight_visibility: inputWeightVisibility,
     custom_fields: needsFields ? defaultFields.map(f => ({ ...f, options: f.options ? [...f.options] : undefined })) : cat.custom_fields,
-    technical_verdicts: needsVerdicts ? [...defaultVerdicts] : cat.technical_verdicts
+    technical_verdicts: needsVerdicts ? defaultVerdicts.map(v => ({ ...v })) : cat.technical_verdicts
   };
 }
 
@@ -5467,13 +5453,20 @@ export class AppStore {
       techName = techProfile?.full_name;
     }
 
+    const nowIso = new Date().toISOString();
+    const actorName = performedByName || techName || 'Técnico';
+    const serviceMutations: Array<Omit<OfflineMutation, 'id' | 'created_at' | 'retry_count'>> = [];
+    let waivedAmount = 0;
+    let restoredAmount = 0;
+    let verdictWaiveLabel = '';
+
     for (const order of (data.serviceOrders || [])) {
       const itIdx = (order.items || []).findIndex((it: ServiceOrderItem) => it.id === itemId);
       if (itIdx !== -1) {
         parentOrder = order;
         const currentItem = order.items[itIdx];
         const mergedCustomFields = { ...currentItem.custom_field_values, ...(updates.custom_field_values || {}) };
-        const updatedItem = {
+        const updatedItem: ServiceOrderItem = {
           ...currentItem,
           ...updates,
           assigned_technician_name:
@@ -5484,10 +5477,110 @@ export class AppStore {
                 : currentItem.assigned_technician_name,
           custom_field_values: mergedCustomFields,
           quality_review: mergedCustomFields?.quality_review || currentItem.quality_review,
-          updated_at: new Date().toISOString()
+          updated_at: nowIso
         };
+
+        // Aplicar ou restaurar isenção de cobrança conforme configuração do Parecer Técnico escolhido
+        if (updates.result_code !== undefined) {
+          const itemCategory = (data.categories || []).find(
+            (c: ItemCategory) => c.id === updatedItem.category_id || c.id === updatedItem.model?.category_id
+          );
+          const shouldWaive = shouldWaiveChargeForVerdict(itemCategory?.technical_verdicts, updates.result_code);
+
+          if (Array.isArray(updatedItem.services) && updatedItem.services.length > 0) {
+            if (shouldWaive) {
+              verdictWaiveLabel = updates.result_code;
+              for (const srv of updatedItem.services) {
+                if (srv.status === 'CANCELADO') continue;
+                const alreadyCourtesy = Boolean(srv.is_courtesy || srv.field_data?.is_courtesy);
+                if (!alreadyCourtesy) {
+                  const gross = (Number(srv.unit_price) || 0) * (Number(srv.quantity) || 1);
+                  srv.is_courtesy = true;
+                  srv.discount_amount = gross;
+                  srv.total_amount = 0;
+                  srv.updated_at = nowIso;
+                  srv.field_data = {
+                    ...(srv.field_data || {}),
+                    is_courtesy: true,
+                    waived_by_verdict: updates.result_code,
+                    waived_by_verdict_at: nowIso,
+                    waived_by_verdict_user: actorName
+                  };
+                  waivedAmount += gross;
+                  serviceMutations.push({
+                    table: 'service_order_item_services',
+                    action: 'UPDATE',
+                    payload: {
+                      is_courtesy: true,
+                      discount_amount: srv.discount_amount,
+                      total_amount: 0,
+                      field_data: srv.field_data,
+                      updated_at: nowIso
+                    },
+                    matchField: 'id',
+                    matchValue: srv.id,
+                    tenant_id: updatedItem.tenant_id
+                  });
+                } else if (srv.field_data?.waived_by_verdict) {
+                  srv.field_data = {
+                    ...srv.field_data,
+                    waived_by_verdict: updates.result_code
+                  };
+                  srv.updated_at = nowIso;
+                  serviceMutations.push({
+                    table: 'service_order_item_services',
+                    action: 'UPDATE',
+                    payload: {
+                      field_data: srv.field_data,
+                      updated_at: nowIso
+                    },
+                    matchField: 'id',
+                    matchValue: srv.id,
+                    tenant_id: updatedItem.tenant_id
+                  });
+                }
+              }
+            } else {
+              for (const srv of updatedItem.services) {
+                if (srv.status === 'CANCELADO') continue;
+                if (srv.field_data?.waived_by_verdict) {
+                  const gross = (Number(srv.unit_price) || 0) * (Number(srv.quantity) || 1);
+                  srv.is_courtesy = false;
+                  srv.discount_amount = 0;
+                  srv.total_amount = gross;
+                  srv.updated_at = nowIso;
+                  srv.field_data = {
+                    ...(srv.field_data || {}),
+                    is_courtesy: false,
+                    waived_by_verdict: null
+                  };
+                  restoredAmount += gross;
+                  serviceMutations.push({
+                    table: 'service_order_item_services',
+                    action: 'UPDATE',
+                    payload: {
+                      is_courtesy: false,
+                      discount_amount: 0,
+                      total_amount: gross,
+                      field_data: srv.field_data,
+                      updated_at: nowIso
+                    },
+                    matchField: 'id',
+                    matchValue: srv.id,
+                    tenant_id: updatedItem.tenant_id
+                  });
+                }
+              }
+            }
+          }
+        }
+
         order.items[itIdx] = updatedItem;
         targetItem = updatedItem;
+
+        if (waivedAmount > 0 || restoredAmount > 0) {
+          this.recalculateOrderTotals(order, nowIso);
+        }
 
         // Se a ordem não tiver técnico, atribui este
         if (updates.assigned_technician_id && !order.assigned_technician_id) {
@@ -5510,6 +5603,10 @@ export class AppStore {
     }
 
     this.saveStoreData(data);
+
+    for (const mut of serviceMutations) {
+      this.enqueueOrExecuteMutation(mut);
+    }
 
     // Persist to Supabase Database
     const dbItemUpdates: any = {
@@ -5538,6 +5635,10 @@ export class AppStore {
     }
     if (updates.custom_field_values) dbItemUpdates.custom_field_values = targetItem.custom_field_values;
     if (updates.checklist) dbItemUpdates.checklist = updates.checklist;
+    if (waivedAmount > 0 || restoredAmount > 0) {
+      dbItemUpdates.subtotal_amount = targetItem.subtotal_amount;
+      dbItemUpdates.total_amount = targetItem.total_amount;
+    }
 
     this.enqueueOrExecuteMutation({
       table: 'service_order_items',
@@ -5553,7 +5654,15 @@ export class AppStore {
       action: 'UPDATE',
       payload: {
         status: parentOrder.status,
-        updated_at: new Date().toISOString()
+        ...(waivedAmount > 0 || restoredAmount > 0
+          ? {
+              subtotal_amount: parentOrder.subtotal_amount,
+              total_amount: parentOrder.total_amount,
+              remaining_amount: parentOrder.remaining_amount,
+              financial_status: parentOrder.financial_status
+            }
+          : {}),
+        updated_at: nowIso
       },
       matchField: 'id',
       matchValue: parentOrder.id,
@@ -5580,6 +5689,11 @@ export class AppStore {
     const diffs: string[] = [];
     if (updates.status) diffs.push(`Etapa: "${updates.status}"`);
     if (updates.result_code) diffs.push(`Parecer: "${updates.result_code}"`);
+    if (waivedAmount > 0) {
+      diffs.push(`Valor zerado automaticamente pelo parecer "${verdictWaiveLabel}": R$ ${waivedAmount.toFixed(2)} → R$ 0,00`);
+    } else if (restoredAmount > 0) {
+      diffs.push(`Cobrança restaurada ao alterar parecer: R$ 0,00 → R$ ${restoredAmount.toFixed(2)}`);
+    }
     if (updates.result_description) diffs.push(`Detalhe: "${updates.result_description}"`);
     if (updates.custom_field_values?.input_weight_grams !== undefined || updates.custom_field_values?.output_weight_grams !== undefined) {
       const inW = updates.custom_field_values?.input_weight_grams;
