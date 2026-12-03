@@ -13,7 +13,9 @@ import {
   DirectPrinterMode,
   HubPrinterInfo,
   ReceiptCopyConfig,
+  ReceiptElementId,
   ReceiptFontFamily,
+  ReceiptLayoutElement,
   ReceiptSectionAlign,
   ReceiptSectionId,
   ServiceOrder,
@@ -22,7 +24,9 @@ import {
 import { resolveReceiptCopyConfig } from '@/lib/store';
 import {
   DEFAULT_RECEIPT_SECTION_ALIGN,
+  RECEIPT_ELEMENT_META,
   normalizeReceiptSectionOrder,
+  resolveReceiptLayoutRows,
   resolveReceiptStyleConfig
 } from '@/lib/receipt-layout';
 import { normalizeHubUrl, resolveEffectiveHubUrl } from '@/lib/lan-hub-client';
@@ -63,11 +67,34 @@ export interface PrintStylePayload {
   marginRightMm: number;
 }
 
+export interface PrintRenderedCell {
+  elementId: ReceiptElementId;
+  kind?: 'text' | 'kv' | 'badge' | 'items' | 'qr' | 'signature';
+  text?: string;
+  label?: string;
+  value?: string;
+  subLines?: string[];
+  align: ReceiptSectionAlign;
+  bold?: boolean;
+  uppercase?: boolean;
+  fontSizePx: number;
+  widthPct?: number;
+  qrUrl?: string;
+  trackingToken?: string;
+}
+
+export interface PrintRenderedRow {
+  id: string;
+  dividerBottom?: boolean;
+  cells: PrintRenderedCell[];
+}
+
 export interface PrintCopyPayload {
   copyNumber: number;
   bannerTitle: string;
   sectionOrder?: ReceiptSectionId[];
   sectionAlign?: Partial<Record<ReceiptSectionId, ReceiptSectionAlign>>;
+  renderedRows?: PrintRenderedRow[];
   companyName: string;
   slogan?: string;
   companyCnpj?: string;
@@ -418,6 +445,185 @@ function buildCopyPayload(
       : settings.receipt_footer || settings.receipt_footer_note || ''
     : undefined;
 
+  const baseStyle = resolveReceiptStyleConfig(settings);
+  const companyName = company.trade_name || company.corporate_name || 'Agil OS';
+  const sloganText = cfg.show_header_slogan ? settings.receipt_header || settings.receipt_header_note || '' : '';
+  const contactText = contactParts.join(' • ');
+  const addressText = addressParts.join(' - ');
+  const dateLabel = isDelivery ? 'Data de Retirada:' : 'Data de Entrada:';
+  const dateVal = formatDateTime(timestampValue);
+  const attendantLabel = isDelivery ? 'Atendente / Caixa:' : 'Atendente:';
+  const attendantName = order.opened_by_name || 'Balcão';
+  const customerName = order.customer?.name || 'Cliente Balcão';
+  const totalLabelText = isDelivery ? 'TOTAL QUITADO:' : 'VALOR TOTAL:';
+  const totalValueText =
+    order.total_amount === 0 ? 'R$ 0,00 (ISENTO / CORTESIA)' : formatCurrency(order.total_amount);
+  const paidLabelText = isDelivery ? 'Valor Pago:' : 'Pago / Sinal:';
+  const sigLabelText = isDelivery ? 'Assinatura do Recebedor / Cliente' : 'Assinatura do Cliente';
+
+  const resolveCell = (el: ReceiptLayoutElement, isInlineRow: boolean): PrintRenderedCell | null => {
+    if (!el.enabled) return null;
+    const meta = RECEIPT_ELEMENT_META[el.id];
+    const align: ReceiptSectionAlign = el.align || meta.defaultAlign;
+    const bold = el.bold ?? meta.defaultBold ?? false;
+    const uppercase = el.uppercase ?? meta.defaultUppercase ?? false;
+    const fontSizePx = el.font_size_px ?? baseStyle.font_size_px;
+    const base = {
+      elementId: el.id,
+      align,
+      bold,
+      uppercase,
+      fontSizePx,
+      widthPct: el.width_pct
+    };
+
+    switch (el.id) {
+      case 'company_name':
+        return {
+          ...base,
+          kind: 'text',
+          text: companyName,
+          fontSizePx: el.font_size_px ?? Math.round(baseStyle.font_size_px * 1.25)
+        };
+      case 'header_slogan':
+        return sloganText ? { ...base, kind: 'text', text: sloganText } : null;
+      case 'company_cnpj':
+        return company.cnpj ? { ...base, kind: 'text', text: `CNPJ: ${company.cnpj}` } : null;
+      case 'company_contact':
+        return contactText ? { ...base, kind: 'text', text: contactText } : null;
+      case 'company_address':
+        return addressText ? { ...base, kind: 'text', text: addressText } : null;
+      case 'copy_badge':
+        return { ...base, kind: 'badge', text: bannerTitle };
+      case 'doc_type_title':
+        return {
+          ...base,
+          kind: 'text',
+          text: isDelivery ? 'COMPROVANTE DE ENTREGA / BAIXA' : 'COMPROVANTE DE ENTRADA DE OS'
+        };
+      case 'order_number':
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `OS: ${order.order_number}` }
+          : { ...base, kind: 'kv', label: 'ORDEM DE SERVIÇO:', value: order.order_number };
+      case 'order_date':
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `${isDelivery ? 'Ret.:' : 'Ent.:'} ${dateVal}` }
+          : { ...base, kind: 'kv', label: dateLabel, value: dateVal };
+      case 'attendant':
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `Atend.: ${attendantName}` }
+          : { ...base, kind: 'kv', label: attendantLabel, value: attendantName };
+      case 'technician':
+        if (!order.assigned_technician_name) return null;
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `Téc.: ${order.assigned_technician_name}` }
+          : { ...base, kind: 'kv', label: 'Técnico Responsável:', value: order.assigned_technician_name };
+      case 'customer_name':
+        return { ...base, kind: 'text', text: `CLIENTE: ${customerName}` };
+      case 'customer_phone':
+        return order.customer?.phone || order.customer?.whatsapp
+          ? { ...base, kind: 'text', text: `Fone: ${order.customer.phone || order.customer.whatsapp}` }
+          : null;
+      case 'customer_document':
+        return order.customer?.document
+          ? { ...base, kind: 'text', text: `Doc: ${order.customer.document}` }
+          : null;
+      case 'receiver_info':
+        return receiverLine ? { ...base, kind: 'text', text: receiverLine } : null;
+      case 'items_list': {
+        if (items.length === 0) return null;
+        const subLines: string[] = [];
+        for (const it of items) {
+          subLines.push(it.total ? `${it.title} — ${it.total}` : it.title);
+          if (it.identifier) subLines.push(`  ${it.identifier}`);
+          for (const srv of it.services || []) subLines.push(`  - ${srv}`);
+          if (it.reportedIssue) subLines.push(`  Defeito: ${it.reportedIssue}`);
+          if (it.checklist) subLines.push(`  Checklist: ${it.checklist}`);
+          if (it.accessories) subLines.push(`  Acessórios: ${it.accessories}`);
+        }
+        return {
+          ...base,
+          kind: 'items',
+          text: `ITENS / EQUIPAMENTOS (${items.length}):`,
+          subLines
+        };
+      }
+      case 'order_notes': {
+        const noteLines: string[] = [];
+        if (order.notes) noteLines.push(`Obs. OS: ${order.notes}`);
+        if (isDelivery && order.delivery_info?.notes) noteLines.push(`Obs. Entrega: ${order.delivery_info.notes}`);
+        if (noteLines.length === 0) return null;
+        return { ...base, kind: 'text', text: noteLines.join('\n') };
+      }
+      case 'subtotal':
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `Sub: ${formatCurrency(order.subtotal_amount)}` }
+          : { ...base, kind: 'kv', label: 'Subtotal:', value: formatCurrency(order.subtotal_amount) };
+      case 'discount':
+        if (order.discount_amount <= 0) return null;
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `Desc: -${formatCurrency(order.discount_amount)}` }
+          : { ...base, kind: 'kv', label: 'Desconto:', value: `- ${formatCurrency(order.discount_amount)}` };
+      case 'surcharge':
+        if ((order.surcharge_amount || 0) <= 0) return null;
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `Taxa: +${formatCurrency(order.surcharge_amount)}` }
+          : { ...base, kind: 'kv', label: 'Acréscimo / Taxa Extra:', value: `+ ${formatCurrency(order.surcharge_amount)}` };
+      case 'total_amount':
+        return isInlineRow
+          ? { ...base, kind: 'text', text: `${totalLabelText} ${totalValueText}` }
+          : {
+              ...base,
+              kind: 'kv',
+              label: totalLabelText,
+              value: totalValueText,
+              fontSizePx: el.font_size_px ?? Math.round(baseStyle.font_size_px * 1.15)
+            };
+      case 'payment_details': {
+        const lines: string[] = [];
+        if (order.paid_amount > 0) lines.push(`${paidLabelText} ${formatCurrency(order.paid_amount)}`);
+        if (!isDelivery && order.remaining_amount > 0) {
+          lines.push(`Saldo na Retirada: ${formatCurrency(order.remaining_amount)}`);
+        }
+        if (isDelivery) lines.push('STATUS: PAGO & ENTREGUE');
+        if (lines.length === 0) return null;
+        return { ...base, kind: 'text', text: lines.join('\n') };
+      }
+      case 'qr_code':
+        if (!trackingUrl) return null;
+        return {
+          ...base,
+          kind: 'qr',
+          text: 'ACOMPANHE O STATUS ONLINE:',
+          qrUrl: trackingUrl,
+          trackingToken: order.tracking_token
+        };
+      case 'footer_terms':
+        return footerTerms ? { ...base, kind: 'text', text: footerTerms } : null;
+      case 'customer_signature':
+        return { ...base, kind: 'signature', text: sigLabelText };
+      case 'attendant_signature':
+        return { ...base, kind: 'signature', text: 'Responsável / Oficina' };
+      default:
+        return null;
+    }
+  };
+
+  const renderedRows: PrintRenderedRow[] = [];
+  for (const row of resolveReceiptLayoutRows(cfg)) {
+    const isInlineRow = row.elements.length > 1;
+    const cells = row.elements
+      .map((el) => resolveCell(el, isInlineRow))
+      .filter((c): c is PrintRenderedCell => c !== null);
+    if (cells.length > 0) {
+      renderedRows.push({
+        id: row.id,
+        dividerBottom: row.divider_bottom,
+        cells
+      });
+    }
+  }
+
   return {
     copyNumber,
     bannerTitle,
@@ -426,6 +632,7 @@ function buildCopyPayload(
       ...DEFAULT_RECEIPT_SECTION_ALIGN,
       ...(cfg.section_align || {})
     },
+    renderedRows,
     companyName: company.trade_name || company.corporate_name || 'Agil OS',
     slogan: cfg.show_header_slogan ? settings.receipt_header || settings.receipt_header_note || '' : undefined,
     companyCnpj: cfg.show_company_cnpj && company.cnpj ? company.cnpj : undefined,

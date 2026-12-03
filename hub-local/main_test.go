@@ -386,3 +386,105 @@ func TestReceiptLayoutOrderAlignAndStyle(t *testing.T) {
 		t.Fatalf("expected GDI plain text page to follow custom SectionOrder")
 	}
 }
+
+func TestRenderedRowsSideBySideAndPerElementFontSize(t *testing.T) {
+	doc := PrintDocumentPayload{
+		OrderNumber: "2026-000888",
+		DocType:     "entry",
+		Style: &PrintStyleConfig{
+			FontFamily:     "courier",
+			FontSizePx:     11,
+			LineHeight:     1.35,
+			MarginTopMm:    4,
+			MarginBottomMm: 6,
+			MarginLeftMm:   3,
+			MarginRightMm:  3,
+		},
+		Copies: []PrintCopyPayload{
+			{
+				CopyNumber:  1,
+				BannerTitle: "1ª VIA - CLIENTE",
+				CompanyName: "Oficina Modular",
+				OrderNumber: "2026-000888",
+				RenderedRows: []PrintRenderedRow{
+					{
+						ID:            "row-company",
+						DividerBottom: true,
+						Cells: []PrintRenderedCell{
+							{
+								ElementID:  "company_name",
+								Kind:       "text",
+								Text:       "Oficina Modular",
+								Align:      "center",
+								Bold:       true,
+								Uppercase:  true,
+								FontSizePx: 18,
+							},
+						},
+					},
+					{
+						ID:            "row-os-date",
+						DividerBottom: true,
+						Cells: []PrintRenderedCell{
+							{
+								ElementID:  "order_number",
+								Kind:       "text",
+								Text:       "OS: 2026-000888",
+								Align:      "left",
+								Bold:       true,
+								FontSizePx: 12,
+								WidthPct:   45,
+							},
+							{
+								ElementID:  "order_date",
+								Kind:       "text",
+								Text:       "Ent.: 03/12/2026 09:45",
+								Align:      "right",
+								FontSizePx: 12,
+								WidthPct:   55,
+							},
+						},
+					},
+					{
+						ID: "row-footer",
+						Cells: []PrintRenderedCell{
+							{
+								ElementID:  "footer_terms",
+								Kind:       "text",
+								Text:       "Garantia 90 dias",
+								Align:      "center",
+								FontSizePx: 9,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	raw := buildEscPosReceipt(doc, 80, true)
+	// FontSizePx=18 -> GS ! 0x11 (0x1D 0x21 0x11)
+	if !bytes.Contains(raw, []byte{0x1D, 0x21, 0x11}) {
+		t.Fatalf("expected GS ! 0x11 for 18px element")
+	}
+	// FontSizePx=9 -> ESC M 1 (0x1B 0x4D 0x01)
+	if !bytes.Contains(raw, []byte{0x1B, 0x4D, 0x01}) {
+		t.Fatalf("expected ESC M 1 for 9px element")
+	}
+
+	// Both side-by-side elements must share the SAME single line in plain text and ESC/POS
+	pages := buildPlainTextPages(doc, 48)
+	if len(pages) != 1 {
+		t.Fatalf("expected 1 page, got %d", len(pages))
+	}
+	foundSameLine := false
+	for _, ln := range pages[0] {
+		if strings.Contains(ln, "OS: 2026-000888") && strings.Contains(ln, "Ent.: 03/12/2026 09:45") {
+			foundSameLine = true
+			break
+		}
+	}
+	if !foundSameLine {
+		t.Fatalf("expected order_number and order_date side by side on the same line, got lines: %#v", pages[0])
+	}
+}

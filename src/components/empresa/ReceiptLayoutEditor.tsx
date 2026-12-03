@@ -5,43 +5,60 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Bold,
   CheckSquare,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
+  Columns2,
   Copy,
+  Eye,
+  EyeOff,
   GripVertical,
   LayoutGrid,
-  MoveVertical,
+  Minus,
+  Plus,
   RotateCcw,
   Ruler,
+  Sliders,
   Sparkles,
+  SplitSquareVertical,
   Type
 } from 'lucide-react';
 import {
   ReceiptCopyConfig,
+  ReceiptElementId,
   ReceiptFontFamily,
+  ReceiptLayoutElement,
+  ReceiptLayoutRow,
   ReceiptSectionAlign,
-  ReceiptSectionId,
   ReceiptStyleConfig
 } from '@/types';
 import {
   DEFAULT_RECEIPT_SECTION_ALIGN,
   DEFAULT_RECEIPT_SECTION_ORDER,
   DEFAULT_RECEIPT_STYLE_CONFIG,
+  RECEIPT_ELEMENT_META,
   RECEIPT_FONT_OPTIONS,
-  RECEIPT_SECTION_META,
-  isReceiptSectionEnabled,
-  moveReceiptSectionByStep,
+  buildDefaultReceiptLayoutRows,
+  buildSideBySideCompactLayoutRows,
+  mergeElementWithAdjacentRow,
+  moveElementHorizontally,
+  moveElementToRow,
+  moveRowByStep,
   normalizeReceiptSectionOrder,
-  reorderReceiptSections,
-  resolveReceiptSectionAlign,
-  toggleReceiptSectionEnabled
+  resolveReceiptLayoutRows,
+  splitElementToOwnRow,
+  syncLegacyFlagsFromLayoutRows,
+  toggleRowDivider,
+  updateReceiptElement
 } from '@/lib/receipt-layout';
-import { buildCompactReceiptCopyConfig, buildFullReceiptCopyConfig } from '@/lib/store';
+import { buildFullReceiptCopyConfig } from '@/lib/store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import type { DropPlacement } from '@/components/impressao/ReceiptCopyRenderer';
 
 interface ReceiptLayoutEditorProps {
   activeCopyTab: 1 | 2;
@@ -51,8 +68,8 @@ interface ReceiptLayoutEditorProps {
   onChangeCopyConfig: (copyNumber: 1 | 2, updater: (prev: ReceiptCopyConfig) => ReceiptCopyConfig) => void;
   receiptStyle: ReceiptStyleConfig;
   onChangeReceiptStyle: (updater: (prev: ReceiptStyleConfig) => ReceiptStyleConfig) => void;
-  selectedSectionId: ReceiptSectionId | null;
-  onSelectSection: (sectionId: ReceiptSectionId | null) => void;
+  selectedElementId: ReceiptElementId | null;
+  onSelectElement: (elementId: ReceiptElementId | null) => void;
   countActiveCopyFields: (cfg: ReceiptCopyConfig) => number;
   toast: {
     info: (msg: string) => void;
@@ -67,62 +84,61 @@ export function ReceiptLayoutEditor({
   onChangeCopyConfig,
   receiptStyle,
   onChangeReceiptStyle,
-  selectedSectionId,
-  onSelectSection,
+  selectedElementId,
+  onSelectElement,
   countActiveCopyFields,
   toast
 }: ReceiptLayoutEditorProps) {
-  const [draggingId, setDraggingId] = useState<ReceiptSectionId | null>(null);
-  const [dragOverId, setDragOverId] = useState<ReceiptSectionId | null>(null);
-  const [expandedSections, setExpandedSections] = useState<Partial<Record<ReceiptSectionId, boolean>>>({
-    company_header: true,
-    items: true
-  });
+  const [draggingElId, setDraggingElId] = useState<ReceiptElementId | null>(null);
+  const [dropState, setDropState] = useState<{
+    rowId: string;
+    elementId?: ReceiptElementId;
+    placement: DropPlacement;
+  } | null>(null);
 
   const activeCfg = activeCopyTab === 1 ? copy1Config : copy2Config;
-  const orderedSections = normalizeReceiptSectionOrder(activeCfg.section_order);
+  const rows = resolveReceiptLayoutRows(activeCfg);
 
-  const toggleExpand = (id: ReceiptSectionId) => {
-    setExpandedSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  const applyRows = (nextRows: ReceiptLayoutRow[]) => {
+    onChangeCopyConfig(activeCopyTab, (prev) => syncLegacyFlagsFromLayoutRows(prev, nextRows));
   };
 
-  const handleReorder = (fromId: ReceiptSectionId, toId: ReceiptSectionId) => {
-    onChangeCopyConfig(activeCopyTab, (prev) => ({
-      ...prev,
-      section_order: reorderReceiptSections(normalizeReceiptSectionOrder(prev.section_order), fromId, toId)
-    }));
-  };
-
-  const handleStepMove = (id: ReceiptSectionId, dir: 'up' | 'down') => {
-    onChangeCopyConfig(activeCopyTab, (prev) => ({
-      ...prev,
-      section_order: moveReceiptSectionByStep(normalizeReceiptSectionOrder(prev.section_order), id, dir)
-    }));
-  };
-
-  const handleSetAlign = (id: ReceiptSectionId, align: ReceiptSectionAlign) => {
-    onChangeCopyConfig(activeCopyTab, (prev) => ({
-      ...prev,
-      section_align: {
-        ...DEFAULT_RECEIPT_SECTION_ALIGN,
-        ...(prev.section_align || {}),
-        [id]: align
+  // Locate selected element & its row
+  let selectedEl: ReceiptLayoutElement | null = null;
+  let selectedRowIdx = -1;
+  let selectedElIdx = -1;
+  if (selectedElementId) {
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const eIdx = rows[rIdx].elements.findIndex((e) => e.id === selectedElementId);
+      if (eIdx !== -1) {
+        selectedEl = rows[rIdx].elements[eIdx];
+        selectedRowIdx = rIdx;
+        selectedElIdx = eIdx;
+        break;
       }
-    }));
-  };
+    }
+  }
+  const selectedRow = selectedRowIdx >= 0 ? rows[selectedRowIdx] : null;
+
+  const hiddenElements: ReceiptLayoutElement[] = [];
+  for (const r of rows) {
+    for (const el of r.elements) {
+      if (!el.enabled) hiddenElements.push(el);
+    }
+  }
 
   return (
     <div className="space-y-4">
-      {/* 1. Tipografia & Margens em Milímetros (mm) */}
+      {/* 1. Fonte Única, Tamanho Base & Margens (mm) */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
               <Type className="w-3.5 h-3.5 text-indigo-500" />
-              <span>Tipografia &amp; Margens do Papel</span>
+              <span>Tipografia Base &amp; Margens do Papel (mm)</span>
             </h4>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Ajuste fonte, tamanho exato (px), espaçamento e margens individuais em mm.
+              Fonte única do cupom, tamanho padrão e margens (cada elemento também pode ter seu próprio tamanho em px).
             </p>
           </div>
           <Button
@@ -131,7 +147,7 @@ export function ReceiptLayoutEditor({
             size="sm"
             onClick={() => {
               onChangeReceiptStyle(() => ({ ...DEFAULT_RECEIPT_STYLE_CONFIG }));
-              toast.info('Fonte e margens restauradas para o padrão térmico.');
+              toast.info('Fonte base e margens restauradas para o padrão térmico.');
             }}
             className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-800"
           >
@@ -143,7 +159,7 @@ export function ReceiptLayoutEditor({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div className="md:col-span-3 space-y-1">
             <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-              Família da Fonte do Cupom
+              Fonte Única do Cupom
             </label>
             <Select
               value={receiptStyle.font_family}
@@ -165,7 +181,7 @@ export function ReceiptLayoutEditor({
 
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Tamanho da Fonte</label>
+              <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Tamanho Padrão</label>
               <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
                 {receiptStyle.font_size_px}px
               </span>
@@ -282,18 +298,16 @@ export function ReceiptLayoutEditor({
         </div>
       </div>
 
-      {/* 2. Construtor de Campos, Ordem e Alinhamento por Via */}
+      {/* 2. Grade Livre Elemento-por-Elemento (Vertical & Horizontal) */}
       <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
-              <LayoutGrid className="w-3.5 h-3.5 text-purple-500" />
-              <span>Conteúdo &amp; Posicionamento Manual por Via</span>
-            </h4>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Escolha os campos, reordene os blocos (arraste ou use ↑↓) e defina o alinhamento individual.
-            </p>
-          </div>
+        <div>
+          <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
+            <LayoutGrid className="w-3.5 h-3.5 text-purple-500" />
+            <span>Montagem Livre por Elemento (Vertical &amp; Lado a Lado)</span>
+          </h4>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Clique em qualquer campo para definir seu tamanho individual (px), negrito, alinhamento e colocá-lo acima, abaixo ou lado a lado com outro campo.
+          </p>
         </div>
 
         {/* Selector Tabs: 1ª Via vs 2ª Via */}
@@ -318,7 +332,7 @@ export function ReceiptLayoutEditor({
                     {copyNum === 1 ? '1ª Via (Cliente)' : '2ª Via (Empresa / Controle)'}
                   </span>
                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
-                    {activeCount}/21 campos
+                    {activeCount}/21 opções
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-500 truncate mt-0.5">
@@ -331,91 +345,69 @@ export function ReceiptLayoutEditor({
           })}
         </div>
 
-        {/* Quick Actions Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const source = activeCopyTab === 1 ? copy2Config : copy1Config;
-                onChangeCopyConfig(activeCopyTab, () => ({
-                  ...source,
-                  section_order: [...normalizeReceiptSectionOrder(source.section_order)],
-                  section_align: { ...(source.section_align || DEFAULT_RECEIPT_SECTION_ALIGN) },
-                  custom_title: undefined
-                }));
-                toast.info(`Configuração copiada da ${activeCopyTab === 1 ? '2ª' : '1ª'} via!`);
-              }}
-              className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
-            >
-              <Copy className="w-3 h-3 text-indigo-500" />
-              <span>Copiar da {activeCopyTab === 1 ? '2ª' : '1ª'} Via</span>
-            </Button>
+        {/* Quick Layout Presets */}
+        <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const source = activeCopyTab === 1 ? copy2Config : copy1Config;
+              onChangeCopyConfig(activeCopyTab, () => ({
+                ...source,
+                section_order: [...normalizeReceiptSectionOrder(source.section_order)],
+                section_align: { ...(source.section_align || DEFAULT_RECEIPT_SECTION_ALIGN) },
+                layout_rows: source.layout_rows ? JSON.parse(JSON.stringify(source.layout_rows)) : undefined,
+                custom_title: undefined
+              }));
+              toast.info(`Layout copiado da ${activeCopyTab === 1 ? '2ª' : '1ª'} via!`);
+            }}
+            className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
+          >
+            <Copy className="w-3 h-3 text-indigo-500" />
+            <span>Copiar da {activeCopyTab === 1 ? '2ª' : '1ª'} Via</span>
+          </Button>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                onChangeCopyConfig(activeCopyTab, (prev) =>
-                  buildFullReceiptCopyConfig({
-                    custom_title: prev.custom_title,
-                    section_order: prev.section_order,
-                    section_align: prev.section_align
-                  })
-                );
-              }}
-              className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
-            >
-              <CheckSquare className="w-3 h-3 text-emerald-500" />
-              <span>Marcar Completa</span>
-            </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const base = buildFullReceiptCopyConfig({
+                custom_title: activeCfg.custom_title,
+                section_order: [...DEFAULT_RECEIPT_SECTION_ORDER],
+                section_align: { ...DEFAULT_RECEIPT_SECTION_ALIGN }
+              });
+              const defaultRows = buildDefaultReceiptLayoutRows(base);
+              onChangeCopyConfig(activeCopyTab, () => syncLegacyFlagsFromLayoutRows(base, defaultRows));
+              toast.info('Layout padrão completo restaurado!');
+            }}
+            className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
+          >
+            <CheckSquare className="w-3 h-3 text-emerald-500" />
+            <span>Padrão Completo</span>
+          </Button>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                onChangeCopyConfig(activeCopyTab, (prev) =>
-                  buildCompactReceiptCopyConfig({
-                    custom_title: prev.custom_title,
-                    section_order: prev.section_order,
-                    section_align: prev.section_align
-                  })
-                );
-              }}
-              className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
-            >
-              <Sparkles className="w-3 h-3 text-amber-500" />
-              <span>Modo Resumido</span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                onChangeCopyConfig(activeCopyTab, (prev) => ({
-                  ...prev,
-                  section_order: [...DEFAULT_RECEIPT_SECTION_ORDER],
-                  section_align: { ...DEFAULT_RECEIPT_SECTION_ALIGN }
-                }));
-                toast.info('Ordem e alinhamento dos blocos restaurados!');
-              }}
-              className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
-            >
-              <MoveVertical className="w-3 h-3 text-slate-500" />
-              <span>Ordem Padrão</span>
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const compactRows = buildSideBySideCompactLayoutRows(activeCfg);
+              applyRows(compactRows);
+              toast.info('Layout compacto com campos lado a lado aplicado!');
+            }}
+            className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
+          >
+            <Sparkles className="w-3 h-3 text-amber-500" />
+            <span>Compacto Lado a Lado</span>
+          </Button>
         </div>
 
         {/* Custom Label Input */}
         <div className="space-y-1">
           <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-            Rótulo / Título Personalizado no Topo da {activeCopyTab}ª Via (Opcional)
+            Rótulo / Título Personalizado na Faixa da {activeCopyTab}ª Via
           </label>
           <Input
             placeholder={activeCopyTab === 1 ? 'Padrão: 1ª VIA - CLIENTE' : 'Padrão: 2ª VIA - EMPRESA / OFICINA'}
@@ -428,199 +420,512 @@ export function ReceiptLayoutEditor({
           />
         </div>
 
-        {/* Draggable Ordered Blocks List */}
-        <div className="space-y-2">
-          {orderedSections.map((sectionId, idx) => {
-            const meta = RECEIPT_SECTION_META[sectionId];
-            const enabled = isReceiptSectionEnabled(activeCfg, sectionId);
-            const align = resolveReceiptSectionAlign(activeCfg, sectionId);
-            const activeSubfields = meta.fields.filter((f) => Boolean(activeCfg[f.key])).length;
-            const isExpanded = Boolean(expandedSections[sectionId]) || selectedSectionId === sectionId;
-            const isDragging = draggingId === sectionId;
-            const isDragOver = dragOverId === sectionId && draggingId !== sectionId;
+        {/* Inspetor do Elemento Selecionado */}
+        {selectedEl && selectedRow && (
+          <div className="p-3.5 rounded-xl border-2 border-indigo-400 dark:border-indigo-600 bg-indigo-50/60 dark:bg-indigo-950/30 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <div>
+                  <span className="text-xs font-bold text-indigo-950 dark:text-indigo-100">
+                    {RECEIPT_ELEMENT_META[selectedEl.id].label}
+                  </span>
+                  <span className="ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-200/70 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-200">
+                    {RECEIPT_ELEMENT_META[selectedEl.id].category}
+                  </span>
+                </div>
+              </div>
 
-            return (
-              <div
-                key={sectionId}
-                draggable
-                onDragStart={(e) => {
-                  setDraggingId(sectionId);
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', sectionId);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverId !== sectionId) setDragOverId(sectionId);
-                }}
-                onDragLeave={() => {
-                  if (dragOverId === sectionId) setDragOverId(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const fromId = (e.dataTransfer.getData('text/plain') as ReceiptSectionId) || draggingId;
-                  setDragOverId(null);
-                  setDraggingId(null);
-                  if (fromId && fromId !== sectionId) {
-                    handleReorder(fromId, sectionId);
-                  }
-                }}
-                onDragEnd={() => {
-                  setDraggingId(null);
-                  setDragOverId(null);
-                }}
-                className={`rounded-xl border transition-all ${
-                  isDragging
-                    ? 'opacity-50 border-indigo-400 bg-indigo-50/40 dark:bg-indigo-950/30'
-                    : isDragOver
-                      ? 'border-indigo-500 ring-2 ring-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/40'
-                      : selectedSectionId === sectionId
-                        ? 'border-indigo-400 bg-indigo-50/30 dark:bg-indigo-950/20'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
-                }`}
-              >
-                {/* Header Row */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <span
-                      title="Arraste para reordenar"
-                      className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-indigo-600 p-0.5"
-                    >
-                      <GripVertical className="w-4 h-4" />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applyRows(updateReceiptElement(rows, selectedEl.id, { enabled: !selectedEl.enabled }))}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                    selectedEl.enabled
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                  }`}
+                >
+                  {selectedEl.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  <span>{selectedEl.enabled ? 'Visível' : 'Oculto'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Tamanho da Fonte Individual + Estilo + Alinhamento */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-indigo-200/70 dark:border-indigo-800/60">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    Tamanho da Fonte deste Campo
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                      {selectedEl.font_size_px ? `${selectedEl.font_size_px}px` : `Global (${receiptStyle.font_size_px}px)`}
                     </span>
-
-                    <div className="flex flex-col">
+                    {selectedEl.font_size_px !== undefined && (
                       <button
                         type="button"
-                        disabled={idx === 0}
-                        onClick={() => handleStepMove(sectionId, 'up')}
-                        title="Mover para cima"
-                        className="text-slate-400 hover:text-indigo-600 disabled:opacity-25 leading-none"
+                        onClick={() => applyRows(updateReceiptElement(rows, selectedEl.id, { font_size_px: undefined }))}
+                        className="text-[10px] underline text-slate-500 hover:text-indigo-600"
                       >
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === orderedSections.length - 1}
-                        onClick={() => handleStepMove(sectionId, 'down')}
-                        title="Mover para baixo"
-                        className="text-slate-400 hover:text-indigo-600 disabled:opacity-25 leading-none"
-                      >
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    {!meta.alwaysVisible && (
-                      <input
-                        type="checkbox"
-                        checked={enabled}
-                        onChange={(e) => {
-                          onChangeCopyConfig(activeCopyTab, (prev) =>
-                            toggleReceiptSectionEnabled(prev, sectionId, e.target.checked)
-                          );
-                        }}
-                        className="w-4 h-4 rounded accent-emerald-600 cursor-pointer shrink-0"
-                        title="Ativar / desativar este bloco"
-                      />
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectSection(sectionId);
-                        if (meta.fields.length > 0) toggleExpand(sectionId);
-                      }}
-                      className="text-left min-w-0 flex-1"
-                    >
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className={`text-xs font-bold ${enabled ? 'text-slate-800 dark:text-slate-100' : 'text-slate-400 line-through'}`}>
-                          {idx + 1}. {meta.label}
-                        </span>
-                        {meta.fields.length > 0 && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                            {activeSubfields}/{meta.fields.length}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[10px] text-slate-500 truncate">{meta.description}</p>
-                    </button>
-                  </div>
-
-                  {/* Right Controls: Align + Expand */}
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
-                      {(
-                        [
-                          { val: 'left', Icon: AlignLeft, title: 'Alinhar à esquerda' },
-                          { val: 'center', Icon: AlignCenter, title: 'Centralizar' },
-                          { val: 'right', Icon: AlignRight, title: 'Alinhar à direita' }
-                        ] as const
-                      ).map(({ val, Icon, title }) => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() => handleSetAlign(sectionId, val)}
-                          title={title}
-                          className={`p-1 rounded-md transition-colors ${
-                            align === val
-                              ? 'bg-indigo-600 text-white shadow-xs'
-                              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          <Icon className="w-3 h-3" />
-                        </button>
-                      ))}
-                    </div>
-
-                    {meta.fields.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => toggleExpand(sectionId)}
-                        className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                      >
-                        <span>Campos</span>
-                        {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                        Global
                       </button>
                     )}
                   </div>
                 </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cur = selectedEl.font_size_px ?? receiptStyle.font_size_px;
+                      applyRows(updateReceiptElement(rows, selectedEl.id, { font_size_px: Math.max(7, cur - 1) }));
+                    }}
+                    className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <input
+                    type="range"
+                    min={7}
+                    max={26}
+                    step={1}
+                    value={selectedEl.font_size_px ?? receiptStyle.font_size_px}
+                    onChange={(e) =>
+                      applyRows(
+                        updateReceiptElement(rows, selectedEl.id, { font_size_px: Number(e.target.value) })
+                      )
+                    }
+                    className="w-full accent-indigo-600 cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cur = selectedEl.font_size_px ?? receiptStyle.font_size_px;
+                      applyRows(updateReceiptElement(rows, selectedEl.id, { font_size_px: Math.min(26, cur + 1) }));
+                    }}
+                    className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
 
-                {/* Expanded Individual Fields */}
-                {meta.fields.length > 0 && isExpanded && (
-                  <div className="px-3 pb-3 pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-slate-50/50 dark:bg-slate-950/30 rounded-b-xl">
-                    {meta.fields.map((field) => {
-                      const isChecked = Boolean(activeCfg[field.key]);
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 block">
+                  Estilo &amp; Alinhamento
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => applyRows(updateReceiptElement(rows, selectedEl.id, { bold: !selectedEl.bold }))}
+                    title="Negrito"
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 ${
+                      selectedEl.bold
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    <Bold className="w-3 h-3" />
+                    <span>Negrito</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyRows(updateReceiptElement(rows, selectedEl.id, { uppercase: !selectedEl.uppercase }))
+                    }
+                    title="MAIÚSCULAS"
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-bold ${
+                      selectedEl.uppercase
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    AA
+                  </button>
+
+                  <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                    {(
+                      [
+                        { val: 'left', Icon: AlignLeft, title: 'Esquerda' },
+                        { val: 'center', Icon: AlignCenter, title: 'Centro' },
+                        { val: 'right', Icon: AlignRight, title: 'Direita' }
+                      ] as const
+                    ).map(({ val, Icon, title }) => (
+                      <button
+                        key={val}
+                        type="button"
+                        title={title}
+                        onClick={() =>
+                          applyRows(updateReceiptElement(rows, selectedEl.id, { align: val as ReceiptSectionAlign }))
+                        }
+                        className={`p-1 rounded ${
+                          selectedEl.align === val
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Posicionamento Vertical & Horizontal (Lado a Lado) */}
+            <div className="pt-2 border-t border-indigo-200/70 dark:border-indigo-800/60 flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={selectedRowIdx <= 0}
+                onClick={() => applyRows(moveRowByStep(rows, selectedRow.id, 'up'))}
+                className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
+              >
+                <ArrowUp className="w-3 h-3" />
+                <span>Subir</span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={selectedRowIdx < 0 || selectedRowIdx >= rows.length - 1}
+                onClick={() => applyRows(moveRowByStep(rows, selectedRow.id, 'down'))}
+                className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
+              >
+                <ArrowDown className="w-3 h-3" />
+                <span>Descer</span>
+              </Button>
+
+              {selectedRow.elements.length === 1 && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={selectedRowIdx <= 0 || rows[selectedRowIdx - 1]?.elements.length >= 3}
+                    onClick={() => applyRows(mergeElementWithAdjacentRow(rows, selectedEl.id, 'up'))}
+                    className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800"
+                    title="Colocar este campo ao lado do campo da linha de cima"
+                  >
+                    <Columns2 className="w-3 h-3" />
+                    <span>Juntar na Linha de Cima (Lado a Lado)</span>
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={selectedRowIdx >= rows.length - 1 || rows[selectedRowIdx + 1]?.elements.length >= 3}
+                    onClick={() => applyRows(mergeElementWithAdjacentRow(rows, selectedEl.id, 'down'))}
+                    className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800"
+                    title="Colocar este campo ao lado do campo da linha de baixo"
+                  >
+                    <Columns2 className="w-3 h-3" />
+                    <span>Juntar na Linha de Baixo</span>
+                  </Button>
+                </>
+              )}
+
+              {selectedRow.elements.length > 1 && (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={selectedElIdx <= 0}
+                    onClick={() => applyRows(moveElementHorizontally(rows, selectedEl.id, 'left'))}
+                    className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
+                  >
+                    <ArrowLeft className="w-3 h-3" />
+                    <span>Esq.</span>
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={selectedElIdx >= selectedRow.elements.length - 1}
+                    onClick={() => applyRows(moveElementHorizontally(rows, selectedEl.id, 'right'))}
+                    className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900"
+                  >
+                    <span>Dir.</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => applyRows(splitElementToOwnRow(rows, selectedEl.id))}
+                    className="h-7 text-[11px] font-semibold gap-1 rounded-lg bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300"
+                    title="Colocar em linha própria separada abaixo"
+                  >
+                    <SplitSquareVertical className="w-3 h-3" />
+                    <span>Separar p/ Própria Linha</span>
+                  </Button>
+
+                  <div className="flex items-center gap-1 ml-auto">
+                    <span className="text-[10px] font-bold text-slate-500">Largura:</span>
+                    {([undefined, 35, 50, 65] as const).map((pct) => (
+                      <button
+                        key={String(pct)}
+                        type="button"
+                        onClick={() => applyRows(updateReceiptElement(rows, selectedEl.id, { width_pct: pct }))}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          selectedEl.width_pct === pct
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {pct ? `${pct}%` : 'Auto'}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => applyRows(toggleRowDivider(rows, selectedRow.id))}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                  selectedRow.divider_bottom
+                    ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-200 dark:text-slate-900'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                }`}
+              >
+                {selectedRow.divider_bottom ? '✓ Linha pontilhada abaixo' : '+ Linha pontilhada abaixo'}
+              </button>
+            </div>
+
+            {/* Subcampos internos de Itens quando items_list selecionado */}
+            {selectedEl.id === 'items_list' && (
+              <div className="pt-2 border-t border-indigo-200/70 dark:border-indigo-800/60 space-y-1.5">
+                <p className="text-[10px] font-bold uppercase text-indigo-800 dark:text-indigo-200">
+                  Detalhes exibidos dentro de cada item da OS:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { key: 'show_item_serial', label: 'Nº de Série / Etiqueta / SKU' },
+                      { key: 'show_item_services', label: 'Serviços Executados por Item' },
+                      { key: 'show_reported_issue', label: 'Defeito / Relato do Cliente' },
+                      { key: 'show_checklist', label: 'Checklist de Conferência' },
+                      { key: 'show_accessories', label: 'Acessórios Recebidos' },
+                      { key: 'show_prices', label: 'Preços dos Itens & Serviços' }
+                    ] as const
+                  ).map((sub) => {
+                    const checked = Boolean(activeCfg[sub.key]);
+                    return (
+                      <label
+                        key={sub.key}
+                        className="flex items-center gap-2 px-2 py-1 rounded-lg border border-indigo-200/70 dark:border-indigo-800 bg-white dark:bg-slate-900 cursor-pointer text-[11px]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            onChangeCopyConfig(activeCopyTab, (prev) => ({
+                              ...prev,
+                              [sub.key]: e.target.checked
+                            }))
+                          }
+                          className="accent-indigo-600"
+                        />
+                        <span>{sub.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Mapa Visual de Linhas & Colunas (Drag Vertical & Horizontal) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
+            <span>Estrutura da Bobina (Linhas Visíveis)</span>
+            <span>Arraste para cima/baixo ou para a lateral de outro item</span>
+          </div>
+
+          {rows.map((row, rowIdx) => {
+            const visibleEls = row.elements.filter((e) => e.enabled);
+            if (visibleEls.length === 0) return null;
+
+            return (
+              <div
+                key={row.id}
+                className={`rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 space-y-1 ${
+                  row.divider_bottom ? 'border-b-2 border-b-slate-400 dark:border-b-slate-500' : ''
+                }`}
+              >
+                <div className="flex items-center gap-1.5">
+                  <div className="flex flex-col shrink-0 px-0.5">
+                    <button
+                      type="button"
+                      disabled={rowIdx === 0}
+                      onClick={() => applyRows(moveRowByStep(rows, row.id, 'up'))}
+                      className="text-slate-400 hover:text-indigo-600 disabled:opacity-20 leading-none"
+                      title="Mover linha para cima"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={rowIdx === rows.length - 1}
+                      onClick={() => applyRows(moveRowByStep(rows, row.id, 'down'))}
+                      className="text-slate-400 hover:text-indigo-600 disabled:opacity-20 leading-none"
+                      title="Mover linha para baixo"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {/* Chips horizontais da linha */}
+                  <div className="flex flex-wrap sm:flex-nowrap items-stretch gap-1.5 flex-1 min-w-0">
+                    {visibleEls.map((el) => {
+                      const meta = RECEIPT_ELEMENT_META[el.id];
+                      const isSelected = selectedElementId === el.id;
+                      const isDragging = draggingElId === el.id;
+                      const isTarget = dropState?.elementId === el.id;
+                      const canJoinSide = row.elements.length < 3 || row.elements.some((x) => x.id === draggingElId);
+
+                      const getPlacement = (e: React.DragEvent<HTMLDivElement>): DropPlacement => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                        const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+                        if (canJoinSide) {
+                          if (relX < 0.25) return 'left';
+                          if (relX > 0.75) return 'right';
+                        }
+                        return relY < 0.5 ? 'above' : 'below';
+                      };
+
                       return (
-                        <label
-                          key={field.key}
-                          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
-                            isChecked
-                              ? 'border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100'
-                              : 'border-slate-200/70 dark:border-slate-800 bg-slate-100/50 dark:bg-slate-900/40 text-slate-400'
+                        <div
+                          key={el.id}
+                          draggable
+                          onClick={() => onSelectElement(el.id)}
+                          onDragStart={(e) => {
+                            setDraggingElId(el.id);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', el.id);
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            const placement = getPlacement(e);
+                            if (
+                              dropState?.elementId !== el.id ||
+                              dropState?.rowId !== row.id ||
+                              dropState?.placement !== placement
+                            ) {
+                              setDropState({ rowId: row.id, elementId: el.id, placement });
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dropState?.elementId === el.id) setDropState(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const fromId = (e.dataTransfer.getData('text/plain') as ReceiptElementId) || draggingElId;
+                            const placement = getPlacement(e);
+                            setDropState(null);
+                            setDraggingElId(null);
+                            if (fromId && fromId !== el.id) {
+                              applyRows(moveElementToRow(rows, fromId, row.id, placement));
+                            }
+                          }}
+                          onDragEnd={() => {
+                            setDraggingElId(null);
+                            setDropState(null);
+                          }}
+                          className={`relative flex-1 min-w-0 flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border cursor-pointer transition-all ${
+                            isDragging
+                              ? 'opacity-40'
+                              : isSelected
+                                ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-950 dark:text-indigo-100 ring-1 ring-indigo-400'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 hover:border-indigo-300'
                           }`}
                         >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              onChangeCopyConfig(activeCopyTab, (prev) => ({
-                                ...prev,
-                                [field.key]: checked
-                              }));
-                            }}
-                            className="w-3.5 h-3.5 rounded accent-emerald-600 shrink-0"
-                          />
-                          <span className="text-[11px] font-medium leading-tight">{field.label}</span>
-                        </label>
+                          {isTarget && dropState.placement === 'above' && (
+                            <div className="pointer-events-none absolute -top-1 inset-x-0 h-[3px] rounded bg-indigo-600 z-20" />
+                          )}
+                          {isTarget && dropState.placement === 'below' && (
+                            <div className="pointer-events-none absolute -bottom-1 inset-x-0 h-[3px] rounded bg-indigo-600 z-20" />
+                          )}
+                          {isTarget && dropState.placement === 'left' && (
+                            <div className="pointer-events-none absolute inset-y-0 -left-1 w-[4px] rounded bg-emerald-600 z-20" />
+                          )}
+                          {isTarget && dropState.placement === 'right' && (
+                            <div className="pointer-events-none absolute inset-y-0 -right-1 w-[4px] rounded bg-emerald-600 z-20" />
+                          )}
+
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0 cursor-grab" />
+                            <span className="text-[11px] font-bold truncate">{meta.label}</span>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0 text-[9px] font-mono">
+                            <span className="px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                              {el.font_size_px ?? receiptStyle.font_size_px}px
+                            </span>
+                            {el.bold && (
+                              <span className="px-1 py-0.5 rounded bg-slate-800 text-white font-sans font-bold">B</span>
+                            )}
+                            <span className="uppercase text-slate-400">{(el.align || meta.defaultAlign)[0]}</span>
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
-                )}
+
+                  {/* Quick divider toggle button */}
+                  <button
+                    type="button"
+                    onClick={() => applyRows(toggleRowDivider(rows, row.id))}
+                    title={row.divider_bottom ? 'Remover linha pontilhada abaixo' : 'Adicionar linha pontilhada abaixo'}
+                    className={`shrink-0 px-1.5 py-1 rounded text-[9px] font-mono font-bold border ${
+                      row.divider_bottom
+                        ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-200 dark:text-slate-900'
+                        : 'text-slate-400 border-transparent hover:border-slate-300'
+                    }`}
+                  >
+                    ---
+                  </button>
+                </div>
               </div>
             );
           })}
         </div>
+
+        {/* Elementos Ocultos (Catálogo rápido para reativar em 1 clique) */}
+        {hiddenElements.length > 0 && (
+          <div className="p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/30 space-y-2">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Campos Ocultos ({hiddenElements.length}) — clique para exibir no cupom:
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {hiddenElements.map((el) => (
+                <button
+                  key={el.id}
+                  type="button"
+                  onClick={() => {
+                    applyRows(updateReceiptElement(rows, el.id, { enabled: true }));
+                    onSelectElement(el.id);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-700"
+                >
+                  <Plus className="w-3 h-3 text-emerald-600" />
+                  <span>{RECEIPT_ELEMENT_META[el.id].label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -7,7 +7,8 @@ import {
   DEFAULT_RECEIPT_SECTION_ALIGN,
   DEFAULT_RECEIPT_SECTION_ORDER,
   DEFAULT_RECEIPT_STYLE_CONFIG,
-  normalizeReceiptSectionOrder
+  normalizeReceiptSectionOrder,
+  resolveReceiptLayoutRows
 } from '@/lib/receipt-layout';
 import { 
   Profile, 
@@ -1462,7 +1463,7 @@ export function resolveReceiptCopyConfig(settings: CompanySettings, copyNumber: 
   if (!saved || typeof saved !== 'object') {
     return baseFromLegacy;
   }
-  return {
+  const merged: ReceiptCopyConfig = {
     ...baseFromLegacy,
     ...saved,
     section_order: normalizeReceiptSectionOrder(saved.section_order),
@@ -1470,6 +1471,10 @@ export function resolveReceiptCopyConfig(settings: CompanySettings, copyNumber: 
       ...DEFAULT_RECEIPT_SECTION_ALIGN,
       ...(saved.section_align || {})
     }
+  };
+  return {
+    ...merged,
+    layout_rows: saved.layout_rows ? resolveReceiptLayoutRows(merged) : undefined
   };
 }
 

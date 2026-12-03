@@ -62,11 +62,12 @@ import { ReceiptLayoutEditor } from '@/components/empresa/ReceiptLayoutEditor';
 import { ReceiptCopyRenderer, buildDemoReceiptOrder } from '@/components/impressao/ReceiptCopyRenderer';
 import {
   getReceiptFontCss,
-  normalizeReceiptSectionOrder,
-  reorderReceiptSections,
-  resolveReceiptStyleConfig
+  moveElementToRow,
+  resolveReceiptLayoutRows,
+  resolveReceiptStyleConfig,
+  syncLegacyFlagsFromLayoutRows
 } from '@/lib/receipt-layout';
-import { Profile, UserRole, CompanySettings, PermissionGroup, Company, Plan, ReceiptCopyConfig, PrintDispatchMode, DirectPrinterMode, ReceiptStyleConfig, ReceiptSectionId } from '@/types';
+import { Profile, UserRole, CompanySettings, PermissionGroup, Company, Plan, ReceiptCopyConfig, PrintDispatchMode, DirectPrinterMode, ReceiptStyleConfig, ReceiptElementId } from '@/types';
 import { toast } from '@/lib/toast';
 
 interface PermissionOption {
@@ -319,7 +320,7 @@ function CompanySettingsContent() {
   const [copy1Config, setCopy1Config] = useState<ReceiptCopyConfig>(() => resolveReceiptCopyConfig(settings, 1));
   const [copy2Config, setCopy2Config] = useState<ReceiptCopyConfig>(() => resolveReceiptCopyConfig(settings, 2));
   const [receiptStyle, setReceiptStyle] = useState<ReceiptStyleConfig>(() => resolveReceiptStyleConfig(settings));
-  const [selectedSectionId, setSelectedSectionId] = useState<ReceiptSectionId | null>(null);
+  const [selectedElementId, setSelectedElementId] = useState<ReceiptElementId | null>('order_number');
   const [showMarginGuides, setShowMarginGuides] = useState<boolean>(true);
   const [printSaveSuccess, setPrintSaveSuccess] = useState(false);
   const [previewTab, setPreviewTab] = useState<'entrada' | 'entrega'>('entrada');
@@ -2524,7 +2525,7 @@ function CompanySettingsContent() {
                         <span>3. Estúdio Avançado do Cupom (Campos, Ordem, Fonte &amp; Margens)</span>
                       </h4>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Escolha os campos, reordene os blocos manualmente (arraste aqui ou direto na pré-visualização), ajuste alinhamento, fonte, tamanho e margens em mm.
+                        Escolha os campos, defina o tamanho da fonte de cada elemento (px) e arraste tanto na vertical quanto para as laterais (lado a lado) aqui ou direto na pré-visualização.
                       </p>
                     </div>
                   </div>
@@ -2543,8 +2544,8 @@ function CompanySettingsContent() {
                     }}
                     receiptStyle={receiptStyle}
                     onChangeReceiptStyle={setReceiptStyle}
-                    selectedSectionId={selectedSectionId}
-                    onSelectSection={setSelectedSectionId}
+                    selectedElementId={selectedElementId}
+                    onSelectElement={setSelectedElementId}
                     countActiveCopyFields={countActiveCopyFields}
                     toast={toast}
                   />
@@ -2649,7 +2650,7 @@ function CompanySettingsContent() {
                 {/* Thermal Preview Paper Container */}
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 px-1">
-                    <span>Arraste qualquer bloco direto no papel para reposicionar</span>
+                    <span>Arraste campos p/ cima/baixo ou laterais (lado a lado) • Clique p/ editar</span>
                     <button
                       type="button"
                       onClick={() => setShowMarginGuides(prev => !prev)}
@@ -2714,20 +2715,21 @@ function CompanySettingsContent() {
                                 receiptFooter={receiptFooter}
                                 receiptDeliveryFooter={receiptDeliveryFooter}
                                 interactiveReorder={activeCopyTab === 1}
-                                selectedSectionId={activeCopyTab === 1 ? selectedSectionId : null}
-                                onSelectSection={(secId) => {
+                                selectedElementId={activeCopyTab === 1 ? selectedElementId : null}
+                                onSelectElement={(elId) => {
                                   setActiveCopyTab(1);
-                                  setSelectedSectionId(secId);
+                                  setSelectedElementId(elId);
                                 }}
-                                onReorderSection={(fromId, toId) => {
-                                  setCopy1Config(prev => ({
-                                    ...prev,
-                                    section_order: reorderReceiptSections(
-                                      normalizeReceiptSectionOrder(prev.section_order),
+                                onDropElement={(fromId, targetRowId, placement) => {
+                                  setCopy1Config(prev => {
+                                    const nextRows = moveElementToRow(
+                                      resolveReceiptLayoutRows(prev),
                                       fromId,
-                                      toId
-                                    )
-                                  }));
+                                      targetRowId,
+                                      placement
+                                    );
+                                    return syncLegacyFlagsFromLayoutRows(prev, nextRows);
+                                  });
                                 }}
                               />
 
@@ -2751,20 +2753,21 @@ function CompanySettingsContent() {
                                       receiptFooter={receiptFooter}
                                       receiptDeliveryFooter={receiptDeliveryFooter}
                                       interactiveReorder={activeCopyTab === 2}
-                                      selectedSectionId={activeCopyTab === 2 ? selectedSectionId : null}
-                                      onSelectSection={(secId) => {
+                                      selectedElementId={activeCopyTab === 2 ? selectedElementId : null}
+                                      onSelectElement={(elId) => {
                                         setActiveCopyTab(2);
-                                        setSelectedSectionId(secId);
+                                        setSelectedElementId(elId);
                                       }}
-                                      onReorderSection={(fromId, toId) => {
-                                        setCopy2Config(prev => ({
-                                          ...prev,
-                                          section_order: reorderReceiptSections(
-                                            normalizeReceiptSectionOrder(prev.section_order),
+                                      onDropElement={(fromId, targetRowId, placement) => {
+                                        setCopy2Config(prev => {
+                                          const nextRows = moveElementToRow(
+                                            resolveReceiptLayoutRows(prev),
                                             fromId,
-                                            toId
-                                          )
-                                        }));
+                                            targetRowId,
+                                            placement
+                                          );
+                                          return syncLegacyFlagsFromLayoutRows(prev, nextRows);
+                                        });
                                       }}
                                     />
                                   </div>

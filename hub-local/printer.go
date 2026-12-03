@@ -41,11 +41,34 @@ type PrintStyleConfig struct {
 	MarginRightMm  float64 `json:"marginRightMm"`
 }
 
+type PrintRenderedCell struct {
+	ElementID     string   `json:"elementId"`
+	Kind          string   `json:"kind,omitempty"`
+	Text          string   `json:"text,omitempty"`
+	Label         string   `json:"label,omitempty"`
+	Value         string   `json:"value,omitempty"`
+	SubLines      []string `json:"subLines,omitempty"`
+	Align         string   `json:"align"`
+	Bold          bool     `json:"bold,omitempty"`
+	Uppercase     bool     `json:"uppercase,omitempty"`
+	FontSizePx    float64  `json:"fontSizePx"`
+	WidthPct      float64  `json:"widthPct,omitempty"`
+	QRUrl         string   `json:"qrUrl,omitempty"`
+	TrackingToken string   `json:"trackingToken,omitempty"`
+}
+
+type PrintRenderedRow struct {
+	ID            string              `json:"id"`
+	DividerBottom bool                `json:"dividerBottom,omitempty"`
+	Cells         []PrintRenderedCell `json:"cells"`
+}
+
 type PrintCopyPayload struct {
-	CopyNumber             int               `json:"copyNumber"`
-	BannerTitle            string            `json:"bannerTitle"`
-	SectionOrder           []string          `json:"sectionOrder,omitempty"`
-	SectionAlign           map[string]string `json:"sectionAlign,omitempty"`
+	CopyNumber             int                `json:"copyNumber"`
+	BannerTitle            string             `json:"bannerTitle"`
+	SectionOrder           []string           `json:"sectionOrder,omitempty"`
+	SectionAlign           map[string]string  `json:"sectionAlign,omitempty"`
+	RenderedRows           []PrintRenderedRow `json:"renderedRows,omitempty"`
 	CompanyName            string            `json:"companyName"`
 	Slogan                 string          `json:"slogan,omitempty"`
 	CompanyCNPJ            string          `json:"companyCnpj,omitempty"`
@@ -229,6 +252,132 @@ func appendEscPosQRCode(buf *bytes.Buffer, content string) {
 	buf.Write([]byte{0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30})
 }
 
+func applyEscPosStyle(buf *bytes.Buffer, fontSizePx float64, bold bool, defaultFontB bool) {
+	if fontSizePx > 0 && fontSizePx <= 9 {
+		buf.Write([]byte{0x1B, 0x4D, 0x01}) // Font B compact
+		buf.Write([]byte{0x1D, 0x21, 0x00})
+	} else if fontSizePx >= 18 {
+		buf.Write([]byte{0x1B, 0x4D, 0x00})
+		buf.Write([]byte{0x1D, 0x21, 0x11}) // Double width + height
+	} else if fontSizePx >= 14 {
+		buf.Write([]byte{0x1B, 0x4D, 0x00})
+		buf.Write([]byte{0x1D, 0x21, 0x01}) // Double height
+	} else {
+		if defaultFontB {
+			buf.Write([]byte{0x1B, 0x4D, 0x01})
+		} else {
+			buf.Write([]byte{0x1B, 0x4D, 0x00})
+		}
+		buf.Write([]byte{0x1D, 0x21, 0x00})
+	}
+	if bold {
+		buf.Write([]byte{0x1B, 0x45, 0x01})
+	} else {
+		buf.Write([]byte{0x1B, 0x45, 0x00})
+	}
+}
+
+func padCellText(text string, width int, align string) string {
+	if width <= 0 {
+		return ""
+	}
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) > width {
+		if width > 2 {
+			runes = append(runes[:width-1], '.')
+		} else {
+			runes = runes[:width]
+		}
+	}
+	rLen := len(runes)
+	if rLen == width {
+		return string(runes)
+	}
+	gap := width - rLen
+	switch align {
+	case "right":
+		return strings.Repeat(" ", gap) + string(runes)
+	case "center":
+		leftPad := gap / 2
+		rightPad := gap - leftPad
+		return strings.Repeat(" ", leftPad) + string(runes) + strings.Repeat(" ", rightPad)
+	default:
+		return string(runes) + strings.Repeat(" ", gap)
+	}
+}
+
+func formatCellRawText(c PrintRenderedCell) string {
+	var raw string
+	switch c.Kind {
+	case "kv":
+		raw = strings.TrimSpace(strings.TrimSpace(c.Label) + " " + strings.TrimSpace(c.Value))
+	default:
+		raw = strings.TrimSpace(c.Text)
+	}
+	if c.Uppercase {
+		raw = strings.ToUpper(raw)
+	}
+	return raw
+}
+
+func formatSideBySideLine(cells []PrintRenderedCell, totalCols int) string {
+	n := len(cells)
+	if n == 0 {
+		return ""
+	}
+	if n == 1 {
+		return formatCellRawText(cells[0])
+	}
+	gutters := n - 1
+	availCols := totalCols - gutters
+	if availCols < n*4 {
+		availCols = n * 4
+	}
+
+	var sumExplicit float64
+	explicitCount := 0
+	for _, c := range cells {
+		if c.WidthPct > 0 {
+			sumExplicit += c.WidthPct
+			explicitCount++
+		}
+	}
+
+	widths := make([]int, n)
+	usedCols := 0
+	for i, c := range cells {
+		var share float64
+		if sumExplicit > 0 && explicitCount == n {
+			share = c.WidthPct / sumExplicit
+		} else if c.WidthPct > 0 && sumExplicit < 100 {
+			share = c.WidthPct / 100.0
+		} else if explicitCount > 0 && explicitCount < n && sumExplicit < 100 {
+			share = ((100.0 - sumExplicit) / float64(n-explicitCount)) / 100.0
+		} else {
+			share = 1.0 / float64(n)
+		}
+		if i == n-1 {
+			widths[i] = availCols - usedCols
+		} else {
+			w := int(math.Round(float64(availCols) * share))
+			if w < 4 {
+				w = 4
+			}
+			widths[i] = w
+			usedCols += w
+		}
+	}
+
+	var sb strings.Builder
+	for i, c := range cells {
+		if i > 0 {
+			sb.WriteByte(' ')
+		}
+		sb.WriteString(padCellText(formatCellRawText(c), widths[i], c.Align))
+	}
+	return sb.String()
+}
+
 var defaultReceiptSections = []string{
 	"company_header",
 	"copy_badge",
@@ -381,6 +530,147 @@ func buildEscPosReceipt(doc PrintDocumentPayload, paperWidthMm int, autoCut bool
 		}
 		for i := 0; i < topLines; i++ {
 			buf.WriteByte('\n')
+		}
+
+		if len(cp.RenderedRows) > 0 {
+			for _, row := range cp.RenderedRows {
+				if len(row.Cells) == 0 {
+					continue
+				}
+				if len(row.Cells) > 1 {
+					maxFont := 0.0
+					anyBold := false
+					for _, c := range row.Cells {
+						if c.FontSizePx > maxFont {
+							maxFont = c.FontSizePx
+						}
+						if c.Bold {
+							anyBold = true
+						}
+					}
+					lineCols := cols
+					if maxFont >= 18 {
+						lineCols = cols / 2
+						if lineCols < 12 {
+							lineCols = 12
+						}
+					}
+					buf.Write([]byte{0x1B, 0x61, 0x00})
+					applyEscPosStyle(&buf, maxFont, anyBold, fontB)
+					writeLine(formatSideBySideLine(row.Cells, lineCols))
+					applyEscPosStyle(&buf, 11, false, fontB)
+				} else {
+					c := row.Cells[0]
+					aByte := escPosAlignByte(c.Align)
+					buf.Write([]byte{0x1B, 0x61, aByte})
+					effCols := cols
+					if c.FontSizePx >= 18 {
+						effCols = cols / 2
+						if effCols < 12 {
+							effCols = 12
+						}
+					}
+					switch c.Kind {
+					case "badge":
+						buf.Write([]byte{0x1D, 0x42, 0x01})
+						applyEscPosStyle(&buf, c.FontSizePx, true, fontB)
+						txt := strings.TrimSpace(c.Text)
+						if c.Uppercase {
+							txt = strings.ToUpper(txt)
+						}
+						writeLine(" " + txt + " ")
+						applyEscPosStyle(&buf, 11, false, fontB)
+						buf.Write([]byte{0x1D, 0x42, 0x00})
+
+					case "kv":
+						applyEscPosStyle(&buf, c.FontSizePx, c.Bold, fontB)
+						lbl := c.Label
+						val := c.Value
+						if c.Uppercase {
+							lbl = strings.ToUpper(lbl)
+							val = strings.ToUpper(val)
+						}
+						if c.Align == "left" {
+							writeLine(formatLRLine(lbl, val, effCols))
+						} else {
+							for _, ln := range wrapReceiptText(strings.TrimSpace(lbl+" "+val), effCols) {
+								writeLine(ln)
+							}
+						}
+						applyEscPosStyle(&buf, 11, false, fontB)
+
+					case "items":
+						applyEscPosStyle(&buf, c.FontSizePx, true, fontB)
+						for _, ln := range wrapReceiptText(c.Text, effCols) {
+							writeLine(ln)
+						}
+						applyEscPosStyle(&buf, c.FontSizePx, c.Bold, fontB)
+						for _, sl := range c.SubLines {
+							for _, ln := range wrapReceiptText(sl, effCols) {
+								writeLine(ln)
+							}
+						}
+						applyEscPosStyle(&buf, 11, false, fontB)
+
+					case "qr":
+						applyEscPosStyle(&buf, c.FontSizePx, true, fontB)
+						if c.Text != "" {
+							writeLine(c.Text)
+						}
+						applyEscPosStyle(&buf, 11, false, fontB)
+						if c.QRUrl != "" {
+							appendEscPosQRCode(&buf, c.QRUrl)
+							buf.WriteByte('\n')
+						}
+						if c.TrackingToken != "" {
+							writeLine("Token: " + c.TrackingToken)
+						}
+						writeLine("Aponte a camera para consultar")
+
+					case "signature":
+						sigWidth := effCols - 6
+						if sigWidth < 16 {
+							sigWidth = 16
+						}
+						buf.WriteString("\n\n")
+						applyEscPosStyle(&buf, c.FontSizePx, c.Bold, fontB)
+						writeLine(strings.Repeat("_", sigWidth))
+						if c.Text != "" {
+							writeWrapped(c.Text)
+						}
+						applyEscPosStyle(&buf, 11, false, fontB)
+
+					default:
+						applyEscPosStyle(&buf, c.FontSizePx, c.Bold, fontB)
+						txt := c.Text
+						if c.Uppercase {
+							txt = strings.ToUpper(txt)
+						}
+						for _, ln := range wrapReceiptText(txt, effCols) {
+							writeLine(ln)
+						}
+						applyEscPosStyle(&buf, 11, false, fontB)
+					}
+				}
+				if row.DividerBottom {
+					buf.Write([]byte{0x1B, 0x61, 0x00})
+					applyEscPosStyle(&buf, 11, false, fontB)
+					buf.WriteString(divider)
+				}
+			}
+
+			buf.Write([]byte{0x1B, 0x61, 0x00})
+			bottomLines := int(math.Round(marginBottomMm/3.5)) + 2
+			if bottomLines < 3 {
+				bottomLines = 3
+			} else if bottomLines > 14 {
+				bottomLines = 14
+			}
+			buf.WriteString(strings.Repeat("\n", bottomLines))
+			if autoCut {
+				buf.Write([]byte{0x1D, 0x56, 0x42, 0x03})
+			}
+			continue
 		}
 
 		sections := normalizeReceiptSections(cp.SectionOrder)
@@ -652,6 +942,61 @@ func buildPlainTextPages(doc PrintDocumentPayload, cols int) [][]string {
 		addWrapped := func(s string) {
 			lines = append(lines, wrapReceiptText(s, cols)...)
 		}
+
+		if len(cp.RenderedRows) > 0 {
+			for _, row := range cp.RenderedRows {
+				if len(row.Cells) == 0 {
+					continue
+				}
+				if len(row.Cells) > 1 {
+					lines = append(lines, formatSideBySideLine(row.Cells, cols))
+				} else {
+					c := row.Cells[0]
+					switch c.Kind {
+					case "badge":
+						txt := strings.TrimSpace(c.Text)
+						if c.Uppercase {
+							txt = strings.ToUpper(txt)
+						}
+						lines = append(lines, "[ "+txt+" ]")
+					case "kv":
+						lbl := c.Label
+						val := c.Value
+						if c.Uppercase {
+							lbl = strings.ToUpper(lbl)
+							val = strings.ToUpper(val)
+						}
+						lines = append(lines, formatLRLine(lbl, val, cols))
+					case "items":
+						lines = append(lines, c.Text)
+						for _, sl := range c.SubLines {
+							addWrapped(sl)
+						}
+					case "qr":
+						if c.QRUrl != "" {
+							lines = append(lines, "ACOMPANHE ONLINE: "+c.QRUrl)
+						}
+						if c.TrackingToken != "" {
+							lines = append(lines, "Token: "+c.TrackingToken)
+						}
+					case "signature":
+						lines = append(lines, "", "", strings.Repeat("_", 42), c.Text)
+					default:
+						txt := c.Text
+						if c.Uppercase {
+							txt = strings.ToUpper(txt)
+						}
+						addWrapped(txt)
+					}
+				}
+				if row.DividerBottom {
+					lines = append(lines, divider)
+				}
+			}
+			pages = append(pages, lines)
+			continue
+		}
+
 		renderedSections := 0
 		emitDividerIfNeeded := func() {
 			if renderedSections > 0 {

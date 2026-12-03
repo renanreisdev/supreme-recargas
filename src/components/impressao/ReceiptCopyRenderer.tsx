@@ -7,15 +7,18 @@ import {
   CompanySettings,
   Payment,
   ReceiptCopyConfig,
-  ReceiptSectionId,
+  ReceiptElementId,
+  ReceiptLayoutElement,
+  ReceiptLayoutRow,
+  ReceiptSectionAlign,
   ReceiptStyleConfig,
   ServiceOrder
 } from '@/types';
 import {
   DEFAULT_RECEIPT_STYLE_CONFIG,
+  RECEIPT_ELEMENT_META,
   getReceiptFontCss,
-  normalizeReceiptSectionOrder,
-  resolveReceiptSectionAlign
+  resolveReceiptLayoutRows
 } from '@/lib/receipt-layout';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 
@@ -182,6 +185,8 @@ function translatePaymentMethod(method?: string): string {
   }
 }
 
+export type DropPlacement = 'above' | 'below' | 'left' | 'right';
+
 export interface ReceiptCopyRendererProps {
   copyNumber: 1 | 2;
   cfg: ReceiptCopyConfig;
@@ -196,23 +201,10 @@ export interface ReceiptCopyRendererProps {
   receiptFooter?: string;
   receiptDeliveryFooter?: string;
   interactiveReorder?: boolean;
-  selectedSectionId?: ReceiptSectionId | null;
-  onSelectSection?: (sectionId: ReceiptSectionId) => void;
-  onReorderSection?: (fromId: ReceiptSectionId, toId: ReceiptSectionId) => void;
+  selectedElementId?: ReceiptElementId | null;
+  onSelectElement?: (elementId: ReceiptElementId) => void;
+  onDropElement?: (fromId: ReceiptElementId, targetRowId: string, placement: DropPlacement) => void;
 }
-
-const SECTION_LABELS: Record<ReceiptSectionId, string> = {
-  company_header: 'Cabeçalho',
-  copy_badge: 'Via & Nº OS',
-  order_meta: 'Dados da OS',
-  customer: 'Cliente',
-  items: 'Itens & Serviços',
-  notes: 'Observações',
-  financial: 'Financeiro',
-  qr_code: 'QR Code',
-  footer_terms: 'Rodapé Legal',
-  signatures: 'Assinaturas'
-};
 
 export function ReceiptCopyRenderer({
   copyNumber,
@@ -228,12 +220,16 @@ export function ReceiptCopyRenderer({
   receiptFooter,
   receiptDeliveryFooter,
   interactiveReorder = false,
-  selectedSectionId = null,
-  onSelectSection,
-  onReorderSection
+  selectedElementId = null,
+  onSelectElement,
+  onDropElement
 }: ReceiptCopyRendererProps) {
-  const [draggingId, setDraggingId] = useState<ReceiptSectionId | null>(null);
-  const [dragOverId, setDragOverId] = useState<ReceiptSectionId | null>(null);
+  const [draggingElId, setDraggingElId] = useState<ReceiptElementId | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    rowId: string;
+    elementId: ReceiptElementId;
+    placement: DropPlacement;
+  } | null>(null);
 
   const isDelivery = mode === 'delivery';
   const defaultTitle =
@@ -252,7 +248,6 @@ export function ReceiptCopyRenderer({
   const deliveryFooterText =
     receiptDeliveryFooter !== undefined ? receiptDeliveryFooter : settings.receipt_delivery_footer;
 
-  const orderedSections = normalizeReceiptSectionOrder(cfg.section_order);
   const effectivePayments: Payment[] =
     payments.length > 0
       ? payments
@@ -272,112 +267,190 @@ export function ReceiptCopyRenderer({
           ]
         : [];
 
-  const alignClass = (align: 'left' | 'center' | 'right') =>
+  const alignClass = (align: ReceiptSectionAlign) =>
     align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
 
-  const flexJustifyClass = (align: 'left' | 'center' | 'right') =>
+  const flexJustifyClass = (align: ReceiptSectionAlign) =>
     align === 'center' ? 'justify-center' : align === 'right' ? 'justify-end' : 'justify-between';
 
-  const renderSectionContent = (sectionId: ReceiptSectionId): React.ReactNode => {
-    const align = resolveReceiptSectionAlign(cfg, sectionId);
+  const layoutRows: ReceiptLayoutRow[] = resolveReceiptLayoutRows(cfg);
+
+  const renderKV = (label: string, value: string, align: ReceiptSectionAlign, compactInline: boolean) => {
+    if (compactInline) {
+      return (
+        <span className="leading-snug break-words">
+          <span className="opacity-80">{label}</span> <span>{value}</span>
+        </span>
+      );
+    }
+    return (
+      <div className={`flex gap-1.5 w-full ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
+        <span className="shrink-0">{label}</span>
+        <span className="truncate">{value}</span>
+      </div>
+    );
+  };
+
+  const renderElementContent = (
+    el: ReceiptLayoutElement,
+    isInlineRow: boolean
+  ): React.ReactNode => {
+    if (!el.enabled) return null;
+
+    const meta = RECEIPT_ELEMENT_META[el.id];
+    const align: ReceiptSectionAlign = el.align || meta.defaultAlign;
+    const isBold = el.bold ?? meta.defaultBold ?? false;
+    const isUpper = el.uppercase ?? meta.defaultUppercase ?? false;
+    const basePx = el.font_size_px ?? styleConfig.font_size_px;
+    const inlineStyle: React.CSSProperties = {
+      fontSize: `${basePx}px`,
+      fontWeight: isBold ? 700 : 400,
+      textTransform: isUpper ? 'uppercase' : 'none',
+      lineHeight: styleConfig.line_height
+    };
     const aClass = alignClass(align);
 
-    switch (sectionId) {
-      case 'company_header':
+    switch (el.id) {
+      case 'company_name':
         return (
-          <div className={`pb-2 border-b border-dashed border-black space-y-0.5 ${aClass}`}>
-            <h2 className="font-bold uppercase tracking-tight" style={{ fontSize: '1.25em', lineHeight: 1.2 }}>
-              {company.trade_name}
-            </h2>
-            {cfg.show_header_slogan && headerText && (
-              <p className="italic text-gray-800" style={{ fontSize: '0.82em' }}>
-                {headerText}
-              </p>
-            )}
-            {cfg.show_company_cnpj && company.cnpj && (
-              <p style={{ fontSize: '0.82em' }}>CNPJ: {company.cnpj}</p>
-            )}
-            {cfg.show_company_contact && (company.phone || company.whatsapp) && (
-              <p style={{ fontSize: '0.82em' }}>
-                {company.phone && `Tel: ${company.phone}`}
-                {company.phone && company.whatsapp ? ' • ' : ''}
-                {company.whatsapp && `WhatsApp: ${company.whatsapp}`}
-              </p>
-            )}
-            {cfg.show_company_address && company.address && (
-              <p className="text-gray-700" style={{ fontSize: '0.78em' }}>
-                {company.address}
-                {company.city ? ` - ${company.city}` : ''}
-                {company.state ? `/${company.state}` : ''}
-              </p>
-            )}
+          <div className={`${aClass} leading-tight`} style={{ ...inlineStyle, fontSize: el.font_size_px ? `${el.font_size_px}px` : `${Math.round(styleConfig.font_size_px * 1.25)}px` }}>
+            {company.trade_name}
           </div>
+        );
+
+      case 'header_slogan':
+        if (!headerText && !interactiveReorder) return null;
+        return (
+          <p className={`italic text-gray-800 ${aClass}`} style={inlineStyle}>
+            {headerText || '(Slogan / Mensagem de cabeçalho)'}
+          </p>
+        );
+
+      case 'company_cnpj':
+        if (!company.cnpj && !interactiveReorder) return null;
+        return (
+          <p className={aClass} style={inlineStyle}>
+            CNPJ: {company.cnpj || '00.000.000/0001-00'}
+          </p>
+        );
+
+      case 'company_contact':
+        if (!company.phone && !company.whatsapp && !interactiveReorder) return null;
+        return (
+          <p className={aClass} style={inlineStyle}>
+            {company.phone ? `Tel: ${company.phone}` : ''}
+            {company.phone && company.whatsapp ? ' • ' : ''}
+            {company.whatsapp ? `WhatsApp: ${company.whatsapp}` : ''}
+          </p>
+        );
+
+      case 'company_address':
+        if (!company.address && !interactiveReorder) return null;
+        return (
+          <p className={`text-gray-700 ${aClass}`} style={inlineStyle}>
+            {company.address}
+            {company.city ? ` - ${company.city}` : ''}
+            {company.state ? `/${company.state}` : ''}
+          </p>
         );
 
       case 'copy_badge':
         return (
-          <div className={`py-1.5 border-b border-dashed border-black space-y-1 ${aClass}`}>
-            <span
-              className="inline-block font-bold uppercase tracking-widest border border-black px-1.5 py-0.5"
-              style={{ fontSize: '0.76em' }}
-            >
+          <div className={aClass} style={inlineStyle}>
+            <span className="inline-block border border-black px-1.5 py-0.5 tracking-wider">
               {copyTitle}
             </span>
-            <p className="font-bold uppercase" style={{ fontSize: '0.9em' }}>
-              {isDelivery ? 'COMPROVANTE DE ENTREGA / BAIXA' : 'COMPROVANTE DE ENTRADA DE OS'}
-            </p>
           </div>
         );
 
-      case 'order_meta':
+      case 'doc_type_title':
         return (
-          <div className={`py-2 border-b border-dashed border-black space-y-0.5 ${aClass}`} style={{ fontSize: '0.92em' }}>
-            <div className={`flex font-bold gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`} style={{ fontSize: '1.12em' }}>
-              <span>ORDEM DE SERVIÇO:</span>
-              <span>{order.order_number}</span>
-            </div>
-            <div className={`flex gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-              <span>{isDelivery ? 'Data de Retirada:' : 'Data de Entrada:'}</span>
-              <span>{formatDateTime(timestampValue)}</span>
-            </div>
-            {cfg.show_attendant && (
-              <div className={`flex gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-                <span>{isDelivery ? 'Atendente / Caixa:' : 'Atendente:'}</span>
-                <span>{order.opened_by_name || 'Balcão'}</span>
-              </div>
-            )}
-            {cfg.show_technician && order.assigned_technician_name && (
-              <div className={`flex gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-                <span>Técnico Responsável:</span>
-                <span className="font-bold">{order.assigned_technician_name}</span>
-              </div>
-            )}
+          <p className={aClass} style={inlineStyle}>
+            {isDelivery ? 'COMPROVANTE DE ENTREGA / BAIXA' : 'COMPROVANTE DE ENTRADA DE OS'}
+          </p>
+        );
+
+      case 'order_number':
+        return (
+          <div className={aClass} style={inlineStyle}>
+            {renderKV(isInlineRow ? 'OS:' : 'ORDEM DE SERVIÇO:', order.order_number, align, isInlineRow)}
           </div>
         );
 
-      case 'customer':
+      case 'order_date':
         return (
-          <div className={`py-2 border-b border-dashed border-black space-y-0.5 ${aClass}`} style={{ fontSize: '0.92em' }}>
-            <p className="font-bold uppercase truncate">CLIENTE: {order.customer?.name || 'Consumidor'}</p>
-            {cfg.show_customer_phone && (order.customer?.phone || order.customer?.whatsapp) && (
-              <p>Fone: {order.customer.phone || order.customer.whatsapp}</p>
-            )}
-            {cfg.show_customer_document && order.customer?.document && (
-              <p>Doc: {order.customer.document}</p>
-            )}
-            {isDelivery && order.delivery_info?.receiver_name && (
-              <p className="text-gray-800" style={{ fontSize: '0.9em' }}>
-                Recebedor: <strong>{order.delivery_info.receiver_name}</strong>
-                {order.delivery_info.receiver_relation ? ` (${order.delivery_info.receiver_relation})` : ''}
-              </p>
+          <div className={aClass} style={inlineStyle}>
+            {renderKV(
+              isInlineRow ? (isDelivery ? 'Ret.:' : 'Ent.:') : isDelivery ? 'Data de Retirada:' : 'Data de Entrada:',
+              formatDateTime(timestampValue),
+              align,
+              isInlineRow
             )}
           </div>
         );
 
-      case 'items':
-        if (!cfg.show_items) return null;
+      case 'attendant':
         return (
-          <div className={`py-2 border-b border-dashed border-black space-y-2 ${aClass}`} style={{ fontSize: '0.92em' }}>
+          <div className={aClass} style={inlineStyle}>
+            {renderKV(
+              isInlineRow ? 'Atend.:' : isDelivery ? 'Atendente / Caixa:' : 'Atendente:',
+              order.opened_by_name || 'Balcão',
+              align,
+              isInlineRow
+            )}
+          </div>
+        );
+
+      case 'technician':
+        if (!order.assigned_technician_name && !interactiveReorder) return null;
+        return (
+          <div className={aClass} style={inlineStyle}>
+            {renderKV(
+              isInlineRow ? 'Téc.:' : 'Técnico Responsável:',
+              order.assigned_technician_name || 'Não atribuído',
+              align,
+              isInlineRow
+            )}
+          </div>
+        );
+
+      case 'customer_name':
+        return (
+          <p className={`truncate ${aClass}`} style={inlineStyle}>
+            CLIENTE: {order.customer?.name || 'Consumidor'}
+          </p>
+        );
+
+      case 'customer_phone':
+        if (!order.customer?.phone && !order.customer?.whatsapp && !interactiveReorder) return null;
+        return (
+          <p className={aClass} style={inlineStyle}>
+            Fone: {order.customer?.phone || order.customer?.whatsapp || '(11) 99999-9999'}
+          </p>
+        );
+
+      case 'customer_document':
+        if (!order.customer?.document && !interactiveReorder) return null;
+        return (
+          <p className={aClass} style={inlineStyle}>
+            Doc: {order.customer?.document || '000.000.000-00'}
+          </p>
+        );
+
+      case 'receiver_info':
+        if (!(isDelivery && order.delivery_info?.receiver_name)) {
+          if (!interactiveReorder || !isDelivery) return null;
+        }
+        return (
+          <p className={`text-gray-800 ${aClass}`} style={inlineStyle}>
+            Recebedor: <strong>{order.delivery_info?.receiver_name || 'Próprio Cliente'}</strong>
+            {order.delivery_info?.receiver_relation ? ` (${order.delivery_info.receiver_relation})` : ''}
+          </p>
+        );
+
+      case 'items_list':
+        return (
+          <div className={`space-y-1.5 ${aClass}`} style={inlineStyle}>
             <p className="font-bold uppercase">ITENS / EQUIPAMENTOS ({order.items?.length || 0}):</p>
             {order.items?.map((it, idx) => {
               const itemName =
@@ -435,10 +508,7 @@ export function ReceiptCopyRenderer({
                     if (Array.isArray(it.checklist) && it.checklist.length > 0) {
                       return (
                         <p className="text-gray-700" style={{ fontSize: '0.82em' }}>
-                          Checklist:{' '}
-                          {it.checklist
-                            .map((c) => `[${c.checked ? 'X' : ' '}] ${c.item}`)
-                            .join('  ')}
+                          Checklist: {it.checklist.map((c) => `[${c.checked ? 'X' : ' '}] ${c.item}`).join('  ')}
                         </p>
                       );
                     }
@@ -465,13 +535,12 @@ export function ReceiptCopyRenderer({
           </div>
         );
 
-      case 'notes':
-        if (!cfg.show_notes) return null;
+      case 'order_notes':
         if (!order.notes && !(isDelivery && order.delivery_info?.notes)) {
           if (!interactiveReorder) return null;
         }
         return (
-          <div className={`py-1.5 border-b border-dashed border-black text-gray-800 space-y-0.5 ${aClass}`} style={{ fontSize: '0.86em' }}>
+          <div className={`text-gray-800 space-y-0.5 ${aClass}`} style={inlineStyle}>
             {order.notes ? (
               <p>
                 <strong>Obs. OS:</strong> {order.notes}
@@ -491,64 +560,84 @@ export function ReceiptCopyRenderer({
           </div>
         );
 
-      case 'financial':
-        if (!cfg.show_prices && !cfg.show_payment_details) return null;
+      case 'subtotal':
         return (
-          <div className={`py-2 border-b border-dashed border-black space-y-1 ${aClass}`} style={{ fontSize: '0.92em' }}>
-            {cfg.show_prices && (
-              <>
-                <div className={`flex gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-                  <span>Subtotal:</span>
-                  <span>{formatCurrency(order.subtotal_amount)}</span>
-                </div>
-                {order.discount_amount > 0 && (
-                  <div className={`flex gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-                    <span>Desconto:</span>
-                    <span>- {formatCurrency(order.discount_amount)}</span>
-                  </div>
-                )}
-                {(order.surcharge_amount || 0) > 0 && (
-                  <div className={`flex gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-                    <span>Acréscimo / Taxa Extra:</span>
-                    <span>+ {formatCurrency(order.surcharge_amount || 0)}</span>
-                  </div>
-                )}
-                <div
-                  className={`flex font-bold pt-1 border-t border-dotted border-black gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}
-                  style={{ fontSize: '1.12em' }}
-                >
-                  <span>{isDelivery ? 'TOTAL QUITADO:' : 'VALOR TOTAL:'}</span>
-                  <span>{formatCurrency(order.total_amount)}</span>
-                </div>
-              </>
-            )}
+          <div className={aClass} style={inlineStyle}>
+            {renderKV('Subtotal:', formatCurrency(order.subtotal_amount), align, isInlineRow)}
+          </div>
+        );
 
-            {cfg.show_payment_details && (
-              <div className="pt-1 space-y-0.5" style={{ fontSize: '0.9em' }}>
-                {effectivePayments.length > 0 && (
-                  <div className="space-y-0.5 pb-1">
-                    {effectivePayments.map((p, idx) => (
-                      <div key={p.id || idx} className={`flex gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-                        <span>Pago ({translatePaymentMethod(p.payment_method)}):</span>
-                        <span>{formatCurrency(p.amount)}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div className={`flex font-bold gap-2 ${align === 'left' ? 'justify-between' : flexJustifyClass(align)}`}>
-                  <span>{order.remaining_amount > 0 ? 'SALDO A PAGAR:' : 'SITUAÇÃO:'}</span>
-                  <span>{order.remaining_amount > 0 ? formatCurrency(order.remaining_amount) : 'TOTALMENTE PAGO'}</span>
-                </div>
-              </div>
+      case 'discount':
+        if (order.discount_amount <= 0 && !interactiveReorder) return null;
+        return (
+          <div className={aClass} style={inlineStyle}>
+            {renderKV('Desconto:', `- ${formatCurrency(order.discount_amount)}`, align, isInlineRow)}
+          </div>
+        );
+
+      case 'surcharge':
+        if ((order.surcharge_amount || 0) <= 0 && !interactiveReorder) return null;
+        return (
+          <div className={aClass} style={inlineStyle}>
+            {renderKV(
+              isInlineRow ? 'Taxa:' : 'Acréscimo / Taxa Extra:',
+              `+ ${formatCurrency(order.surcharge_amount || 0)}`,
+              align,
+              isInlineRow
             )}
           </div>
         );
 
-      case 'qr_code':
-        if (!cfg.show_qr_code) return null;
+      case 'total_amount':
         return (
-          <div className={`py-2 border-b border-dashed border-black space-y-1 ${aClass}`}>
-            <p className="font-bold uppercase" style={{ fontSize: '0.82em' }}>
+          <div
+            className={aClass}
+            style={{
+              ...inlineStyle,
+              fontSize: el.font_size_px ? `${el.font_size_px}px` : `${Math.round(styleConfig.font_size_px * 1.15)}px`
+            }}
+          >
+            {renderKV(
+              isDelivery ? 'TOTAL QUITADO:' : 'VALOR TOTAL:',
+              formatCurrency(order.total_amount),
+              align,
+              isInlineRow
+            )}
+          </div>
+        );
+
+      case 'payment_details':
+        return (
+          <div className={`space-y-0.5 ${aClass}`} style={inlineStyle}>
+            {effectivePayments.length > 0 && (
+              <div className="space-y-0.5">
+                {effectivePayments.map((p, idx) => (
+                  <div key={p.id || idx}>
+                    {renderKV(
+                      `Pago (${translatePaymentMethod(p.payment_method)}):`,
+                      formatCurrency(p.amount),
+                      align,
+                      isInlineRow
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="font-bold">
+              {renderKV(
+                order.remaining_amount > 0 ? 'SALDO A PAGAR:' : 'SITUAÇÃO:',
+                order.remaining_amount > 0 ? formatCurrency(order.remaining_amount) : 'TOTALMENTE PAGO',
+                align,
+                isInlineRow
+              )}
+            </div>
+          </div>
+        );
+
+      case 'qr_code':
+        return (
+          <div className={`space-y-1 ${aClass}`} style={inlineStyle}>
+            <p className="font-bold uppercase" style={{ fontSize: '0.86em' }}>
               CONSULTE O STATUS PELO CELULAR:
             </p>
             {qrCodeDataUrl ? (
@@ -569,16 +658,15 @@ export function ReceiptCopyRenderer({
                 QR Code
               </div>
             )}
-            <p className="font-mono" style={{ fontSize: '0.74em' }}>
+            <p className="font-mono" style={{ fontSize: '0.78em' }}>
               Token: {order.tracking_token}
             </p>
           </div>
         );
 
       case 'footer_terms':
-        if (!cfg.show_footer_terms) return null;
         return (
-          <div className={`text-gray-700 pt-1.5 ${aClass}`} style={{ fontSize: '0.76em', lineHeight: 1.3 }}>
+          <div className={`text-gray-700 ${aClass}`} style={inlineStyle}>
             {isDelivery
               ? deliveryFooterText || 'Declaro que retirei o equipamento testado, conferido e em perfeitas condições de funcionamento.'
               : footerText ||
@@ -586,30 +674,27 @@ export function ReceiptCopyRenderer({
           </div>
         );
 
-      case 'signatures':
-        if (!cfg.show_customer_signature && !cfg.show_attendant_signature) return null;
+      case 'customer_signature':
         return (
-          <div className={`pt-3 space-y-3 ${aClass}`}>
-            {cfg.show_customer_signature && (
-              <div className="space-y-1">
-                <div
-                  className={`w-4/5 border-b border-black ${
-                    align === 'left' ? 'mr-auto' : align === 'right' ? 'ml-auto' : 'mx-auto'
-                  }`}
-                />
-                <p style={{ fontSize: '0.78em' }}>{isDelivery ? 'Assinatura do Recebedor' : 'Assinatura do Cliente'}</p>
-              </div>
-            )}
-            {cfg.show_attendant_signature && (
-              <div className="space-y-1">
-                <div
-                  className={`w-4/5 border-b border-black ${
-                    align === 'left' ? 'mr-auto' : align === 'right' ? 'ml-auto' : 'mx-auto'
-                  }`}
-                />
-                <p style={{ fontSize: '0.78em' }}>Assinatura do Atendente</p>
-              </div>
-            )}
+          <div className={`pt-2 space-y-1 ${aClass}`} style={inlineStyle}>
+            <div
+              className={`w-4/5 border-b border-black ${
+                align === 'left' ? 'mr-auto' : align === 'right' ? 'ml-auto' : 'mx-auto'
+              }`}
+            />
+            <p>{isDelivery ? 'Assinatura do Recebedor' : 'Assinatura do Cliente'}</p>
+          </div>
+        );
+
+      case 'attendant_signature':
+        return (
+          <div className={`pt-2 space-y-1 ${aClass}`} style={inlineStyle}>
+            <div
+              className={`w-4/5 border-b border-black ${
+                align === 'left' ? 'mr-auto' : align === 'right' ? 'ml-auto' : 'mx-auto'
+              }`}
+            />
+            <p>Assinatura do Atendente</p>
           </div>
         );
 
@@ -627,68 +712,132 @@ export function ReceiptCopyRenderer({
         lineHeight: styleConfig.line_height
       }}
     >
-      {orderedSections.map((sectionId) => {
-        const content = renderSectionContent(sectionId);
-        if (!content) return null;
+      {layoutRows.map((row) => {
+        const visibleElements = row.elements.filter((el) => {
+          if (!el.enabled) return false;
+          return renderElementContent(el, row.elements.length > 1) !== null;
+        });
 
-        if (!interactiveReorder) {
-          return <React.Fragment key={sectionId}>{content}</React.Fragment>;
-        }
-
-        const isDragging = draggingId === sectionId;
-        const isDragOver = dragOverId === sectionId && draggingId !== sectionId;
-        const isSelected = selectedSectionId === sectionId;
+        if (visibleElements.length === 0) return null;
+        const isMulti = visibleElements.length > 1;
 
         return (
           <div
-            key={sectionId}
-            draggable
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectSection?.(sectionId);
-            }}
-            onDragStart={(e) => {
-              setDraggingId(sectionId);
-              e.dataTransfer.effectAllowed = 'move';
-              e.dataTransfer.setData('text/plain', sectionId);
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = 'move';
-              if (dragOverId !== sectionId) setDragOverId(sectionId);
-            }}
-            onDragLeave={() => {
-              if (dragOverId === sectionId) setDragOverId(null);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const fromId = (e.dataTransfer.getData('text/plain') as ReceiptSectionId) || draggingId;
-              setDragOverId(null);
-              setDraggingId(null);
-              if (fromId && fromId !== sectionId) {
-                onReorderSection?.(fromId, sectionId);
-              }
-            }}
-            onDragEnd={() => {
-              setDraggingId(null);
-              setDragOverId(null);
-            }}
-            title={`Arraste para mover o bloco "${SECTION_LABELS[sectionId]}" ou clique para editar`}
-            className={`group relative rounded transition-all cursor-grab active:cursor-grabbing ${
-              isDragging
-                ? 'opacity-40 scale-[0.98] bg-slate-100'
-                : isDragOver
-                  ? 'ring-2 ring-indigo-500 bg-indigo-50/70'
-                  : isSelected
-                    ? 'ring-1 ring-indigo-500 bg-indigo-50/30'
-                    : 'hover:ring-1 hover:ring-dashed hover:ring-indigo-400 hover:bg-indigo-50/20'
+            key={row.id}
+            className={`flex items-start gap-1.5 w-full ${
+              row.divider_bottom ? 'border-b border-dashed border-black pb-1.5 mb-1.5' : 'py-[1px]'
             }`}
           >
-            <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute -top-2.5 right-1 z-10 inline-flex items-center gap-0.5 rounded bg-indigo-600 text-white px-1.5 py-0.5 text-[9px] font-sans font-bold shadow-sm">
-              <GripVertical className="w-2.5 h-2.5" />
-              <span>{SECTION_LABELS[sectionId]}</span>
-            </div>
-            {content}
+            {visibleElements.map((el) => {
+              const content = renderElementContent(el, isMulti);
+              if (!content) return null;
+
+              const widthStyle: React.CSSProperties = isMulti
+                ? el.width_pct
+                  ? { width: `${el.width_pct}%`, flex: `0 0 ${el.width_pct}%`, minWidth: 0 }
+                  : { flex: '1 1 0%', minWidth: 0 }
+                : { flex: '1 1 100%', minWidth: 0 };
+
+              if (!interactiveReorder) {
+                return (
+                  <div key={el.id} style={widthStyle}>
+                    {content}
+                  </div>
+                );
+              }
+
+              const meta = RECEIPT_ELEMENT_META[el.id];
+              const isDragging = draggingElId === el.id;
+              const isSelected = selectedElementId === el.id;
+              const isTarget = dropTarget?.elementId === el.id;
+              const canDropSideBySide = row.elements.length < 3 || row.elements.some((x) => x.id === draggingElId);
+
+              const computePlacement = (e: React.DragEvent<HTMLDivElement>): DropPlacement => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+                if (canDropSideBySide) {
+                  if (relX < 0.24) return 'left';
+                  if (relX > 0.76) return 'right';
+                }
+                return relY < 0.5 ? 'above' : 'below';
+              };
+
+              return (
+                <div
+                  key={el.id}
+                  style={widthStyle}
+                  draggable
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectElement?.(el.id);
+                  }}
+                  onDragStart={(e) => {
+                    setDraggingElId(el.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', el.id);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const placement = computePlacement(e);
+                    if (
+                      dropTarget?.elementId !== el.id ||
+                      dropTarget?.rowId !== row.id ||
+                      dropTarget?.placement !== placement
+                    ) {
+                      setDropTarget({ rowId: row.id, elementId: el.id, placement });
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dropTarget?.elementId === el.id) setDropTarget(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const fromId = (e.dataTransfer.getData('text/plain') as ReceiptElementId) || draggingElId;
+                    const placement = computePlacement(e);
+                    setDropTarget(null);
+                    setDraggingElId(null);
+                    if (fromId && fromId !== el.id) {
+                      onDropElement?.(fromId, row.id, placement);
+                    }
+                  }}
+                  onDragEnd={() => {
+                    setDraggingElId(null);
+                    setDropTarget(null);
+                  }}
+                  title={`Arraste "${meta.shortLabel}" para cima/baixo ou laterais (lado a lado) • Clique para editar fonte`}
+                  className={`group relative rounded transition-all cursor-grab active:cursor-grabbing ${
+                    isDragging
+                      ? 'opacity-35 scale-[0.97] bg-slate-100'
+                      : isSelected
+                        ? 'ring-1 ring-indigo-600 bg-indigo-50/40'
+                        : 'hover:ring-1 hover:ring-dashed hover:ring-indigo-400 hover:bg-indigo-50/20'
+                  }`}
+                >
+                  {/* Visual 4-side drop indicators */}
+                  {isTarget && dropTarget.placement === 'above' && (
+                    <div className="pointer-events-none absolute -top-0.5 inset-x-0 h-[2px] bg-indigo-600 z-20" />
+                  )}
+                  {isTarget && dropTarget.placement === 'below' && (
+                    <div className="pointer-events-none absolute -bottom-0.5 inset-x-0 h-[2px] bg-indigo-600 z-20" />
+                  )}
+                  {isTarget && dropTarget.placement === 'left' && (
+                    <div className="pointer-events-none absolute inset-y-0 -left-0.5 w-[3px] bg-emerald-600 z-20" />
+                  )}
+                  {isTarget && dropTarget.placement === 'right' && (
+                    <div className="pointer-events-none absolute inset-y-0 -right-0.5 w-[3px] bg-emerald-600 z-20" />
+                  )}
+
+                  <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute -top-2.5 right-0.5 z-10 inline-flex items-center gap-0.5 rounded bg-indigo-600 text-white px-1 py-[1px] text-[8px] font-sans font-bold shadow-sm whitespace-nowrap">
+                    <GripVertical className="w-2.5 h-2.5" />
+                    <span>{meta.shortLabel}</span>
+                    {el.font_size_px && <span className="opacity-85">({el.font_size_px}px)</span>}
+                  </div>
+                  {content}
+                </div>
+              );
+            })}
           </div>
         );
       })}

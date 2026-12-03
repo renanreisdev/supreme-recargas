@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.2.1"
+const appVersion = "1.2.2"
 
 type HubConfig struct {
 	TenantID    string `json:"tenantId"`

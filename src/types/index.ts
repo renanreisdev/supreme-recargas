@@ -718,6 +718,50 @@ export type ReceiptFontFamily =
   | 'sans'
   | 'condensed';
 
+export type ReceiptElementId =
+  | 'copy_badge'
+  | 'doc_type_title'
+  | 'company_name'
+  | 'header_slogan'
+  | 'company_cnpj'
+  | 'company_contact'
+  | 'company_address'
+  | 'order_number'
+  | 'order_date'
+  | 'attendant'
+  | 'technician'
+  | 'customer_name'
+  | 'customer_phone'
+  | 'customer_document'
+  | 'receiver_info'
+  | 'items_list'
+  | 'order_notes'
+  | 'subtotal'
+  | 'discount'
+  | 'surcharge'
+  | 'total_amount'
+  | 'payment_details'
+  | 'qr_code'
+  | 'footer_terms'
+  | 'customer_signature'
+  | 'attendant_signature';
+
+export interface ReceiptLayoutElement {
+  id: ReceiptElementId;
+  enabled: boolean;
+  font_size_px?: number; // undefined = herda font_size_px global; explícito 7..26 px
+  bold?: boolean;
+  uppercase?: boolean;
+  align?: ReceiptSectionAlign;
+  width_pct?: number; // % opcional quando múltiplos elementos dividem a mesma linha (15..85)
+}
+
+export interface ReceiptLayoutRow {
+  id: string;
+  elements: ReceiptLayoutElement[]; // 1..3 elementos lado a lado
+  divider_bottom?: boolean;
+}
+
 export interface ReceiptStyleConfig {
   font_family: ReceiptFontFamily;
   font_size_px: number; // 8 a 18 (base font size em px)
@@ -730,8 +774,9 @@ export interface ReceiptStyleConfig {
 
 export interface ReceiptCopyConfig {
   custom_title?: string; // Rótulo opcional do topo da via
-  section_order?: ReceiptSectionId[]; // Ordem vertical personalizada dos blocos
-  section_align?: Partial<Record<ReceiptSectionId, ReceiptSectionAlign>>; // Alinhamento horizontal por bloco
+  section_order?: ReceiptSectionId[]; // Ordem vertical personalizada dos blocos (legado/fallback)
+  section_align?: Partial<Record<ReceiptSectionId, ReceiptSectionAlign>>; // Alinhamento horizontal por bloco (legado/fallback)
+  layout_rows?: ReceiptLayoutRow[]; // Grade livre vertical & horizontal por elemento individual
   show_header_slogan: boolean; // Exibir Slogan / Mensagem de Cabeçalho
   show_company_cnpj: boolean; // Exibir CNPJ no cabeçalho
   show_company_contact: boolean; // Exibir Telefone & WhatsApp no cabeçalho

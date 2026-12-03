@@ -7,10 +7,17 @@ import {
 } from '../../src/lib/store';
 import {
   DEFAULT_RECEIPT_SECTION_ORDER,
+  buildDefaultReceiptLayoutRows,
+  mergeElementWithAdjacentRow,
+  moveElementHorizontally,
+  moveElementToRow,
   moveReceiptSectionByStep,
   normalizeReceiptSectionOrder,
   reorderReceiptSections,
-  resolveReceiptStyleConfig
+  resolveReceiptStyleConfig,
+  splitElementToOwnRow,
+  syncLegacyFlagsFromLayoutRows,
+  updateReceiptElement
 } from '../../src/lib/receipt-layout';
 import { buildStructuredReceiptPayload } from '../../src/lib/direct-print';
 import { buildDemoReceiptOrder } from '../../src/components/impressao/ReceiptCopyRenderer';
@@ -210,5 +217,54 @@ describe('Central de Configurações de Impressão & Comandas Térmicas', () => 
     expect(doc.copies[0].sectionOrder?.[2]).toBe('qr_code');
     expect(doc.copies[0].sectionAlign?.company_header).toBe('left');
     expect(doc.copies[0].sectionAlign?.financial).toBe('right');
+  });
+
+  it('9. Deve posicionar elementos livremente na vertical e horizontal (lado a lado) e aplicar fonte individual por elemento', () => {
+    const baseCfg = buildFullReceiptCopyConfig();
+    let rows = buildDefaultReceiptLayoutRows(baseCfg);
+
+    // Colocar Número da OS e Data de Entrada lado a lado (merge order_date na linha acima)
+    rows = mergeElementWithAdjacentRow(rows, 'order_date', 'up');
+    const osDateRow = rows.find((r) => r.elements.some((e) => e.id === 'order_number'));
+    expect(osDateRow?.elements.map((e) => e.id)).toEqual(['order_number', 'order_date']);
+
+    // Inverter ordem horizontalmente para Data | OS
+    rows = moveElementHorizontally(rows, 'order_date', 'left');
+    const swappedRow = rows.find((r) => r.elements.some((e) => e.id === 'order_number'));
+    expect(swappedRow?.elements.map((e) => e.id)).toEqual(['order_date', 'order_number']);
+
+    // Separar de volta para linha própria e testar moveElementToRow vertical ('above')
+    rows = splitElementToOwnRow(rows, 'order_number');
+    expect(rows.find((r) => r.elements.some((e) => e.id === 'order_number'))?.elements.length).toBe(1);
+
+    const customerRow = rows.find((r) => r.elements.some((e) => e.id === 'customer_name'))!;
+    rows = moveElementToRow(rows, 'order_number', customerRow.id, 'above');
+    const osIdx = rows.findIndex((r) => r.elements.some((e) => e.id === 'order_number'));
+    const custIdx = rows.findIndex((r) => r.id === customerRow.id);
+    expect(osIdx).toBe(custIdx - 1);
+
+    // Rejuntar order_date à direita de order_number via moveElementToRow ('right') e ajustar fonte individual (18px no company_name, 14px no order_number)
+    const osRowNow = rows.find((r) => r.elements.some((e) => e.id === 'order_number'))!;
+    rows = moveElementToRow(rows, 'order_date', osRowNow.id, 'right');
+    rows = updateReceiptElement(rows, 'company_name', { font_size_px: 18, bold: true });
+    rows = updateReceiptElement(rows, 'order_number', { font_size_px: 14, width_pct: 45 });
+    rows = updateReceiptElement(rows, 'order_date', { font_size_px: 10, width_pct: 55, align: 'right' });
+
+    const synced = syncLegacyFlagsFromLayoutRows(baseCfg, rows);
+    const updated = AppStore.updateSettings(tenantId, { receipt_copy_1_config: synced }, 'Layout Livre');
+    const company = AppStore.getCompany(tenantId)!;
+    const demoOrder = buildDemoReceiptOrder(tenantId);
+    const doc = buildStructuredReceiptPayload(demoOrder, company, updated, 'entry', 1);
+
+    const renderedOsRow = doc.copies[0].renderedRows?.find((r) =>
+      r.cells.some((c) => c.elementId === 'order_number')
+    );
+    expect(renderedOsRow?.cells.length).toBe(2);
+    expect(renderedOsRow?.cells[0].elementId).toBe('order_number');
+    expect(renderedOsRow?.cells[0].fontSizePx).toBe(14);
+    expect(renderedOsRow?.cells[0].widthPct).toBe(45);
+    expect(renderedOsRow?.cells[1].elementId).toBe('order_date');
+    expect(renderedOsRow?.cells[1].fontSizePx).toBe(10);
+    expect(renderedOsRow?.cells[1].align).toBe('right');
   });
 });
