@@ -2278,7 +2278,7 @@ function CompanySettingsContent() {
             )}
 
             {/* Two-Column Studio Layout: Settings Form on Left, Live Mockup on Right */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2 items-start">
               {/* LEFT COLUMN: Controls & Preferences (7 Cols) */}
               <form onSubmit={handleSavePrinting} className="lg:col-span-7 space-y-5">
                 {/* 0. Impressora Padrão & Impressão Direta Sem Ctrl+P */}
@@ -2611,7 +2611,7 @@ function CompanySettingsContent() {
               </form>
 
               {/* RIGHT COLUMN: Live Interactive Thermal Preview Studio (5 Cols) */}
-              <div className="lg:col-span-5 space-y-3">
+              <div className="lg:col-span-5 space-y-3 lg:sticky lg:top-2 lg:self-start">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5">
                     <Eye className="w-4 h-4 text-purple-600" />
@@ -2660,7 +2660,7 @@ function CompanySettingsContent() {
                     </button>
                   </div>
 
-                  <div className="bg-slate-100 dark:bg-slate-950/80 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[820px] overflow-y-auto flex flex-col items-center shadow-inner">
+                  <div className="bg-slate-100 dark:bg-slate-950/80 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 max-h-[720px] lg:max-h-[calc(100vh-190px)] overflow-y-auto flex flex-col items-center shadow-inner">
                     {/* Paper Strip with real mm margins */}
                     <div
                       style={{
