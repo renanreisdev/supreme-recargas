@@ -24,6 +24,8 @@ import QRCode from 'qrcode';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore, resolveReceiptCopyConfig } from '@/lib/store';
+import { getReceiptFontCss, resolveReceiptStyleConfig } from '@/lib/receipt-layout';
+import { ReceiptCopyRenderer } from '@/components/impressao/ReceiptCopyRenderer';
 import {
   fetchHubPrinters,
   getTerminalPrinterConfig,
@@ -199,296 +201,9 @@ function ThermalPrintContent() {
     );
   }
 
-  // Calculate typography classes based on settings
-  const fontClass = settings.printer_font_size === 'compact' 
-    ? 'text-[9px] leading-tight' 
-    : settings.printer_font_size === 'large' 
-      ? 'text-[12px] leading-snug' 
-      : 'text-[11px] leading-tight';
-
-  const densityClass = settings.printer_density === 'compact' ? 'space-y-1 py-1' : 'space-y-2 py-2';
+  const receiptStyle = resolveReceiptStyleConfig(settings);
   const copy1Config = resolveReceiptCopyConfig(settings, 1);
   const copy2Config = resolveReceiptCopyConfig(settings, 2);
-
-  const renderOrderReceiptCopy = (copyNumber: 1 | 2, cfg: ReceiptCopyConfig, docType: 'entry' | 'delivery') => {
-    if (!currentOrder) return null;
-
-    const isDelivery = docType === 'delivery';
-    const defaultTitle = isDelivery
-      ? printCopies === 1
-        ? 'COMPROVANTE DE ENTREGA & QUITAÇÃO'
-        : copyNumber === 1
-          ? '1ª VIA - ESTABELECIMENTO / QUITAÇÃO'
-          : '2ª VIA - CLIENTE (RECIBO DE QUITAÇÃO)'
-      : printCopies === 1
-        ? 'VIA ÚNICA / CLIENTE'
-        : copyNumber === 1
-          ? '1ª VIA - ESTABELECIMENTO / OFICINA'
-          : '2ª VIA - CLIENTE (COMPROVANTE)';
-
-    const headerBannerText = cfg.custom_title?.trim() || defaultTitle;
-    const timestampValue = isDelivery
-      ? currentOrder.delivered_at || currentOrder.closed_at || currentOrder.updated_at || currentOrder.opened_at
-      : currentOrder.opened_at;
-
-    return (
-      <div className={densityClass}>
-        <div className="text-center font-bold text-[9px] bg-black text-white py-0.5 px-1 uppercase tracking-widest">
-          {headerBannerText}
-        </div>
-
-        {/* Company Header */}
-        <div className="text-center pb-2 border-b border-dashed border-black space-y-0.5">
-          <h2 className="text-sm font-black uppercase tracking-wider">{currentCompany.trade_name}</h2>
-          {cfg.show_header_slogan && (settings.receipt_header || settings.receipt_header_note) && (
-            <p className="text-[9.5px] font-bold uppercase whitespace-pre-line leading-snug">
-              {settings.receipt_header || settings.receipt_header_note}
-            </p>
-          )}
-          {cfg.show_company_cnpj && currentCompany.cnpj && (
-            <p className="text-[9px]">CNPJ: {currentCompany.cnpj}</p>
-          )}
-          {cfg.show_company_contact && (currentCompany.phone || currentCompany.whatsapp) && (
-            <p className="text-[9px]">
-              {currentCompany.phone && `Tel: ${currentCompany.phone}`} {currentCompany.whatsapp && `• WhatsApp: ${currentCompany.whatsapp}`}
-            </p>
-          )}
-          {cfg.show_company_address && currentCompany.address && (
-            <p className="text-[8.5px] text-gray-700">{currentCompany.address} - {currentCompany.city}/{currentCompany.state}</p>
-          )}
-        </div>
-
-        {/* Order Info */}
-        <div className="py-2 border-b border-dashed border-black space-y-1 text-[10px]">
-          <div className="flex justify-between font-bold text-xs">
-            <span>ORDEM DE SERVIÇO:</span>
-            <span>{currentOrder.order_number}</span>
-          </div>
-          <div className="flex justify-between">
-            <span>{isDelivery ? 'Data de Retirada:' : 'Data de Entrada:'}</span>
-            <span>{formatDateTime(timestampValue)}</span>
-          </div>
-          {cfg.show_attendant && (
-            <div className="flex justify-between">
-              <span>{isDelivery ? 'Atendente / Caixa:' : 'Atendente:'}</span>
-              <span>{currentOrder.opened_by_name || 'Balcão'}</span>
-            </div>
-          )}
-          {cfg.show_technician && currentOrder.assigned_technician_name && (
-            <div className="flex justify-between">
-              <span>Técnico Responsável:</span>
-              <span className="font-bold">{currentOrder.assigned_technician_name}</span>
-            </div>
-          )}
-        </div>
-
-        {/* Customer Info */}
-        <div className="py-2 border-b border-dashed border-black text-[10px] space-y-0.5">
-          <p className="font-bold uppercase truncate">CLIENTE: {currentOrder.customer?.name}</p>
-          {cfg.show_customer_phone && currentOrder.customer?.phone && (
-            <p>Fone: {currentOrder.customer.phone}</p>
-          )}
-          {cfg.show_customer_document && currentOrder.customer?.document && (
-            <p>Doc: {currentOrder.customer.document}</p>
-          )}
-          {isDelivery && currentOrder.delivery_info?.receiver_name && (
-            <p className="text-[9px] text-gray-800">
-              Recebedor: <strong>{currentOrder.delivery_info.receiver_name}</strong>
-              {currentOrder.delivery_info.receiver_relation ? ` (${currentOrder.delivery_info.receiver_relation})` : ''}
-            </p>
-          )}
-        </div>
-
-        {/* Items List */}
-        {cfg.show_items && (
-          <div className="py-2 border-b border-dashed border-black space-y-2">
-            <p className="font-bold text-[10px] uppercase">ITENS / EQUIPAMENTOS ({currentOrder.items?.length || 0}):</p>
-
-            {currentOrder.items?.map((it, idx) => {
-              const itemName = settings.item_description_display_mode === 'FULL'
-                ? (it.model?.description || it.model?.name || 'Item')
-                : (it.model?.name || 'Item');
-
-              return (
-                <div key={it.id || idx} className="space-y-0.5 text-[10px]">
-                  <div className="flex justify-between font-bold gap-2">
-                    <span>#{idx + 1} {itemName}</span>
-                    {cfg.show_prices && <span className="shrink-0">{formatCurrency(it.total_amount)}</span>}
-                  </div>
-                  {cfg.show_item_serial && it.internal_identifier && (
-                    <div className="flex justify-between text-[9px] text-gray-700">
-                      <span>Identificador / Serial:</span>
-                      <span className="font-bold">{it.internal_identifier}</span>
-                    </div>
-                  )}
-                  {cfg.show_item_services && it.services && it.services.length > 0 && (
-                    <div className="pl-2 text-[9px] text-gray-800">
-                      {it.services.map((s, sIdx) => {
-                        const isCancelled = s.status === 'CANCELADO';
-                        const isCourtesy = !isCancelled && Boolean(s.is_courtesy || s.field_data?.is_courtesy);
-                        return (
-                          <div key={s.id || sIdx} className={`flex justify-between gap-2 ${isCancelled ? 'line-through opacity-60' : ''}`}>
-                            <span>• {s.service_name}{isCancelled ? ' (CANCELADO)' : isCourtesy ? ' (CORTESIA)' : ''}</span>
-                            {cfg.show_prices && (
-                              <span className="shrink-0">
-                                {isCancelled ? 'R$ 0,00' : isCourtesy ? 'CORTESIA (R$ 0,00)' : formatCurrency(s.total_amount)}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {cfg.show_reported_issue && it.reported_issue && (
-                    <p className="text-[9px] text-gray-600 italic">Defeito: {it.reported_issue}</p>
-                  )}
-                  {cfg.show_checklist && it.checklist && (
-                    (() => {
-                      if (Array.isArray(it.checklist) && it.checklist.length > 0) {
-                        return (
-                          <p className="text-[8.5px] text-gray-700">
-                            Checklist: {it.checklist.map(c => `[${c.checked ? 'X' : ' '}] ${c.item}`).join('  ')}
-                          </p>
-                        );
-                      }
-                      if (!Array.isArray(it.checklist) && Object.keys(it.checklist).length > 0) {
-                        return (
-                          <p className="text-[8.5px] text-gray-700">
-                            Checklist: {Object.entries(it.checklist).map(([k, v]) => `[${v ? 'X' : ' '}] ${k}`).join('  ')}
-                          </p>
-                        );
-                      }
-                      return null;
-                    })()
-                  )}
-                  {cfg.show_accessories && it.accessories && (
-                    <p className="text-[8.5px] text-gray-600">Acessórios: {it.accessories}</p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Order / Delivery General Notes */}
-        {cfg.show_notes && (currentOrder.notes || (isDelivery && currentOrder.delivery_info?.notes)) && (
-          <div className="py-1.5 border-b border-dashed border-black text-[9px] text-gray-800 space-y-0.5">
-            {currentOrder.notes && <p><strong>Obs. OS:</strong> {currentOrder.notes}</p>}
-            {isDelivery && currentOrder.delivery_info?.notes && (
-              <p><strong>Obs. Entrega:</strong> {currentOrder.delivery_info.notes}</p>
-            )}
-          </div>
-        )}
-
-        {/* Totals & Payment Details */}
-        {(cfg.show_prices || cfg.show_payment_details) && (
-          <div className="py-2 border-b border-dashed border-black space-y-1 text-[10px]">
-            {cfg.show_prices && (
-              <>
-                <div className="flex justify-between">
-                  <span>Subtotal:</span>
-                  <span>{formatCurrency(currentOrder.subtotal_amount)}</span>
-                </div>
-                {currentOrder.discount_amount > 0 && (
-                  <div className="flex justify-between">
-                    <span>Desconto:</span>
-                    <span>- {formatCurrency(currentOrder.discount_amount)}</span>
-                  </div>
-                )}
-                {(currentOrder.surcharge_amount || 0) > 0 && (
-                  <div className="flex justify-between">
-                    <span>Acréscimo / Taxa Extra:</span>
-                    <span>+ {formatCurrency(currentOrder.surcharge_amount)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between font-bold text-xs pt-1 border-t border-dotted border-black">
-                  <span>{isDelivery ? 'TOTAL QUITADO:' : 'VALOR TOTAL:'}</span>
-                  <span>{currentOrder.total_amount === 0 ? 'R$ 0,00 (ISENTO / CORTESIA)' : formatCurrency(currentOrder.total_amount)}</span>
-                </div>
-              </>
-            )}
-
-            {cfg.show_payment_details && (
-              <>
-                {currentOrder.paid_amount > 0 && (
-                  <div className="flex justify-between text-[9.5px] text-gray-800">
-                    <span>{isDelivery ? 'Valor Pago:' : 'Pago / Sinal:'}</span>
-                    <span>{formatCurrency(currentOrder.paid_amount)}</span>
-                  </div>
-                )}
-                {!isDelivery && currentOrder.remaining_amount > 0 && (
-                  <div className="flex justify-between font-bold text-[10px]">
-                    <span>Saldo na Retirada:</span>
-                    <span>{formatCurrency(currentOrder.remaining_amount)}</span>
-                  </div>
-                )}
-                {isDelivery && (
-                  <div className="flex justify-between font-bold text-emerald-900 pt-0.5">
-                    <span>STATUS:</span>
-                    <span>PAGO &amp; ENTREGUE</span>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* QR Code & Online Tracking */}
-        {cfg.show_qr_code && (
-          <div className="py-2 text-center border-b border-dashed border-black space-y-1">
-            <p className="font-bold text-[9px] uppercase">ACOMPANHE O STATUS ONLINE:</p>
-            {qrCodeDataUrl ? (
-              <div className="flex justify-center my-1">
-                <img src={qrCodeDataUrl} alt="QR Code Rastreio" className="w-24 h-24 mx-auto border border-black p-0.5" />
-              </div>
-            ) : (
-              <div className="w-24 h-24 bg-gray-200 mx-auto flex items-center justify-center text-[9px]">
-                QR Code
-              </div>
-            )}
-            <p className="text-[7.5px] font-mono break-all">Token: {currentOrder.tracking_token}</p>
-            <p className="text-[8.5px] font-bold">Aponte a câmera do seu celular para consultar</p>
-          </div>
-        )}
-
-        {/* Footer Legal Terms */}
-        {cfg.show_footer_terms && (
-          <div className="pt-2 text-center text-[8px] space-y-1 leading-snug text-gray-800">
-            {isDelivery ? (
-              <p className="italic">
-                {settings.receipt_delivery_footer || 'Declaro que recebi o equipamento testado, conferido e em perfeitas condições de funcionamento.'}
-              </p>
-            ) : (settings.receipt_footer || settings.receipt_footer_note) ? (
-              <p className="font-semibold whitespace-pre-line text-black">
-                {settings.receipt_footer || settings.receipt_footer_note}
-              </p>
-            ) : (
-              <>
-                <p className="font-bold">Obrigado pela preferência!</p>
-                <p>Garantia legal de 90 dias conforme CDC.</p>
-                <p>Equipamentos não retirados em 90 dias poderão ser descartados.</p>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Signature Lines */}
-        {cfg.show_customer_signature && (
-          <div className="pt-4 text-center space-y-1">
-            <div className="w-4/5 mx-auto border-b border-black"></div>
-            <p className="text-[8px]">{isDelivery ? 'Assinatura do Recebedor' : 'Assinatura do Cliente (Termo de Entrada)'}</p>
-          </div>
-        )}
-
-        {cfg.show_attendant_signature && (
-          <div className="pt-3 text-center space-y-1">
-            <div className="w-4/5 mx-auto border-b border-black"></div>
-            <p className="text-[8px]">Assinatura do Atendente</p>
-          </div>
-        )}
-      </div>
-    );
-  };
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto pb-20">
@@ -795,8 +510,18 @@ function ThermalPrintContent() {
         <div className="flex justify-center p-4 bg-slate-100 dark:bg-slate-950/40 rounded-2xl">
           <div
             id="thermal-receipt"
-            style={{ width: `${paperWidth}mm`, maxWidth: `${paperWidth}mm` }}
-            className={`bg-white text-black p-4 font-mono shadow-xl border border-slate-300 print:border-none print:shadow-none print:m-0 print:p-2 ${fontClass}`}
+            style={{
+              width: `${paperWidth}mm`,
+              maxWidth: `${paperWidth}mm`,
+              fontFamily: getReceiptFontCss(receiptStyle.font_family),
+              fontSize: `${receiptStyle.font_size_px}px`,
+              lineHeight: receiptStyle.line_height,
+              paddingTop: `${receiptStyle.margin_top_mm}mm`,
+              paddingBottom: `${receiptStyle.margin_bottom_mm}mm`,
+              paddingLeft: `${receiptStyle.margin_left_mm}mm`,
+              paddingRight: `${receiptStyle.margin_right_mm}mm`
+            }}
+            className="bg-white text-black shadow-xl border border-slate-300 print:border-none print:shadow-none print:m-0"
           >
             {/* DOCUMENT TYPE: ETIQUETAS INDIVIDUAIS DE EQUIPAMENTO */}
             {documentType === 'label' ? (
@@ -825,14 +550,34 @@ function ThermalPrintContent() {
             ) : (
               /* DOCUMENT TYPE: COMPROVANTE DE ENTRADA OU SAÍDA (1ª & 2ª VIA CONFIGURÁVEIS INDIVIDUALMENTE) */
               <div className="space-y-4">
-                {renderOrderReceiptCopy(1, copy1Config, documentType === 'delivery' ? 'delivery' : 'entry')}
+                <ReceiptCopyRenderer
+                  copyNumber={1}
+                  cfg={copy1Config}
+                  mode={documentType === 'delivery' ? 'delivery' : 'entry'}
+                  order={currentOrder}
+                  company={currentCompany}
+                  settings={settings}
+                  styleConfig={receiptStyle}
+                  qrCodeDataUrl={qrCodeDataUrl}
+                  payments={currentOrder.payments || AppStore.getPayments(currentCompany.id).filter(p => p.service_order_id === currentOrder.id)}
+                />
 
                 {printCopies === 2 && (
                   <div className="pt-4 border-t-2 border-dashed border-black space-y-2">
                     <div className="text-center font-bold text-[8px] tracking-widest text-gray-600 pb-1">
                       --- ✂ DESTACAR AQUI / CORTE DA BOBINA ✂ ---
                     </div>
-                    {renderOrderReceiptCopy(2, copy2Config, documentType === 'delivery' ? 'delivery' : 'entry')}
+                    <ReceiptCopyRenderer
+                      copyNumber={2}
+                      cfg={copy2Config}
+                      mode={documentType === 'delivery' ? 'delivery' : 'entry'}
+                      order={currentOrder}
+                      company={currentCompany}
+                      settings={settings}
+                      styleConfig={receiptStyle}
+                      qrCodeDataUrl={qrCodeDataUrl}
+                      payments={currentOrder.payments || AppStore.getPayments(currentCompany.id).filter(p => p.service_order_id === currentOrder.id)}
+                    />
                   </div>
                 )}
               </div>

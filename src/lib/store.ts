@@ -3,6 +3,12 @@
 // Generic, Modular Multi-Tenant Architecture with Supabase & Reactive Sync
 // ============================================================================
 
+import {
+  DEFAULT_RECEIPT_SECTION_ALIGN,
+  DEFAULT_RECEIPT_SECTION_ORDER,
+  DEFAULT_RECEIPT_STYLE_CONFIG,
+  normalizeReceiptSectionOrder
+} from '@/lib/receipt-layout';
 import { 
   Profile, 
   UserRole, 
@@ -1367,6 +1373,8 @@ export const INITIAL_AUDIT_LOGS: AuditLog[] = [];
 export function buildFullReceiptCopyConfig(overrides?: Partial<ReceiptCopyConfig>): ReceiptCopyConfig {
   return {
     custom_title: undefined,
+    section_order: [...DEFAULT_RECEIPT_SECTION_ORDER],
+    section_align: { ...DEFAULT_RECEIPT_SECTION_ALIGN },
     show_header_slogan: true,
     show_company_cnpj: true,
     show_company_contact: true,
@@ -1395,6 +1403,8 @@ export function buildFullReceiptCopyConfig(overrides?: Partial<ReceiptCopyConfig
 export function buildCompactReceiptCopyConfig(overrides?: Partial<ReceiptCopyConfig>): ReceiptCopyConfig {
   return {
     custom_title: undefined,
+    section_order: [...DEFAULT_RECEIPT_SECTION_ORDER],
+    section_align: { ...DEFAULT_RECEIPT_SECTION_ALIGN },
     show_header_slogan: true,
     show_company_cnpj: false,
     show_company_contact: true,
@@ -1423,6 +1433,8 @@ export function buildCompactReceiptCopyConfig(overrides?: Partial<ReceiptCopyCon
 export function resolveReceiptCopyConfig(settings: CompanySettings, copyNumber: 1 | 2): ReceiptCopyConfig {
   const baseFromLegacy: ReceiptCopyConfig = {
     custom_title: undefined,
+    section_order: [...DEFAULT_RECEIPT_SECTION_ORDER],
+    section_align: { ...DEFAULT_RECEIPT_SECTION_ALIGN },
     show_header_slogan: true,
     show_company_cnpj: settings.show_company_cnpj ?? true,
     show_company_contact: settings.show_company_contact ?? true,
@@ -1452,7 +1464,12 @@ export function resolveReceiptCopyConfig(settings: CompanySettings, copyNumber: 
   }
   return {
     ...baseFromLegacy,
-    ...saved
+    ...saved,
+    section_order: normalizeReceiptSectionOrder(saved.section_order),
+    section_align: {
+      ...DEFAULT_RECEIPT_SECTION_ALIGN,
+      ...(saved.section_align || {})
+    }
   };
 }
 
@@ -1503,6 +1520,7 @@ export const MOCK_COMPANY_SETTINGS: CompanySettings = {
   technician_group_ids: ['default-tech-group'],
   receipt_copy_1_config: buildFullReceiptCopyConfig(),
   receipt_copy_2_config: buildFullReceiptCopyConfig(),
+  receipt_style_config: { ...DEFAULT_RECEIPT_STYLE_CONFIG },
   cash_register_mode: 'SHARED',
   cash_register_policy: 'AUTO_OPEN',
   default_cash_register_float: 0,
@@ -6085,6 +6103,7 @@ export class AppStore {
         receipt_footer_note: updated.receipt_footer_note,
         receipt_copy_1_config: updated.receipt_copy_1_config ?? null,
         receipt_copy_2_config: updated.receipt_copy_2_config ?? null,
+        receipt_style_config: updated.receipt_style_config ?? null,
         active_templates: updated.active_templates,
         technician_group_ids: updated.technician_group_ids,
         item_description_display_mode: updated.item_description_display_mode,
@@ -6172,6 +6191,9 @@ export class AppStore {
     }
     if (updates.receipt_copy_1_config !== undefined || updates.receipt_copy_2_config !== undefined) {
       diffs.push(`Configuração individual das vias (1ª e 2ª via) atualizada`);
+    }
+    if (updates.receipt_style_config !== undefined) {
+      diffs.push(`Tipografia e margens do cupom (${updates.receipt_style_config.font_family}, ${updates.receipt_style_config.font_size_px}px) atualizadas`);
     }
     if (updates.cash_register_mode !== undefined && updates.cash_register_mode !== old.cash_register_mode) {
       diffs.push(`Modo de caixa: ${updates.cash_register_mode === 'PER_OPERATOR' ? 'Individual por Operador' : 'Único Compartilhado'}`);

@@ -13,10 +13,18 @@ import {
   DirectPrinterMode,
   HubPrinterInfo,
   ReceiptCopyConfig,
+  ReceiptFontFamily,
+  ReceiptSectionAlign,
+  ReceiptSectionId,
   ServiceOrder,
   TerminalPrinterConfig
 } from '@/types';
 import { resolveReceiptCopyConfig } from '@/lib/store';
+import {
+  DEFAULT_RECEIPT_SECTION_ALIGN,
+  normalizeReceiptSectionOrder,
+  resolveReceiptStyleConfig
+} from '@/lib/receipt-layout';
 import { normalizeHubUrl, resolveEffectiveHubUrl } from '@/lib/lan-hub-client';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -45,9 +53,21 @@ export interface PrintCopyItemPayload {
   accessories?: string;
 }
 
+export interface PrintStylePayload {
+  fontFamily: ReceiptFontFamily;
+  fontSizePx: number;
+  lineHeight: number;
+  marginTopMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  marginRightMm: number;
+}
+
 export interface PrintCopyPayload {
   copyNumber: number;
   bannerTitle: string;
+  sectionOrder?: ReceiptSectionId[];
+  sectionAlign?: Partial<Record<ReceiptSectionId, ReceiptSectionAlign>>;
   companyName: string;
   slogan?: string;
   companyCnpj?: string;
@@ -88,6 +108,7 @@ export interface PrintCopyPayload {
 export interface StructuredPrintDocument {
   orderNumber: string;
   docType: 'entry' | 'delivery';
+  style?: PrintStylePayload;
   copies: PrintCopyPayload[];
 }
 
@@ -400,6 +421,11 @@ function buildCopyPayload(
   return {
     copyNumber,
     bannerTitle,
+    sectionOrder: normalizeReceiptSectionOrder(cfg.section_order),
+    sectionAlign: {
+      ...DEFAULT_RECEIPT_SECTION_ALIGN,
+      ...(cfg.section_align || {})
+    },
     companyName: company.trade_name || company.corporate_name || 'Agil OS',
     slogan: cfg.show_header_slogan ? settings.receipt_header || settings.receipt_header_note || '' : undefined,
     companyCnpj: cfg.show_company_cnpj && company.cnpj ? company.cnpj : undefined,
@@ -459,6 +485,7 @@ export function buildStructuredReceiptPayload(
 
   const copy1Cfg = resolveReceiptCopyConfig(settings, 1);
   const copy2Cfg = resolveReceiptCopyConfig(settings, 2);
+  const styleCfg = resolveReceiptStyleConfig(settings);
 
   const builtCopies: PrintCopyPayload[] = [
     buildCopyPayload(order, company, settings, 1, copy1Cfg, docType, copies, origin)
@@ -473,6 +500,15 @@ export function buildStructuredReceiptPayload(
   return {
     orderNumber: order.order_number,
     docType,
+    style: {
+      fontFamily: styleCfg.font_family,
+      fontSizePx: styleCfg.font_size_px,
+      lineHeight: styleCfg.line_height,
+      marginTopMm: styleCfg.margin_top_mm,
+      marginBottomMm: styleCfg.margin_bottom_mm,
+      marginLeftMm: styleCfg.margin_left_mm,
+      marginRightMm: styleCfg.margin_right_mm
+    },
     copies: builtCopies
   };
 }

@@ -320,3 +320,69 @@ func TestHubDirectPrintingEscPosNetworkAndAuth(t *testing.T) {
 		t.Fatalf("expected test print payload on TCP socket")
 	}
 }
+
+func TestReceiptLayoutOrderAlignAndStyle(t *testing.T) {
+	doc := PrintDocumentPayload{
+		OrderNumber: "2026-000777",
+		DocType:     "entry",
+		Style: &PrintStyleConfig{
+			FontFamily:     "courier",
+			FontSizePx:     9,
+			LineHeight:     1.2,
+			MarginTopMm:    7,
+			MarginBottomMm: 10,
+			MarginLeftMm:   5,
+			MarginRightMm:  4,
+		},
+		Copies: []PrintCopyPayload{
+			{
+				CopyNumber:   1,
+				BannerTitle:  "VIA CLIENTE",
+				SectionOrder: []string{"qr_code", "company_header", "order_meta", "customer", "notes"},
+				SectionAlign: map[string]string{
+					"company_header": "right",
+					"order_meta":     "center",
+					"qr_code":        "left",
+				},
+				CompanyName:    "Oficina Alpha",
+				OrderNumber:    "2026-000777",
+				OrderDateLabel: "Data:",
+				OrderDateValue: "03/12/2026 09:00",
+				CustomerName:   "Carlos Eduardo",
+				OrderNotes:     "Urgente",
+				QRUrl:          "https://agilos.supremeapps.com.br/acompanhar/TRK777",
+				TrackingToken:  "TRK777",
+			},
+		},
+	}
+
+	raw := buildEscPosReceipt(doc, 80, true)
+	// Must enable Font B (ESC M 1 = 0x1B 0x4D 0x01) because FontSizePx <= 10
+	if !bytes.Contains(raw, []byte{0x1B, 0x4D, 0x01}) {
+		t.Fatalf("expected ESC M 1 (Font B) for compact fontSizePx=9")
+	}
+	// Must emit GS L left margin command (0x1D 0x4C) for MarginLeftMm=5 (40 dots)
+	if !bytes.Contains(raw, []byte{0x1D, 0x4C, 40, 0}) {
+		t.Fatalf("expected GS L 40 dots for marginLeftMm=5")
+	}
+	// Verify custom SectionOrder put QR Code BEFORE Company Name
+	qrIdx := bytes.Index(raw, []byte("ACOMPANHE O STATUS ONLINE:"))
+	compIdx := bytes.Index(raw, []byte("OFICINA ALPHA"))
+	if qrIdx == -1 || compIdx == -1 || qrIdx > compIdx {
+		t.Fatalf("expected qr_code before company_header per custom SectionOrder (qrIdx=%d, compIdx=%d)", qrIdx, compIdx)
+	}
+	// Verify right alignment ESC a 2 (0x1B 0x61 0x02) applied
+	if !bytes.Contains(raw, []byte{0x1B, 0x61, 0x02}) {
+		t.Fatalf("expected ESC a 2 right-align instruction")
+	}
+
+	// Verify buildPlainTextPages honors custom SectionOrder too
+	pages := buildPlainTextPages(doc, 60)
+	if len(pages) != 1 {
+		t.Fatalf("expected 1 page, got %d", len(pages))
+	}
+	joined := strings.Join(pages[0], "\n")
+	if strings.Index(joined, "ACOMPANHE ONLINE:") > strings.Index(joined, "OFICINA ALPHA") {
+		t.Fatalf("expected GDI plain text page to follow custom SectionOrder")
+	}
+}

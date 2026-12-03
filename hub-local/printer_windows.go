@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -42,12 +43,14 @@ const (
 	printerAttributeShared = 0x00000008
 	printerAttributeNet    = 0x00000010
 
+	gdiLogPixelsX = 88
 	gdiLogPixelsY = 90
 	gdiVertRes    = 10
 	gdiHorzRes    = 8
 	fwNormal      = 400
 	defaultChar   = 1
 	fixedPitchFF  = 0x31 // FIXED_PITCH | FF_MODERN
+	varPitchFF    = 0x00
 )
 
 type printerInfo4W struct {
@@ -214,7 +217,7 @@ func printRawWindows(printerName string, data []byte, docName string) error {
 	return nil
 }
 
-func printTextGDIWindows(printerName string, docName string, pages [][]string) error {
+func printTextGDIWindows(printerName string, docName string, pages [][]string, style *PrintStyleConfig) error {
 	driverW, _ := syscall.UTF16PtrFromString("WINSPOOL")
 	deviceW, err := syscall.UTF16PtrFromString(printerName)
 	if err != nil {
@@ -247,6 +250,10 @@ func printTextGDIWindows(printerName string, docName string, pages [][]string) e
 	}
 	defer procEndDoc.Call(hdc)
 
+	dpiX, _, _ := procGetDeviceCaps.Call(hdc, gdiLogPixelsX)
+	if dpiX == 0 {
+		dpiX = 300
+	}
 	dpiY, _, _ := procGetDeviceCaps.Call(hdc, gdiLogPixelsY)
 	if dpiY == 0 {
 		dpiY = 300
@@ -256,8 +263,51 @@ func printTextGDIWindows(printerName string, docName string, pages [][]string) e
 		vertRes = 3200
 	}
 
-	fontHeight := -int32((10 * int(dpiY)) / 72)
-	faceW, _ := syscall.UTF16PtrFromString("Consolas")
+	ptSize := 10.0
+	lineHeightFactor := 1.35
+	faceName := "Consolas"
+	pitchAndFamily := uintptr(fixedPitchFF)
+	marginLeftMm := -1.0
+	marginTopMm := -1.0
+	marginBottomMm := -1.0
+
+	if style != nil {
+		if style.FontSizePx >= 7 && style.FontSizePx <= 20 {
+			ptSize = style.FontSizePx * 0.82
+		}
+		if style.LineHeight >= 1.0 && style.LineHeight <= 1.8 {
+			lineHeightFactor = style.LineHeight
+		}
+		switch strings.ToLower(strings.TrimSpace(style.FontFamily)) {
+		case "courier":
+			faceName = "Courier New"
+		case "monospace":
+			faceName = "Lucida Console"
+		case "sans":
+			faceName = "Arial"
+			pitchAndFamily = uintptr(varPitchFF)
+		case "condensed":
+			faceName = "Arial Narrow"
+			pitchAndFamily = uintptr(varPitchFF)
+		default:
+			faceName = "Consolas"
+		}
+		if style.MarginLeftMm >= 0 {
+			marginLeftMm = style.MarginLeftMm
+		}
+		if style.MarginTopMm >= 0 {
+			marginTopMm = style.MarginTopMm
+		}
+		if style.MarginBottomMm >= 0 {
+			marginBottomMm = style.MarginBottomMm
+		}
+	}
+
+	fontHeight := -int32(math.Round((ptSize * float64(dpiY)) / 72.0))
+	if fontHeight == 0 {
+		fontHeight = -int32((10 * int(dpiY)) / 72)
+	}
+	faceW, _ := syscall.UTF16PtrFromString(faceName)
 	hFont, _, _ := procCreateFontW.Call(
 		uintptr(fontHeight),
 		0,
@@ -271,7 +321,7 @@ func printTextGDIWindows(printerName string, docName string, pages [][]string) e
 		0,
 		0,
 		0,
-		fixedPitchFF,
+		pitchAndFamily,
 		uintptr(unsafe.Pointer(faceW)),
 	)
 	var oldObj uintptr
@@ -285,13 +335,23 @@ func printTextGDIWindows(printerName string, docName string, pages [][]string) e
 		}()
 	}
 
-	marginX := int(dpiY) / 3
+	marginX := int(dpiX) / 3
+	if marginLeftMm >= 0 {
+		marginX = int(math.Round((marginLeftMm * float64(dpiX)) / 25.4))
+	}
 	marginY := int(dpiY) / 3
-	lineStep := int(float64(-fontHeight) * 1.35)
+	if marginTopMm >= 0 {
+		marginY = int(math.Round((marginTopMm * float64(dpiY)) / 25.4))
+	}
+	marginBottomPx := marginY
+	if marginBottomMm >= 0 {
+		marginBottomPx = int(math.Round((marginBottomMm * float64(dpiY)) / 25.4))
+	}
+	lineStep := int(math.Round(float64(-fontHeight) * lineHeightFactor))
 	if lineStep < 14 {
 		lineStep = 14
 	}
-	maxY := int(vertRes) - marginY
+	maxY := int(vertRes) - marginBottomPx
 
 	for _, copyLines := range pages {
 		pgRes, _, pgErr := procStartPage.Call(hdc)

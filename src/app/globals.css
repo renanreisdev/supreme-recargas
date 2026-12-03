@@ -93,6 +93,12 @@
     size: auto;
   }
 
+  /* Zero hardware page margins when printing Thermal Receipts (margins are controlled in mm by ReceiptStyleConfig) */
+  @page receipt {
+    margin: 0mm;
+    size: auto;
+  }
+
   /* 2. Isolated Thermal Receipt & Mini Label Mode (58mm / 80mm POS Printers) */
   body:has(#printable-receipt) {
     background: #ffffff !important;
@@ -117,6 +123,31 @@
     margin: 0 !important;
     padding: 0 !important;
     font-family: 'Courier New', Courier, monospace !important;
+    color: #000000 !important;
+    background: #ffffff !important;
+  }
+
+  body:has(#thermal-receipt) {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body:has(#thermal-receipt) * {
+    visibility: hidden;
+  }
+
+  body:has(#thermal-receipt) #thermal-receipt,
+  body:has(#thermal-receipt) #thermal-receipt * {
+    visibility: visible;
+  }
+
+  body:has(#thermal-receipt) #thermal-receipt {
+    page: receipt;
+    position: absolute;
+    left: 0;
+    top: 0;
+    margin: 0 !important;
     color: #000000 !important;
     background: #ffffff !important;
   }

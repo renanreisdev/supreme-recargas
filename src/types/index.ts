@@ -697,8 +697,41 @@ export interface BusinessTemplate {
   checklist?: Partial<ChecklistTemplate>;
 }
 
+export type ReceiptSectionId =
+  | 'company_header'
+  | 'copy_badge'
+  | 'order_meta'
+  | 'customer'
+  | 'items'
+  | 'notes'
+  | 'financial'
+  | 'qr_code'
+  | 'footer_terms'
+  | 'signatures';
+
+export type ReceiptSectionAlign = 'left' | 'center' | 'right';
+
+export type ReceiptFontFamily =
+  | 'courier'
+  | 'consolas'
+  | 'monospace'
+  | 'sans'
+  | 'condensed';
+
+export interface ReceiptStyleConfig {
+  font_family: ReceiptFontFamily;
+  font_size_px: number; // 8 a 18 (base font size em px)
+  line_height: number; // 1.0 a 1.8
+  margin_top_mm: number; // 0 a 30 mm
+  margin_bottom_mm: number; // 0 a 30 mm
+  margin_left_mm: number; // 0 a 20 mm
+  margin_right_mm: number; // 0 a 20 mm
+}
+
 export interface ReceiptCopyConfig {
   custom_title?: string; // Rótulo opcional do topo da via
+  section_order?: ReceiptSectionId[]; // Ordem vertical personalizada dos blocos
+  section_align?: Partial<Record<ReceiptSectionId, ReceiptSectionAlign>>; // Alinhamento horizontal por bloco
   show_header_slogan: boolean; // Exibir Slogan / Mensagem de Cabeçalho
   show_company_cnpj: boolean; // Exibir CNPJ no cabeçalho
   show_company_contact: boolean; // Exibir Telefone & WhatsApp no cabeçalho
@@ -804,6 +837,7 @@ export interface CompanySettings {
   // Configuração Individual e Completa por Via (1ª Via e 2ª Via):
   receipt_copy_1_config?: ReceiptCopyConfig;
   receipt_copy_2_config?: ReceiptCopyConfig;
+  receipt_style_config?: ReceiptStyleConfig;
 
   // Configuração Universal de Caixa (Compartilhado vs Por Operador e Política de Abertura):
   cash_register_mode?: 'SHARED' | 'PER_OPERATOR';

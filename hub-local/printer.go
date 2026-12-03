@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -30,10 +31,22 @@ type PrintCopyItem struct {
 	Accessories   string   `json:"accessories,omitempty"`
 }
 
+type PrintStyleConfig struct {
+	FontFamily     string  `json:"fontFamily"`
+	FontSizePx     float64 `json:"fontSizePx"`
+	LineHeight     float64 `json:"lineHeight"`
+	MarginTopMm    float64 `json:"marginTopMm"`
+	MarginBottomMm float64 `json:"marginBottomMm"`
+	MarginLeftMm   float64 `json:"marginLeftMm"`
+	MarginRightMm  float64 `json:"marginRightMm"`
+}
+
 type PrintCopyPayload struct {
-	CopyNumber             int             `json:"copyNumber"`
-	BannerTitle            string          `json:"bannerTitle"`
-	CompanyName            string          `json:"companyName"`
+	CopyNumber             int               `json:"copyNumber"`
+	BannerTitle            string            `json:"bannerTitle"`
+	SectionOrder           []string          `json:"sectionOrder,omitempty"`
+	SectionAlign           map[string]string `json:"sectionAlign,omitempty"`
+	CompanyName            string            `json:"companyName"`
 	Slogan                 string          `json:"slogan,omitempty"`
 	CompanyCNPJ            string          `json:"companyCnpj,omitempty"`
 	CompanyContact         string          `json:"companyContact,omitempty"`
@@ -73,6 +86,7 @@ type PrintCopyPayload struct {
 type PrintDocumentPayload struct {
 	OrderNumber string             `json:"orderNumber,omitempty"`
 	DocType     string             `json:"docType,omitempty"`
+	Style       *PrintStyleConfig  `json:"style,omitempty"`
 	Copies      []PrintCopyPayload `json:"copies"`
 }
 
@@ -215,10 +229,109 @@ func appendEscPosQRCode(buf *bytes.Buffer, content string) {
 	buf.Write([]byte{0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30})
 }
 
+var defaultReceiptSections = []string{
+	"company_header",
+	"copy_badge",
+	"order_meta",
+	"customer",
+	"items",
+	"notes",
+	"financial",
+	"qr_code",
+	"footer_terms",
+	"signatures",
+}
+
+func normalizeReceiptSections(order []string) []string {
+	valid := make(map[string]bool, len(defaultReceiptSections))
+	for _, id := range defaultReceiptSections {
+		valid[id] = true
+	}
+	seen := make(map[string]bool, len(defaultReceiptSections))
+	out := make([]string, 0, len(defaultReceiptSections))
+	for _, id := range order {
+		if valid[id] && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range defaultReceiptSections {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func resolveSectionAlign(alignMap map[string]string, secID string) string {
+	if alignMap != nil {
+		switch strings.ToLower(strings.TrimSpace(alignMap[secID])) {
+		case "left", "center", "right":
+			return strings.ToLower(strings.TrimSpace(alignMap[secID]))
+		}
+	}
+	switch secID {
+	case "company_header", "copy_badge", "qr_code", "footer_terms", "signatures":
+		return "center"
+	default:
+		return "left"
+	}
+}
+
+func escPosAlignByte(align string) byte {
+	switch align {
+	case "center":
+		return 0x01
+	case "right":
+		return 0x02
+	default:
+		return 0x00
+	}
+}
+
 func buildEscPosReceipt(doc PrintDocumentPayload, paperWidthMm int, autoCut bool) []byte {
+	fontB := false
+	marginTopMm := 4.0
+	marginBottomMm := 6.0
+	marginLeftMm := 0.0
+	marginRightMm := 0.0
+	if doc.Style != nil {
+		if (doc.Style.FontSizePx > 0 && doc.Style.FontSizePx <= 10) || strings.EqualFold(doc.Style.FontFamily, "condensed") {
+			fontB = true
+		}
+		if doc.Style.MarginTopMm >= 0 {
+			marginTopMm = doc.Style.MarginTopMm
+		}
+		if doc.Style.MarginBottomMm >= 0 {
+			marginBottomMm = doc.Style.MarginBottomMm
+		}
+		if doc.Style.MarginLeftMm >= 0 {
+			marginLeftMm = doc.Style.MarginLeftMm
+		}
+		if doc.Style.MarginRightMm >= 0 {
+			marginRightMm = doc.Style.MarginRightMm
+		}
+	}
+
 	cols := 48
 	if paperWidthMm > 0 && paperWidthMm <= 60 {
-		cols = 32
+		if fontB {
+			cols = 40
+		} else {
+			cols = 32
+		}
+	} else if fontB {
+		cols = 56
+	}
+
+	// Reduce available columns proportionally when horizontal margins exceed standard thermal padding (~3mm per side)
+	extraMarginMm := (marginLeftMm + marginRightMm) - 6.0
+	if extraMarginMm > 0 {
+		cols -= int(math.Round(extraMarginMm / 2.2))
+		if cols < 20 {
+			cols = 20
+		}
 	}
 	divider := strings.Repeat("-", cols) + "\n"
 
@@ -232,6 +345,13 @@ func buildEscPosReceipt(doc PrintDocumentPayload, paperWidthMm int, autoCut bool
 			writeLine(ln)
 		}
 	}
+	writeKV := func(align, left, right string) {
+		if align == "left" {
+			writeLine(formatLRLine(left, right, cols))
+		} else {
+			writeWrapped(strings.TrimSpace(left) + " " + strings.TrimSpace(right))
+		}
+	}
 
 	for idx, cp := range doc.Copies {
 		if idx > 0 {
@@ -240,213 +360,277 @@ func buildEscPosReceipt(doc PrintDocumentPayload, paperWidthMm int, autoCut bool
 		// Init printer & select CP850
 		buf.Write([]byte{0x1B, 0x40})       // ESC @
 		buf.Write([]byte{0x1B, 0x74, 0x02}) // ESC t 2 (CP850)
-
-		// Top Banner (centered inverted)
-		if strings.TrimSpace(cp.BannerTitle) != "" {
-			buf.Write([]byte{0x1B, 0x61, 0x01}) // Center
-			buf.Write([]byte{0x1D, 0x42, 0x01}) // White/Black reverse ON
-			buf.Write([]byte{0x1B, 0x45, 0x01}) // Bold ON
-			writeLine(" " + strings.ToUpper(strings.TrimSpace(cp.BannerTitle)) + " ")
-			buf.Write([]byte{0x1B, 0x45, 0x00}) // Bold OFF
-			buf.Write([]byte{0x1D, 0x42, 0x00}) // Reverse OFF
+		if fontB {
+			buf.Write([]byte{0x1B, 0x4D, 0x01}) // ESC M 1 (Font B compact)
+		} else {
+			buf.Write([]byte{0x1B, 0x4D, 0x00}) // ESC M 0 (Font A normal)
 		}
-
-		// Company Header
-		buf.Write([]byte{0x1B, 0x61, 0x01}) // Center
-		buf.Write([]byte{0x1B, 0x45, 0x01}) // Bold ON
-		buf.Write([]byte{0x1D, 0x21, 0x01}) // Double height
-		writeLine(strings.ToUpper(cp.CompanyName))
-		buf.Write([]byte{0x1D, 0x21, 0x00}) // Normal size
-		buf.Write([]byte{0x1B, 0x45, 0x00}) // Bold OFF
-
-		if cp.Slogan != "" {
-			writeWrapped(cp.Slogan)
-		}
-		if cp.CompanyCNPJ != "" {
-			writeLine("CNPJ: " + cp.CompanyCNPJ)
-		}
-		if cp.CompanyContact != "" {
-			writeWrapped(cp.CompanyContact)
-		}
-		if cp.CompanyAddress != "" {
-			writeWrapped(cp.CompanyAddress)
-		}
-
-		buf.Write([]byte{0x1B, 0x61, 0x00}) // Align Left
-		buf.WriteString(divider)
-
-		// Order Info
-		buf.Write([]byte{0x1B, 0x45, 0x01})
-		writeLine(formatLRLine("ORDEM DE SERVIÇO:", cp.OrderNumber, cols))
-		buf.Write([]byte{0x1B, 0x45, 0x00})
-		if cp.OrderDateValue != "" {
-			label := cp.OrderDateLabel
-			if label == "" {
-				label = "Data:"
+		if marginLeftMm > 0 {
+			dots := int(math.Round(marginLeftMm * 8.0))
+			if dots < 0 {
+				dots = 0
+			} else if dots > 240 {
+				dots = 240
 			}
-			writeLine(formatLRLine(label, cp.OrderDateValue, cols))
-		}
-		if cp.AttendantName != "" {
-			label := cp.AttendantLabel
-			if label == "" {
-				label = "Atendente:"
-			}
-			writeLine(formatLRLine(label, cp.AttendantName, cols))
-		}
-		if cp.TechnicianName != "" {
-			writeLine(formatLRLine("Técnico:", cp.TechnicianName, cols))
+			buf.Write([]byte{0x1D, 0x4C, byte(dots & 0xFF), byte((dots >> 8) & 0xFF)}) // GS L nL nH
 		}
 
-		buf.WriteString(divider)
-
-		// Customer Info
-		buf.Write([]byte{0x1B, 0x45, 0x01})
-		writeWrapped("CLIENTE: " + strings.ToUpper(cp.CustomerName))
-		buf.Write([]byte{0x1B, 0x45, 0x00})
-		if cp.CustomerPhone != "" {
-			writeLine("Fone: " + cp.CustomerPhone)
+		topLines := int(math.Round(marginTopMm / 3.5))
+		if topLines > 10 {
+			topLines = 10
 		}
-		if cp.CustomerDocument != "" {
-			writeLine("Doc: " + cp.CustomerDocument)
-		}
-		if cp.ReceiverLine != "" {
-			writeWrapped(cp.ReceiverLine)
-		}
-
-		// Items
-		if len(cp.Items) > 0 {
-			buf.WriteString(divider)
-			buf.Write([]byte{0x1B, 0x45, 0x01})
-			writeLine(fmt.Sprintf("ITENS / EQUIPAMENTOS (%d):", len(cp.Items)))
-			buf.Write([]byte{0x1B, 0x45, 0x00})
-			for _, it := range cp.Items {
-				buf.Write([]byte{0x1B, 0x45, 0x01})
-				if cp.ShowPrices && it.Total != "" {
-					writeLine(formatLRLine(it.Title, it.Total, cols))
-				} else {
-					writeWrapped(it.Title)
-				}
-				buf.Write([]byte{0x1B, 0x45, 0x00})
-				if it.Identifier != "" {
-					writeWrapped("  " + it.Identifier)
-				}
-				for _, srv := range it.Services {
-					writeWrapped("  - " + srv)
-				}
-				if it.ReportedIssue != "" {
-					writeWrapped("  Defeito: " + it.ReportedIssue)
-				}
-				if it.Checklist != "" {
-					writeWrapped("  Checklist: " + it.Checklist)
-				}
-				if it.Accessories != "" {
-					writeWrapped("  Acessórios: " + it.Accessories)
-				}
-			}
-		}
-
-		if cp.OrderNotes != "" || cp.DeliveryNotes != "" {
-			buf.WriteString(divider)
-			if cp.OrderNotes != "" {
-				writeWrapped("Obs. OS: " + cp.OrderNotes)
-			}
-			if cp.DeliveryNotes != "" {
-				writeWrapped("Obs. Entrega: " + cp.DeliveryNotes)
-			}
-		}
-
-		if cp.ShowPrices || cp.ShowPaymentDetails {
-			buf.WriteString(divider)
-			if cp.ShowPrices {
-				if cp.SubtotalText != "" {
-					writeLine(formatLRLine("Subtotal:", cp.SubtotalText, cols))
-				}
-				if cp.DiscountText != "" {
-					writeLine(formatLRLine("Desconto:", "- "+cp.DiscountText, cols))
-				}
-				if cp.SurchargeText != "" {
-					writeLine(formatLRLine("Acréscimo / Taxa Extra:", "+ "+cp.SurchargeText, cols))
-				}
-				buf.Write([]byte{0x1B, 0x45, 0x01})
-				totLabel := cp.TotalLabel
-				if totLabel == "" {
-					totLabel = "VALOR TOTAL:"
-				}
-				writeLine(formatLRLine(totLabel, cp.TotalText, cols))
-				buf.Write([]byte{0x1B, 0x45, 0x00})
-			}
-			if cp.ShowPaymentDetails {
-				if cp.PaidText != "" {
-					pLabel := cp.PaidLabel
-					if pLabel == "" {
-						pLabel = "Valor Pago:"
-					}
-					writeLine(formatLRLine(pLabel, cp.PaidText, cols))
-				}
-				if cp.RemainingText != "" {
-					buf.Write([]byte{0x1B, 0x45, 0x01})
-					writeLine(formatLRLine("Saldo na Retirada:", cp.RemainingText, cols))
-					buf.Write([]byte{0x1B, 0x45, 0x00})
-				}
-				if cp.DeliveryStatusText != "" {
-					buf.Write([]byte{0x1B, 0x45, 0x01})
-					writeLine(formatLRLine("STATUS:", cp.DeliveryStatusText, cols))
-					buf.Write([]byte{0x1B, 0x45, 0x00})
-				}
-			}
-		}
-
-		// QR Code
-		if cp.QRUrl != "" {
-			buf.WriteString(divider)
-			buf.Write([]byte{0x1B, 0x61, 0x01}) // Center
-			buf.Write([]byte{0x1B, 0x45, 0x01})
-			writeLine("ACOMPANHE O STATUS ONLINE:")
-			buf.Write([]byte{0x1B, 0x45, 0x00})
-			appendEscPosQRCode(&buf, cp.QRUrl)
+		for i := 0; i < topLines; i++ {
 			buf.WriteByte('\n')
-			if cp.TrackingToken != "" {
-				writeLine("Token: " + cp.TrackingToken)
-			}
-			writeLine("Aponte a camera para consultar")
-			buf.Write([]byte{0x1B, 0x61, 0x00}) // Left
 		}
 
-		// Footer Terms
-		if cp.FooterTerms != "" {
-			buf.WriteString(divider)
-			buf.Write([]byte{0x1B, 0x61, 0x01})
-			writeWrapped(cp.FooterTerms)
-			buf.Write([]byte{0x1B, 0x61, 0x00})
+		sections := normalizeReceiptSections(cp.SectionOrder)
+		renderedSections := 0
+		emitDividerIfNeeded := func() {
+			if renderedSections > 0 {
+				buf.Write([]byte{0x1B, 0x61, 0x00})
+				buf.WriteString(divider)
+			}
 		}
 
-		// Signatures
-		if cp.ShowCustomerSignature || cp.ShowAttendantSignature {
-			buf.WriteString("\n")
-			buf.Write([]byte{0x1B, 0x61, 0x01})
-			sigWidth := cols - 6
-			if sigWidth < 20 {
-				sigWidth = 20
-			}
-			sigLine := strings.Repeat("_", sigWidth)
-			if cp.ShowCustomerSignature {
-				buf.WriteString("\n\n")
-				writeLine(sigLine)
-				sigLabel := cp.CustomerSignatureLabel
-				if sigLabel == "" {
-					sigLabel = "Assinatura do Cliente"
+		for _, secID := range sections {
+			align := resolveSectionAlign(cp.SectionAlign, secID)
+			aByte := escPosAlignByte(align)
+
+			switch secID {
+			case "copy_badge":
+				if strings.TrimSpace(cp.BannerTitle) == "" {
+					continue
 				}
-				writeWrapped(sigLabel)
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				buf.Write([]byte{0x1D, 0x42, 0x01}) // White/Black reverse ON
+				buf.Write([]byte{0x1B, 0x45, 0x01}) // Bold ON
+				writeLine(" " + strings.ToUpper(strings.TrimSpace(cp.BannerTitle)) + " ")
+				buf.Write([]byte{0x1B, 0x45, 0x00}) // Bold OFF
+				buf.Write([]byte{0x1D, 0x42, 0x00}) // Reverse OFF
+				renderedSections++
+
+			case "company_header":
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				buf.Write([]byte{0x1B, 0x45, 0x01}) // Bold ON
+				buf.Write([]byte{0x1D, 0x21, 0x01}) // Double height
+				writeLine(strings.ToUpper(cp.CompanyName))
+				buf.Write([]byte{0x1D, 0x21, 0x00}) // Normal size
+				buf.Write([]byte{0x1B, 0x45, 0x00}) // Bold OFF
+				if cp.Slogan != "" {
+					writeWrapped(cp.Slogan)
+				}
+				if cp.CompanyCNPJ != "" {
+					writeLine("CNPJ: " + cp.CompanyCNPJ)
+				}
+				if cp.CompanyContact != "" {
+					writeWrapped(cp.CompanyContact)
+				}
+				if cp.CompanyAddress != "" {
+					writeWrapped(cp.CompanyAddress)
+				}
+				renderedSections++
+
+			case "order_meta":
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				buf.Write([]byte{0x1B, 0x45, 0x01})
+				writeKV(align, "ORDEM DE SERVIÇO:", cp.OrderNumber)
+				buf.Write([]byte{0x1B, 0x45, 0x00})
+				if cp.OrderDateValue != "" {
+					label := cp.OrderDateLabel
+					if label == "" {
+						label = "Data:"
+					}
+					writeKV(align, label, cp.OrderDateValue)
+				}
+				if cp.AttendantName != "" {
+					label := cp.AttendantLabel
+					if label == "" {
+						label = "Atendente:"
+					}
+					writeKV(align, label, cp.AttendantName)
+				}
+				if cp.TechnicianName != "" {
+					writeKV(align, "Técnico:", cp.TechnicianName)
+				}
+				renderedSections++
+
+			case "customer":
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				buf.Write([]byte{0x1B, 0x45, 0x01})
+				writeWrapped("CLIENTE: " + strings.ToUpper(cp.CustomerName))
+				buf.Write([]byte{0x1B, 0x45, 0x00})
+				if cp.CustomerPhone != "" {
+					writeLine("Fone: " + cp.CustomerPhone)
+				}
+				if cp.CustomerDocument != "" {
+					writeLine("Doc: " + cp.CustomerDocument)
+				}
+				if cp.ReceiverLine != "" {
+					writeWrapped(cp.ReceiverLine)
+				}
+				renderedSections++
+
+			case "items":
+				if len(cp.Items) == 0 {
+					continue
+				}
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				buf.Write([]byte{0x1B, 0x45, 0x01})
+				writeLine(fmt.Sprintf("ITENS / EQUIPAMENTOS (%d):", len(cp.Items)))
+				buf.Write([]byte{0x1B, 0x45, 0x00})
+				for _, it := range cp.Items {
+					buf.Write([]byte{0x1B, 0x45, 0x01})
+					if cp.ShowPrices && it.Total != "" {
+						writeKV(align, it.Title, it.Total)
+					} else {
+						writeWrapped(it.Title)
+					}
+					buf.Write([]byte{0x1B, 0x45, 0x00})
+					if it.Identifier != "" {
+						writeWrapped("  " + it.Identifier)
+					}
+					for _, srv := range it.Services {
+						writeWrapped("  - " + srv)
+					}
+					if it.ReportedIssue != "" {
+						writeWrapped("  Defeito: " + it.ReportedIssue)
+					}
+					if it.Checklist != "" {
+						writeWrapped("  Checklist: " + it.Checklist)
+					}
+					if it.Accessories != "" {
+						writeWrapped("  Acessórios: " + it.Accessories)
+					}
+				}
+				renderedSections++
+
+			case "notes":
+				if cp.OrderNotes == "" && cp.DeliveryNotes == "" {
+					continue
+				}
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				if cp.OrderNotes != "" {
+					writeWrapped("Obs. OS: " + cp.OrderNotes)
+				}
+				if cp.DeliveryNotes != "" {
+					writeWrapped("Obs. Entrega: " + cp.DeliveryNotes)
+				}
+				renderedSections++
+
+			case "financial":
+				if !cp.ShowPrices && !cp.ShowPaymentDetails {
+					continue
+				}
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				if cp.ShowPrices {
+					if cp.SubtotalText != "" {
+						writeKV(align, "Subtotal:", cp.SubtotalText)
+					}
+					if cp.DiscountText != "" {
+						writeKV(align, "Desconto:", "- "+cp.DiscountText)
+					}
+					if cp.SurchargeText != "" {
+						writeKV(align, "Acréscimo / Taxa Extra:", "+ "+cp.SurchargeText)
+					}
+					buf.Write([]byte{0x1B, 0x45, 0x01})
+					totLabel := cp.TotalLabel
+					if totLabel == "" {
+						totLabel = "VALOR TOTAL:"
+					}
+					writeKV(align, totLabel, cp.TotalText)
+					buf.Write([]byte{0x1B, 0x45, 0x00})
+				}
+				if cp.ShowPaymentDetails {
+					if cp.PaidText != "" {
+						pLabel := cp.PaidLabel
+						if pLabel == "" {
+							pLabel = "Valor Pago:"
+						}
+						writeKV(align, pLabel, cp.PaidText)
+					}
+					if cp.RemainingText != "" {
+						buf.Write([]byte{0x1B, 0x45, 0x01})
+						writeKV(align, "Saldo na Retirada:", cp.RemainingText)
+						buf.Write([]byte{0x1B, 0x45, 0x00})
+					}
+					if cp.DeliveryStatusText != "" {
+						buf.Write([]byte{0x1B, 0x45, 0x01})
+						writeKV(align, "STATUS:", cp.DeliveryStatusText)
+						buf.Write([]byte{0x1B, 0x45, 0x00})
+					}
+				}
+				renderedSections++
+
+			case "qr_code":
+				if cp.QRUrl == "" {
+					continue
+				}
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				buf.Write([]byte{0x1B, 0x45, 0x01})
+				writeLine("ACOMPANHE O STATUS ONLINE:")
+				buf.Write([]byte{0x1B, 0x45, 0x00})
+				appendEscPosQRCode(&buf, cp.QRUrl)
+				buf.WriteByte('\n')
+				if cp.TrackingToken != "" {
+					writeLine("Token: " + cp.TrackingToken)
+				}
+				writeLine("Aponte a camera para consultar")
+				renderedSections++
+
+			case "footer_terms":
+				if cp.FooterTerms == "" {
+					continue
+				}
+				emitDividerIfNeeded()
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				writeWrapped(cp.FooterTerms)
+				renderedSections++
+
+			case "signatures":
+				if !cp.ShowCustomerSignature && !cp.ShowAttendantSignature {
+					continue
+				}
+				buf.WriteString("\n")
+				buf.Write([]byte{0x1B, 0x61, aByte})
+				sigWidth := cols - 6
+				if sigWidth < 20 {
+					sigWidth = 20
+				}
+				sigLine := strings.Repeat("_", sigWidth)
+				if cp.ShowCustomerSignature {
+					buf.WriteString("\n\n")
+					writeLine(sigLine)
+					sigLabel := cp.CustomerSignatureLabel
+					if sigLabel == "" {
+						sigLabel = "Assinatura do Cliente"
+					}
+					writeWrapped(sigLabel)
+				}
+				if cp.ShowAttendantSignature {
+					buf.WriteString("\n\n")
+					writeLine(sigLine)
+					writeLine("Responsavel / Oficina")
+				}
+				renderedSections++
 			}
-			if cp.ShowAttendantSignature {
-				buf.WriteString("\n\n")
-				writeLine(sigLine)
-				writeLine("Responsavel / Oficina")
-			}
-			buf.Write([]byte{0x1B, 0x61, 0x00})
 		}
 
-		buf.WriteString("\n\n\n\n")
+		buf.Write([]byte{0x1B, 0x61, 0x00})
+		bottomLines := int(math.Round(marginBottomMm/3.5)) + 2
+		if bottomLines < 3 {
+			bottomLines = 3
+		} else if bottomLines > 14 {
+			bottomLines = 14
+		}
+		buf.WriteString(strings.Repeat("\n", bottomLines))
 		if autoCut {
 			buf.Write([]byte{0x1D, 0x56, 0x42, 0x03}) // GS V 66 3 (partial cut with feed)
 		}
@@ -468,129 +652,167 @@ func buildPlainTextPages(doc PrintDocumentPayload, cols int) [][]string {
 		addWrapped := func(s string) {
 			lines = append(lines, wrapReceiptText(s, cols)...)
 		}
-
-		if cp.BannerTitle != "" {
-			lines = append(lines, "[ "+strings.ToUpper(cp.BannerTitle)+" ]")
-		}
-		lines = append(lines, strings.ToUpper(cp.CompanyName))
-		if cp.Slogan != "" {
-			addWrapped(cp.Slogan)
-		}
-		if cp.CompanyCNPJ != "" {
-			lines = append(lines, "CNPJ: "+cp.CompanyCNPJ)
-		}
-		if cp.CompanyContact != "" {
-			addWrapped(cp.CompanyContact)
-		}
-		if cp.CompanyAddress != "" {
-			addWrapped(cp.CompanyAddress)
-		}
-		lines = append(lines, divider)
-		lines = append(lines, formatLRLine("ORDEM DE SERVICO:", cp.OrderNumber, cols))
-		if cp.OrderDateValue != "" {
-			lines = append(lines, formatLRLine(cp.OrderDateLabel, cp.OrderDateValue, cols))
-		}
-		if cp.AttendantName != "" {
-			lines = append(lines, formatLRLine(cp.AttendantLabel, cp.AttendantName, cols))
-		}
-		if cp.TechnicianName != "" {
-			lines = append(lines, formatLRLine("Tecnico Responsavel:", cp.TechnicianName, cols))
-		}
-		lines = append(lines, divider)
-		addWrapped("CLIENTE: "+strings.ToUpper(cp.CustomerName))
-		if cp.CustomerPhone != "" {
-			lines = append(lines, "Fone: "+cp.CustomerPhone)
-		}
-		if cp.CustomerDocument != "" {
-			lines = append(lines, "Doc: "+cp.CustomerDocument)
-		}
-		if cp.ReceiverLine != "" {
-			addWrapped(cp.ReceiverLine)
+		renderedSections := 0
+		emitDividerIfNeeded := func() {
+			if renderedSections > 0 {
+				lines = append(lines, divider)
+			}
 		}
 
-		if len(cp.Items) > 0 {
-			lines = append(lines, divider)
-			lines = append(lines, fmt.Sprintf("ITENS / EQUIPAMENTOS (%d):", len(cp.Items)))
-			for _, it := range cp.Items {
-				if cp.ShowPrices && it.Total != "" {
-					lines = append(lines, formatLRLine(it.Title, it.Total, cols))
-				} else {
-					addWrapped(it.Title)
+		for _, secID := range normalizeReceiptSections(cp.SectionOrder) {
+			switch secID {
+			case "copy_badge":
+				if cp.BannerTitle != "" {
+					emitDividerIfNeeded()
+					lines = append(lines, "[ "+strings.ToUpper(cp.BannerTitle)+" ]")
+					renderedSections++
 				}
-				if it.Identifier != "" {
-					addWrapped("  " + it.Identifier)
+
+			case "company_header":
+				emitDividerIfNeeded()
+				lines = append(lines, strings.ToUpper(cp.CompanyName))
+				if cp.Slogan != "" {
+					addWrapped(cp.Slogan)
 				}
-				for _, srv := range it.Services {
-					addWrapped("  - " + srv)
+				if cp.CompanyCNPJ != "" {
+					lines = append(lines, "CNPJ: "+cp.CompanyCNPJ)
 				}
-				if it.ReportedIssue != "" {
-					addWrapped("  Defeito: " + it.ReportedIssue)
+				if cp.CompanyContact != "" {
+					addWrapped(cp.CompanyContact)
 				}
-				if it.Checklist != "" {
-					addWrapped("  Checklist: " + it.Checklist)
+				if cp.CompanyAddress != "" {
+					addWrapped(cp.CompanyAddress)
 				}
-				if it.Accessories != "" {
-					addWrapped("  Acessorios: " + it.Accessories)
+				renderedSections++
+
+			case "order_meta":
+				emitDividerIfNeeded()
+				lines = append(lines, formatLRLine("ORDEM DE SERVICO:", cp.OrderNumber, cols))
+				if cp.OrderDateValue != "" {
+					lines = append(lines, formatLRLine(cp.OrderDateLabel, cp.OrderDateValue, cols))
+				}
+				if cp.AttendantName != "" {
+					lines = append(lines, formatLRLine(cp.AttendantLabel, cp.AttendantName, cols))
+				}
+				if cp.TechnicianName != "" {
+					lines = append(lines, formatLRLine("Tecnico Responsavel:", cp.TechnicianName, cols))
+				}
+				renderedSections++
+
+			case "customer":
+				emitDividerIfNeeded()
+				addWrapped("CLIENTE: " + strings.ToUpper(cp.CustomerName))
+				if cp.CustomerPhone != "" {
+					lines = append(lines, "Fone: "+cp.CustomerPhone)
+				}
+				if cp.CustomerDocument != "" {
+					lines = append(lines, "Doc: "+cp.CustomerDocument)
+				}
+				if cp.ReceiverLine != "" {
+					addWrapped(cp.ReceiverLine)
+				}
+				renderedSections++
+
+			case "items":
+				if len(cp.Items) > 0 {
+					emitDividerIfNeeded()
+					lines = append(lines, fmt.Sprintf("ITENS / EQUIPAMENTOS (%d):", len(cp.Items)))
+					for _, it := range cp.Items {
+						if cp.ShowPrices && it.Total != "" {
+							lines = append(lines, formatLRLine(it.Title, it.Total, cols))
+						} else {
+							addWrapped(it.Title)
+						}
+						if it.Identifier != "" {
+							addWrapped("  " + it.Identifier)
+						}
+						for _, srv := range it.Services {
+							addWrapped("  - " + srv)
+						}
+						if it.ReportedIssue != "" {
+							addWrapped("  Defeito: " + it.ReportedIssue)
+						}
+						if it.Checklist != "" {
+							addWrapped("  Checklist: " + it.Checklist)
+						}
+						if it.Accessories != "" {
+							addWrapped("  Acessorios: " + it.Accessories)
+						}
+					}
+					renderedSections++
+				}
+
+			case "notes":
+				if cp.OrderNotes != "" || cp.DeliveryNotes != "" {
+					emitDividerIfNeeded()
+					if cp.OrderNotes != "" {
+						addWrapped("Obs. OS: " + cp.OrderNotes)
+					}
+					if cp.DeliveryNotes != "" {
+						addWrapped("Obs. Entrega: " + cp.DeliveryNotes)
+					}
+					renderedSections++
+				}
+
+			case "financial":
+				if cp.ShowPrices || cp.ShowPaymentDetails {
+					emitDividerIfNeeded()
+					if cp.ShowPrices {
+						if cp.SubtotalText != "" {
+							lines = append(lines, formatLRLine("Subtotal:", cp.SubtotalText, cols))
+						}
+						if cp.DiscountText != "" {
+							lines = append(lines, formatLRLine("Desconto:", "- "+cp.DiscountText, cols))
+						}
+						if cp.SurchargeText != "" {
+							lines = append(lines, formatLRLine("Acrescimo / Taxa Extra:", "+ "+cp.SurchargeText, cols))
+						}
+						lines = append(lines, formatLRLine(cp.TotalLabel, cp.TotalText, cols))
+					}
+					if cp.ShowPaymentDetails {
+						if cp.PaidText != "" {
+							lines = append(lines, formatLRLine(cp.PaidLabel, cp.PaidText, cols))
+						}
+						if cp.RemainingText != "" {
+							lines = append(lines, formatLRLine("Saldo na Retirada:", cp.RemainingText, cols))
+						}
+						if cp.DeliveryStatusText != "" {
+							lines = append(lines, formatLRLine("STATUS:", cp.DeliveryStatusText, cols))
+						}
+					}
+					renderedSections++
+				}
+
+			case "qr_code":
+				if cp.QRUrl != "" {
+					emitDividerIfNeeded()
+					lines = append(lines, "ACOMPANHE ONLINE: "+cp.QRUrl)
+					if cp.TrackingToken != "" {
+						lines = append(lines, "Token: "+cp.TrackingToken)
+					}
+					renderedSections++
+				}
+
+			case "footer_terms":
+				if cp.FooterTerms != "" {
+					emitDividerIfNeeded()
+					addWrapped(cp.FooterTerms)
+					renderedSections++
+				}
+
+			case "signatures":
+				if cp.ShowCustomerSignature || cp.ShowAttendantSignature {
+					if cp.ShowCustomerSignature {
+						lines = append(lines, "", "", strings.Repeat("_", 42), cp.CustomerSignatureLabel)
+					}
+					if cp.ShowAttendantSignature {
+						lines = append(lines, "", "", strings.Repeat("_", 42), "Responsavel / Oficina")
+					}
+					renderedSections++
 				}
 			}
 		}
 
-		if cp.OrderNotes != "" || cp.DeliveryNotes != "" {
-			lines = append(lines, divider)
-			if cp.OrderNotes != "" {
-				addWrapped("Obs. OS: " + cp.OrderNotes)
-			}
-			if cp.DeliveryNotes != "" {
-				addWrapped("Obs. Entrega: " + cp.DeliveryNotes)
-			}
-		}
-
-		if cp.ShowPrices || cp.ShowPaymentDetails {
-			lines = append(lines, divider)
-			if cp.ShowPrices {
-				if cp.SubtotalText != "" {
-					lines = append(lines, formatLRLine("Subtotal:", cp.SubtotalText, cols))
-				}
-				if cp.DiscountText != "" {
-					lines = append(lines, formatLRLine("Desconto:", "- "+cp.DiscountText, cols))
-				}
-				if cp.SurchargeText != "" {
-					lines = append(lines, formatLRLine("Acrescimo / Taxa Extra:", "+ "+cp.SurchargeText, cols))
-				}
-				lines = append(lines, formatLRLine(cp.TotalLabel, cp.TotalText, cols))
-			}
-			if cp.ShowPaymentDetails {
-				if cp.PaidText != "" {
-					lines = append(lines, formatLRLine(cp.PaidLabel, cp.PaidText, cols))
-				}
-				if cp.RemainingText != "" {
-					lines = append(lines, formatLRLine("Saldo na Retirada:", cp.RemainingText, cols))
-				}
-				if cp.DeliveryStatusText != "" {
-					lines = append(lines, formatLRLine("STATUS:", cp.DeliveryStatusText, cols))
-				}
-			}
-		}
-
-		if cp.QRUrl != "" {
-			lines = append(lines, divider)
-			lines = append(lines, "ACOMPANHE ONLINE: "+cp.QRUrl)
-			if cp.TrackingToken != "" {
-				lines = append(lines, "Token: "+cp.TrackingToken)
-			}
-		}
-
-		if cp.FooterTerms != "" {
-			lines = append(lines, divider)
-			addWrapped(cp.FooterTerms)
-		}
-
-		if cp.ShowCustomerSignature {
-			lines = append(lines, "", "", strings.Repeat("_", 42), cp.CustomerSignatureLabel)
-		}
-		if cp.ShowAttendantSignature {
-			lines = append(lines, "", "", strings.Repeat("_", 42), "Responsavel / Oficina")
-		}
 		pages = append(pages, lines)
 	}
 	return pages
@@ -674,7 +896,7 @@ func (h *HubServer) dispatchPrintRequest(req PrintRequest) (string, int, error) 
 			return "", 0, fmt.Errorf("nome da impressora Windows nao informado")
 		}
 		pages := buildPlainTextPages(req.Document, 64)
-		if err := printTextGDIWindows(printerName, docTitle, pages); err != nil {
+		if err := printTextGDIWindows(printerName, docTitle, pages, req.Document.Style); err != nil {
 			return printerName, 0, err
 		}
 		totalChars := 0

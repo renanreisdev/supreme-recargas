@@ -5,6 +5,15 @@ import {
   buildFullReceiptCopyConfig,
   buildCompactReceiptCopyConfig
 } from '../../src/lib/store';
+import {
+  DEFAULT_RECEIPT_SECTION_ORDER,
+  moveReceiptSectionByStep,
+  normalizeReceiptSectionOrder,
+  reorderReceiptSections,
+  resolveReceiptStyleConfig
+} from '../../src/lib/receipt-layout';
+import { buildStructuredReceiptPayload } from '../../src/lib/direct-print';
+import { buildDemoReceiptOrder } from '../../src/components/impressao/ReceiptCopyRenderer';
 
 describe('Central de Configurações de Impressão & Comandas Térmicas', () => {
   const tenantId = 'comp-supreme-001';
@@ -108,5 +117,98 @@ describe('Central de Configurações de Impressão & Comandas Térmicas', () => 
     expect(resolved2.show_accessories).toBe(true);
     expect(resolved2.show_qr_code).toBe(true);
     expect(resolved2.show_prices).toBe(false);
+  });
+
+  it('6. Deve normalizar, reordenar e mover blocos do cupom sem duplicidades ou perdas', () => {
+    const normalized = normalizeReceiptSectionOrder(['qr_code', 'qr_code', 'customer']);
+    expect(normalized[0]).toBe('qr_code');
+    expect(normalized[1]).toBe('customer');
+    expect(normalized.length).toBe(DEFAULT_RECEIPT_SECTION_ORDER.length);
+    expect(new Set(normalized).size).toBe(DEFAULT_RECEIPT_SECTION_ORDER.length);
+
+    const moved = reorderReceiptSections(DEFAULT_RECEIPT_SECTION_ORDER, 'signatures', 'company_header');
+    expect(moved[0]).toBe('signatures');
+    expect(moved[1]).toBe('company_header');
+
+    const stepped = moveReceiptSectionByStep(DEFAULT_RECEIPT_SECTION_ORDER, 'company_header', 'down');
+    expect(stepped[0]).toBe('copy_badge');
+    expect(stepped[1]).toBe('company_header');
+  });
+
+  it('7. Deve resolver tipografia e margens em mm com fallback legado e limites seguros (clamping)', () => {
+    const legacyCompact = resolveReceiptStyleConfig({
+      printer_font_size: 'compact',
+      printer_density: 'compact'
+    });
+    expect(legacyCompact.font_family).toBe('courier');
+    expect(legacyCompact.font_size_px).toBe(9);
+    expect(legacyCompact.line_height).toBe(1.2);
+    expect(legacyCompact.margin_top_mm).toBe(4);
+
+    const clamped = resolveReceiptStyleConfig({
+      receipt_style_config: {
+        font_family: 'sans',
+        font_size_px: 40,
+        line_height: 0.5,
+        margin_top_mm: -5,
+        margin_bottom_mm: 99,
+        margin_left_mm: 25,
+        margin_right_mm: 6
+      }
+    });
+    expect(clamped.font_family).toBe('sans');
+    expect(clamped.font_size_px).toBe(18);
+    expect(clamped.line_height).toBe(1);
+    expect(clamped.margin_top_mm).toBe(0);
+    expect(clamped.margin_bottom_mm).toBe(30);
+    expect(clamped.margin_left_mm).toBe(20);
+    expect(clamped.margin_right_mm).toBe(6);
+  });
+
+  it('8. Deve persistir estilo refinado, ordem e alinhamento no Store e propagar para impressão direta (Hub)', () => {
+    const reordered = reorderReceiptSections(DEFAULT_RECEIPT_SECTION_ORDER, 'qr_code', 'order_meta');
+    const updated = AppStore.updateSettings(
+      tenantId,
+      {
+        receipt_style_config: {
+          font_family: 'consolas',
+          font_size_px: 12,
+          line_height: 1.45,
+          margin_top_mm: 6,
+          margin_bottom_mm: 8,
+          margin_left_mm: 5,
+          margin_right_mm: 4
+        },
+        receipt_copy_1_config: buildFullReceiptCopyConfig({
+          section_order: reordered,
+          section_align: {
+            company_header: 'left',
+            financial: 'right',
+            qr_code: 'center'
+          }
+        })
+      },
+      'Admin Layout'
+    );
+
+    const resolvedCopy1 = resolveReceiptCopyConfig(updated, 1);
+    expect(resolvedCopy1.section_order?.[2]).toBe('qr_code');
+    expect(resolvedCopy1.section_align?.company_header).toBe('left');
+    expect(resolvedCopy1.section_align?.financial).toBe('right');
+
+    const company = AppStore.getCompany(tenantId)!;
+    const demoOrder = buildDemoReceiptOrder(tenantId);
+    const doc = buildStructuredReceiptPayload(demoOrder, company, updated, 'entry', 1);
+
+    expect(doc.style?.fontFamily).toBe('consolas');
+    expect(doc.style?.fontSizePx).toBe(12);
+    expect(doc.style?.lineHeight).toBe(1.45);
+    expect(doc.style?.marginTopMm).toBe(6);
+    expect(doc.style?.marginBottomMm).toBe(8);
+    expect(doc.style?.marginLeftMm).toBe(5);
+    expect(doc.style?.marginRightMm).toBe(4);
+    expect(doc.copies[0].sectionOrder?.[2]).toBe('qr_code');
+    expect(doc.copies[0].sectionAlign?.company_header).toBe('left');
+    expect(doc.copies[0].sectionAlign?.financial).toBe('right');
   });
 });
