@@ -363,7 +363,11 @@ export function WorkflowTab({
                   </label>
                   <Select
                     value={stateStageType}
-                    onChange={e => setStateStageType(e.target.value as any)}
+                    onChange={e => {
+                      const nextType = e.target.value as any;
+                      setStateStageType(nextType);
+                      setStateIsFinal(nextType === 'CONCLUIDO');
+                    }}
                     className="text-xs"
                   >
                     <option value="RECEBIDO">Recepção / Entrada</option>

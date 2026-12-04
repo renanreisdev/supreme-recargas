@@ -564,7 +564,7 @@ export default function TechnicianWorkbenchPage() {
 
     const qr: ItemQualityReview | undefined = item.custom_field_values?.quality_review || item.quality_review;
     const hasPendingPhotoReview = Boolean(qr?.request_approval && qr?.decision === 'PENDING' && (qr?.photos?.length || 0) > 0);
-    const isReady = item.status === 'FINALIZADO';
+    const isReady = AppStore.isItemStatusCompleted(currentCompany.id, item.status, workflowStates) && (item.status || '').toUpperCase() !== 'ENTREGUE';
 
     const message = hasPendingPhotoReview
       ? `Olá, *${custName}*!\n\nEnviamos uma *foto de teste de qualidade* do seu item *${modelName}* (OS *#${item.order_number}*) na *${currentCompany.trade_name}*.\n\n` +
@@ -1749,7 +1749,11 @@ export default function TechnicianWorkbenchPage() {
                   </label>
                   <Select
                     value={formStateStageType}
-                    onChange={e => setFormStateStageType(e.target.value as any)}
+                    onChange={e => {
+                      const nextType = e.target.value as StageType;
+                      setFormStateStageType(nextType);
+                      setFormStateIsFinal(nextType === 'CONCLUIDO');
+                    }}
                     className="text-xs"
                   >
                     <option value="RECEBIDO">Entrada</option>

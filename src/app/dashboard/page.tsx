@@ -25,7 +25,7 @@ import {
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
-import { ServiceOrderItem, ServiceOrder } from '@/types';
+import { ServiceOrderItem, ServiceOrder, WorkflowState } from '@/types';
 import { formatCurrency, formatDateTime, getStatusBadgeConfig } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -36,6 +36,7 @@ export default function DashboardPage() {
   const { currentCompany, currentUser, hasPermission } = useAuth();
   const [items, setItems] = useState<ServiceOrderItem[]>([]);
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
+  const [workflowStates, setWorkflowStates] = useState<WorkflowState[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('NAO_FINALIZADOS');
 
@@ -44,6 +45,7 @@ export default function DashboardPage() {
     const allOrders = AppStore.getServiceOrders(currentCompany.id);
     setItems(allItems);
     setOrders(allOrders);
+    setWorkflowStates(AppStore.getWorkflowStates(currentCompany.id));
   };
 
   useEffect(() => {
@@ -55,11 +57,17 @@ export default function DashboardPage() {
 
   if (!currentUser) return null;
 
-  // Stats
+  // Stats (respecting custom Kanban stage completion / is_final configuration)
+  const isItemCompleted = (status?: string) =>
+    Boolean(currentCompany && AppStore.isItemStatusCompleted(currentCompany.id, status, workflowStates));
+  const isItemCancelled = (status?: string) =>
+    Boolean(currentCompany && AppStore.isItemStatusCancelled(currentCompany.id, status, workflowStates));
+  const isItemDelivered = (status?: string) => (status || '').trim().toUpperCase() === 'ENTREGUE';
+
   const totalItems = items.length;
-  const inProgress = items.filter(it => !['FINALIZADO', 'PRONTA', 'ENTREGUE', 'CANCELADO', 'CANCELADA'].includes(it.status)).length;
-  const readyPickup = items.filter(it => ['FINALIZADO', 'PRONTA'].includes(it.status)).length;
-  const deliveredTotal = items.filter(it => it.status === 'ENTREGUE').length;
+  const deliveredTotal = items.filter(it => isItemDelivered(it.status)).length;
+  const readyPickup = items.filter(it => isItemCompleted(it.status) && !isItemDelivered(it.status)).length;
+  const inProgress = items.filter(it => !isItemCompleted(it.status) && !isItemCancelled(it.status)).length;
 
   const totalRevenue = orders.reduce((acc, curr) => acc + (curr.total_amount || 0), 0);
   const paidRevenue = orders.reduce((acc, curr) => acc + (curr.paid_amount || 0), 0);
@@ -77,11 +85,11 @@ export default function DashboardPage() {
     if (!matchesSearch) return false;
 
     if (statusFilter === 'NAO_FINALIZADOS') {
-      return it.status !== 'FINALIZADO' && it.status !== 'ENTREGUE' && it.status !== 'CANCELADO';
+      return !isItemCompleted(it.status) && !isItemCancelled(it.status);
     }
     if (statusFilter === 'TODOS') return true;
-    if (statusFilter === 'FINALIZADO') return it.status === 'FINALIZADO' || it.status === 'PRONTA';
-    if (statusFilter === 'ENTREGUE') return it.status === 'ENTREGUE';
+    if (statusFilter === 'FINALIZADO') return isItemCompleted(it.status) && !isItemDelivered(it.status);
+    if (statusFilter === 'ENTREGUE') return isItemDelivered(it.status);
 
     return it.status === statusFilter;
   });

@@ -4093,6 +4093,83 @@ export class AppStore {
     return states.filter(st => !st.tenant_id || st.tenant_id === tenantId).sort((a, b) => a.sort_order - b.sort_order);
   }
 
+  static isItemStatusCompleted(tenantId: string, status?: string, statesOverride?: WorkflowState[]): boolean {
+    const normalized = (status || '').trim().toUpperCase();
+    if (!normalized) return false;
+    if (['FINALIZADO', 'PRONTA', 'ENTREGUE', 'SEM_REPARO'].includes(normalized)) return true;
+    const states = statesOverride ?? this.getWorkflowStates(tenantId);
+    const matched = states.find((st: WorkflowState) => (st.code || '').trim().toUpperCase() === normalized);
+    return Boolean(matched && (matched.stage_type === 'CONCLUIDO' || matched.is_final === true));
+  }
+
+  static isItemStatusCancelled(tenantId: string, status?: string, statesOverride?: WorkflowState[]): boolean {
+    const normalized = (status || '').trim().toUpperCase();
+    if (!normalized) return false;
+    if (['CANCELADO', 'CANCELADA'].includes(normalized)) return true;
+    const states = statesOverride ?? this.getWorkflowStates(tenantId);
+    const matched = states.find((st: WorkflowState) => (st.code || '').trim().toUpperCase() === normalized);
+    return Boolean(matched && matched.stage_type === 'CANCELADO');
+  }
+
+  private static isItemStatusInitial(status: string | undefined, tenantStates: WorkflowState[]): boolean {
+    const normalized = (status || '').trim().toUpperCase();
+    if (!normalized || normalized === 'RECEBIDO') return true;
+    const matched = tenantStates.find((st: WorkflowState) => (st.code || '').trim().toUpperCase() === normalized);
+    return Boolean(matched && (matched.is_initial === true || matched.stage_type === 'RECEBIDO'));
+  }
+
+  static computeOrderOperationalStatus(order: ServiceOrder, tenantStates: WorkflowState[]): OrderStatus {
+    if (order.status === 'ENTREGUE' || order.status === 'CANCELADA') {
+      return order.status;
+    }
+    const items = order.items || [];
+    if (items.length === 0) {
+      return order.status;
+    }
+    const isCompleted = (it: ServiceOrderItem) => this.isItemStatusCompleted(order.tenant_id, it.status, tenantStates);
+    const isCancelled = (it: ServiceOrderItem) => this.isItemStatusCancelled(order.tenant_id, it.status, tenantStates);
+
+    const hasAtLeastOneCompleted = items.some(isCompleted);
+    const allCompletedOrCancelled = items.every(it => isCompleted(it) || isCancelled(it));
+
+    if (hasAtLeastOneCompleted && allCompletedOrCancelled) {
+      return 'PRONTA';
+    }
+    if (order.status === 'PRONTA') {
+      return 'EM_ANDAMENTO';
+    }
+    if (order.status === 'ABERTA' && items.some(it => !this.isItemStatusInitial(it.status, tenantStates))) {
+      return 'EM_ANDAMENTO';
+    }
+    return order.status;
+  }
+
+  private static resolveEffectiveTenantStates(data: any, tenantId: string): WorkflowState[] {
+    const allStates: WorkflowState[] = Array.isArray(data.workflowStates) ? data.workflowStates : [...INITIAL_WORKFLOW_STATES];
+    const specificStates = allStates.filter((st: WorkflowState) => st.tenant_id === tenantId);
+    if (specificStates.length > 0) return specificStates;
+    const globalStates = allStates.filter((st: WorkflowState) => !st.tenant_id);
+    return globalStates.length > 0 ? globalStates : INITIAL_WORKFLOW_STATES;
+  }
+
+  private static reconcileOrdersForTenant(data: any, tenantId: string): ServiceOrder[] {
+    const effectiveStates = this.resolveEffectiveTenantStates(data, tenantId);
+    const changedOrders: ServiceOrder[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const order of (data.serviceOrders || []) as ServiceOrder[]) {
+      if (order.tenant_id !== tenantId) continue;
+      const nextStatus = this.computeOrderOperationalStatus(order, effectiveStates);
+      if (nextStatus !== order.status) {
+        order.status = nextStatus;
+        order.updated_at = nowIso;
+        changedOrders.push(order);
+      }
+    }
+
+    return changedOrders;
+  }
+
   static addWorkflowState(tenantId: string, state: Omit<WorkflowState, 'id'>, performedByName?: string): WorkflowState {
     const data = this.getStoreData();
     if (!Array.isArray(data.workflowStates)) data.workflowStates = [...INITIAL_WORKFLOW_STATES];
@@ -4146,8 +4223,25 @@ export class AppStore {
     const old = data.workflowStates[idx];
     const updated = { ...old, ...updates };
     data.workflowStates[idx] = updated;
+    const stageCompletionChanged =
+      updates.stage_type !== undefined ||
+      updates.is_final !== undefined ||
+      updates.code !== undefined;
+    const reconciledOrders = stageCompletionChanged
+      ? this.reconcileOrdersForTenant(data, old.tenant_id)
+      : [];
     this.saveStoreData(data);
     this.enqueueOrExecuteMutation({ table: 'workflow_states', action: 'UPDATE', payload: updates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+    for (const ord of reconciledOrders) {
+      this.enqueueOrExecuteMutation({
+        table: 'service_orders',
+        action: 'UPDATE',
+        payload: { status: ord.status, updated_at: ord.updated_at },
+        matchField: 'id',
+        matchValue: ord.id,
+        tenant_id: ord.tenant_id
+      });
+    }
 
     const diffs: string[] = [];
     if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);
@@ -5594,13 +5688,9 @@ export class AppStore {
 
     if (!targetItem || !parentOrder) throw new Error('Item da Ordem de Serviço não encontrado.');
 
-    // Check parent order overall status
-    const allCompleted = (parentOrder.items || []).every((it: ServiceOrderItem) => it.status === 'FINALIZADO' || it.status === 'ENTREGUE');
-    if (allCompleted && parentOrder.status === 'EM_ANDAMENTO') {
-      parentOrder.status = 'PRONTA';
-    } else if (!allCompleted && parentOrder.status === 'ABERTA') {
-      parentOrder.status = 'EM_ANDAMENTO';
-    }
+    // Check parent order overall status using tenant workflow stage configuration
+    const effectiveStates = this.resolveEffectiveTenantStates(data, parentOrder.tenant_id);
+    parentOrder.status = this.computeOrderOperationalStatus(parentOrder, effectiveStates);
 
     this.saveStoreData(data);
 
@@ -7542,7 +7632,18 @@ export class AppStore {
         current.cashRegisters = [...localOnlyRegs, ...mergedRemoteRegs];
       }
 
+      const reconciledOrders = this.reconcileOrdersForTenant(current, targetTenant);
       this.saveStoreData(current, true);
+      for (const ord of reconciledOrders) {
+        this.enqueueOrExecuteMutation({
+          table: 'service_orders',
+          action: 'UPDATE',
+          payload: { status: ord.status, updated_at: ord.updated_at },
+          matchField: 'id',
+          matchValue: ord.id,
+          tenant_id: targetTenant
+        });
+      }
       if (current.settings?.sync_operation_mode === 'HYBRID_LAN_HUB') {
         this.syncLanHubConnection(targetTenant);
         lanHubClient.pushSnapshot({
