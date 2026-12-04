@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle, X, ArrowRight } from 'lucide-react';
+import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useTheme } from '@/lib/theme-context';
 import { AppStore } from '@/lib/store';
@@ -10,7 +10,13 @@ import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { BrandIcon } from '@/components/ui/brand-logo';
-import { getRoleBadgeConfig } from '@/lib/utils';
+import { formatCurrency, getRoleBadgeConfig, getStatusBadgeConfig } from '@/lib/utils';
+import {
+  GLOBAL_SEARCH_SYNC_EVENT,
+  GlobalSearchSyncDetail,
+  dispatchGlobalSearchSync,
+  matchesServiceOrderSearch
+} from '@/lib/search-utils';
 
 interface HeaderProps {
   onToggleMobileMenu?: () => void;
@@ -18,11 +24,24 @@ interface HeaderProps {
 
 export function Header({ onToggleMobileMenu }: HeaderProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [storeRevision, setStoreRevision] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncState, setSyncState] = useState(() => AppStore.getSyncStatus());
+  const searchBoxRef = useRef<HTMLFormElement | null>(null);
   const router = useRouter();
+  const pathname = usePathname();
+  const isOnEntriesPage = pathname === '/entradas';
   const { currentUser, currentCompany, logout, hasPermission } = useAuth();
   const { theme, toggleTheme } = useTheme();
+
+  useEffect(() => {
+    if (pathname === '/entradas' && typeof window !== 'undefined') {
+      const urlSearch = new URLSearchParams(window.location.search).get('search') || '';
+      setSearchQuery(urlSearch);
+    }
+    setIsSearchFocused(false);
+  }, [pathname]);
 
   useEffect(() => {
     const handleStatus = (e: any) => {
@@ -32,20 +51,85 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
         setSyncState(AppStore.getSyncStatus());
       }
     };
+    const handleStoreUpdate = () => setStoreRevision(v => v + 1);
+    const handleGlobalSearchSync = (e: Event) => {
+      const detail = (e as CustomEvent<GlobalSearchSyncDetail>).detail;
+      if (detail?.source === 'entradas') {
+        setSearchQuery(detail.query || '');
+      }
+    };
+    const handleClickOutside = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setIsSearchFocused(false);
+      }
+    };
     window.addEventListener('supreme_sync_status_updated', handleStatus);
+    window.addEventListener('supreme_store_updated', handleStoreUpdate);
+    window.addEventListener(GLOBAL_SEARCH_SYNC_EVENT, handleGlobalSearchSync);
+    window.addEventListener('mousedown', handleClickOutside);
     window.addEventListener('online', handleStatus);
     window.addEventListener('offline', handleStatus);
     return () => {
       window.removeEventListener('supreme_sync_status_updated', handleStatus);
+      window.removeEventListener('supreme_store_updated', handleStoreUpdate);
+      window.removeEventListener(GLOBAL_SEARCH_SYNC_EVENT, handleGlobalSearchSync);
+      window.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('online', handleStatus);
       window.removeEventListener('offline', handleStatus);
     };
   }, []);
 
+  const liveOrders = useMemo(() => {
+    if (isOnEntriesPage || !searchQuery.trim() || !currentCompany?.id) return [];
+    return AppStore.getServiceOrders(currentCompany.id)
+      .filter(o => matchesServiceOrderSearch(o, searchQuery))
+      .slice(0, 7);
+  }, [isOnEntriesPage, searchQuery, currentCompany?.id, storeRevision]);
+
+  const handleSearchInputChange = (nextValue: string) => {
+    setSearchQuery(nextValue);
+    if (isOnEntriesPage) {
+      dispatchGlobalSearchSync(nextValue, 'header');
+      if (typeof window !== 'undefined') {
+        const nextUrl = nextValue.trim()
+          ? `/entradas?search=${encodeURIComponent(nextValue.trim())}`
+          : '/entradas';
+        window.history.replaceState(null, '', nextUrl);
+      }
+    } else {
+      setIsSearchFocused(true);
+    }
+  };
+
+  const handleClearSearch = () => {
+    setSearchQuery('');
+    setIsSearchFocused(false);
+    if (isOnEntriesPage) {
+      dispatchGlobalSearchSync('', 'header');
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', '/entradas');
+      }
+    }
+  };
+
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) return;
-    router.push(`/entradas?search=${encodeURIComponent(searchQuery.trim())}`);
+    const trimmed = searchQuery.trim();
+    setIsSearchFocused(false);
+    if (!trimmed) {
+      if (isOnEntriesPage) {
+        handleClearSearch();
+      }
+      return;
+    }
+    if (isOnEntriesPage) {
+      dispatchGlobalSearchSync(trimmed, 'header');
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', `/entradas?search=${encodeURIComponent(trimmed)}`);
+      }
+    } else {
+      router.push(`/entradas?search=${encodeURIComponent(trimmed)}`);
+    }
   };
 
   const handleManualSync = async () => {
@@ -90,20 +174,96 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
       </div>
 
       {/* Global Omnibar Search */}
-      <form onSubmit={handleSearch} className="relative flex-1 max-w-[220px] sm:max-w-xs md:max-w-md">
+      <form ref={searchBoxRef} onSubmit={handleSearch} className="relative flex-1 max-w-[220px] sm:max-w-xs md:max-w-md">
         <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
         <input
           type="text"
           placeholder="Buscar comanda, cliente, serial ou OS..."
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="w-full pl-9 pr-14 py-2 text-xs font-medium bg-slate-100/80 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-900 rounded-xl outline-none transition-all placeholder:text-slate-400 text-slate-900 dark:text-slate-100 shadow-inner"
+          onFocus={() => {
+            if (!isOnEntriesPage) setIsSearchFocused(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              if (isSearchFocused && !isOnEntriesPage) {
+                setIsSearchFocused(false);
+              } else if (searchQuery) {
+                handleClearSearch();
+              }
+            }
+          }}
+          onChange={(e) => handleSearchInputChange(e.target.value)}
+          className="w-full pl-9 pr-9 py-2 text-xs font-medium bg-slate-100/80 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-900 rounded-xl outline-none transition-all placeholder:text-slate-400 text-slate-900 dark:text-slate-100 shadow-inner"
         />
-        <div className="absolute right-2.5 top-1/2 -translate-y-1/2 hidden sm:flex items-center gap-0.5 pointer-events-none">
-          <kbd className="px-1.5 py-0.5 text-[9px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-500 rounded border border-slate-300 dark:border-slate-700 font-semibold">
-            ↵ Enter
-          </kbd>
-        </div>
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={handleClearSearch}
+            aria-label="Limpar busca"
+            title="Limpar busca"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {!isOnEntriesPage && isSearchFocused && searchQuery.trim().length > 0 && currentCompany?.id && (
+          <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden">
+            {liveOrders.length === 0 ? (
+              <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                Nenhuma OS encontrada para &ldquo;{searchQuery.trim()}&rdquo;.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto">
+                {liveOrders.map(order => {
+                  const statusCfg = getStatusBadgeConfig(order.status);
+                  const firstItem = order.items?.[0];
+                  return (
+                    <button
+                      key={order.id}
+                      type="button"
+                      onClick={() => {
+                        setIsSearchFocused(false);
+                        router.push(`/entradas?search=${encodeURIComponent(order.order_number)}`);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-xs text-emerald-700 dark:text-emerald-400">
+                            OS #{order.order_number}
+                          </span>
+                          <Badge className={`${statusCfg.className} text-[10px] px-1.5 py-0`}>
+                            {statusCfg.label}
+                          </Badge>
+                        </div>
+                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate mt-0.5">
+                          {order.customer?.name || 'Cliente'}
+                          {firstItem ? ` • ${firstItem.model?.name || firstItem.internal_identifier}` : ''}
+                          {(order.items?.length || 0) > 1 ? ` (+${(order.items?.length || 0) - 1})` : ''}
+                        </div>
+                      </div>
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                        {formatCurrency(order.total_amount)}
+                      </span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSearchFocused(false);
+                    router.push(`/entradas?search=${encodeURIComponent(searchQuery.trim())}`);
+                  }}
+                  className="w-full px-3.5 py-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-slate-50/80 dark:bg-slate-950/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 flex items-center justify-between transition-colors"
+                >
+                  <span>Ver todos os resultados em Entradas</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </form>
 
       {/* Header Actions */}

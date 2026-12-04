@@ -30,6 +30,12 @@ import {
   SHORT_DATE_PRESET_OPTIONS,
   ShortDatePreset
 } from '@/lib/screen-filters';
+import {
+  GLOBAL_SEARCH_SYNC_EVENT,
+  GlobalSearchSyncDetail,
+  dispatchGlobalSearchSync,
+  matchesServiceOrderSearch
+} from '@/lib/search-utils';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -101,10 +107,58 @@ function EntriesListContent() {
   }, [currentCompany.id, currentUser?.id]);
 
   useEffect(() => {
-    if (initialSearch) {
-      setSearchTerm(initialSearch);
+    setSearchTerm(initialSearch);
+    if (initialSearch.trim()) {
+      setStatusFilter('ALL');
+      setDatePreset('TODOS');
+      setStartDate('');
+      setEndDate('');
+    } else if (!hasManualFilterChangeRef.current) {
+      const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
+      const range = computeDateRangeFromPreset(effective.datePreset);
+      setStatusFilter(effective.status);
+      setDatePreset(effective.datePreset);
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
     }
-  }, [initialSearch]);
+  }, [initialSearch, currentCompany.id, currentUser?.id]);
+
+  useEffect(() => {
+    const handleHeaderSearchSync = (e: Event) => {
+      const detail = (e as CustomEvent<GlobalSearchSyncDetail>).detail;
+      if (detail?.source !== 'header') return;
+      const nextQuery = detail.query || '';
+      setSearchTerm(nextQuery);
+      if (nextQuery.trim()) {
+        if (!hasManualFilterChangeRef.current) {
+          setStatusFilter('ALL');
+          setDatePreset('TODOS');
+          setStartDate('');
+          setEndDate('');
+        }
+      } else if (!hasManualFilterChangeRef.current) {
+        const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
+        const range = computeDateRangeFromPreset(effective.datePreset);
+        setStatusFilter(effective.status);
+        setDatePreset(effective.datePreset);
+        setStartDate(range.startDate);
+        setEndDate(range.endDate);
+      }
+    };
+    window.addEventListener(GLOBAL_SEARCH_SYNC_EVENT, handleHeaderSearchSync);
+    return () => window.removeEventListener(GLOBAL_SEARCH_SYNC_EVENT, handleHeaderSearchSync);
+  }, [currentCompany.id, currentUser?.id]);
+
+  const handleLocalSearchChange = (nextVal: string) => {
+    setSearchTerm(nextVal);
+    dispatchGlobalSearchSync(nextVal, 'entradas');
+    if (typeof window !== 'undefined') {
+      const nextUrl = nextVal.trim()
+        ? `/entradas?search=${encodeURIComponent(nextVal.trim())}`
+        : '/entradas';
+      window.history.replaceState(null, '', nextUrl);
+    }
+  };
 
   if (!currentUser) return null;
 
@@ -205,20 +259,7 @@ function EntriesListContent() {
       return false;
     }
 
-    if (!searchTerm.trim()) return true;
-    const query = searchTerm.toLowerCase().trim();
-    const orderNum = o.order_number.toLowerCase();
-    const custName = o.customer?.name.toLowerCase() || '';
-    const custPhone = o.customer?.phone.toLowerCase() || '';
-    const custDoc = o.customer?.document?.toLowerCase() || '';
-    const orderNotes = o.notes?.toLowerCase() || '';
-    const delivNotes = o.delivery_info?.notes?.toLowerCase() || '';
-    const hasMatchingItem = o.items?.some(it => 
-      it.internal_identifier.toLowerCase().includes(query) || 
-      (it.model?.name || '').toLowerCase().includes(query)
-    );
-
-    return orderNum.includes(query) || custName.includes(query) || custPhone.includes(query) || custDoc.includes(query) || orderNotes.includes(query) || delivNotes.includes(query) || !!hasMatchingItem;
+    return matchesServiceOrderSearch(o, searchTerm);
   });
 
   return (
@@ -316,9 +357,19 @@ function EntriesListContent() {
           <Input
             placeholder="Buscar por OS, cliente, serial ou modelo..."
             value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            className="pl-9 h-10 text-xs rounded-xl"
+            onChange={e => handleLocalSearchChange(e.target.value)}
+            className="pl-9 pr-8 h-10 text-xs rounded-xl"
           />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => handleLocalSearchChange('')}
+              aria-label="Limpar busca"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 

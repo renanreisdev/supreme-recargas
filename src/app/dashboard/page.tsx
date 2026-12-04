@@ -22,7 +22,8 @@ import {
   ClipboardList,
   StickyNote,
   BookmarkCheck,
-  RotateCcw
+  RotateCcw,
+  X
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -263,8 +264,18 @@ export default function DashboardPage() {
               placeholder="Buscar por serial, OS ou cliente..."
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              className="pl-9 h-8 text-xs rounded-xl"
+              className="pl-9 pr-8 h-8 text-xs rounded-xl"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Limpar busca"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
