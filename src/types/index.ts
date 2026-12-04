@@ -4,6 +4,9 @@
 // Maintenance, Refills, Electronics and Workshops
 // ============================================================================
 
+import type { ScreenFilterDefaults } from '@/lib/screen-filters';
+export type { ScreenFilterDefaults } from '@/lib/screen-filters';
+
 export type UserRole = 'SUPER_ADMIN' | 'ADMINISTRADOR' | 'ATENDENTE' | 'TECNICO';
 
 export type SubscriptionStatus = 'ACTIVE' | 'TRIAL' | 'PAUSED' | 'EXPIRED' | 'CANCELLED';
@@ -195,6 +198,9 @@ export interface Profile {
 
   // Security: mandatory password change on first login or after admin reset
   must_change_password?: boolean;
+
+  // Personalização dos filtros padrão de tela (Visão Geral, Entradas, Relatórios)
+  screen_filter_preferences?: ScreenFilterDefaults | null;
 
   created_at: string;
   company?: Company;
@@ -906,6 +912,9 @@ export interface CompanySettings {
   lan_hub_token?: string;
   lan_hub_port?: number;
   lan_hub_auto_fallback?: boolean;
+
+  // Filtros padrão da empresa ao abrir as telas (Visão Geral, Entradas, Relatórios):
+  default_screen_filters?: ScreenFilterDefaults | null;
 }
 
 export type ServiceChangeDisplayMode = 'REPLACE' | 'KEEP_CANCELLED';

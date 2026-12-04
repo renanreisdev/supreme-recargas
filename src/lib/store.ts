@@ -16,6 +16,13 @@ import {
   DEFAULT_WORKBENCH_VERDICTS,
   shouldWaiveChargeForVerdict
 } from '@/lib/verdicts';
+import {
+  ScreenFilterDefaults,
+  ScreenFilterKey,
+  ResolvedScreenFilters,
+  normalizeScreenFilterDefaults,
+  mergeScreenFilterDefaults
+} from '@/lib/screen-filters';
 import { 
   Profile, 
   UserRole, 
@@ -6207,7 +6214,8 @@ export class AppStore {
       lan_hub_url: s.lan_hub_url || '',
       lan_hub_token: s.lan_hub_token || '',
       lan_hub_port: s.lan_hub_port ?? 4321,
-      lan_hub_auto_fallback: s.lan_hub_auto_fallback ?? true
+      lan_hub_auto_fallback: s.lan_hub_auto_fallback ?? true,
+      default_screen_filters: s.default_screen_filters ? normalizeScreenFilterDefaults(s.default_screen_filters) : undefined
     };
   }
 
@@ -6328,6 +6336,7 @@ export class AppStore {
         lan_hub_token: updated.lan_hub_token ?? null,
         lan_hub_port: updated.lan_hub_port ?? 4321,
         lan_hub_auto_fallback: updated.lan_hub_auto_fallback ?? true,
+        default_screen_filters: updated.default_screen_filters ? normalizeScreenFilterDefaults(updated.default_screen_filters) : null,
         updated_at: new Date().toISOString()
       },
       onConflict: 'tenant_id',
@@ -6422,6 +6431,9 @@ export class AppStore {
     if (updates.waive_verification_if_refilled !== undefined && updates.waive_verification_if_refilled !== old.waive_verification_if_refilled) {
       diffs.push(`Isentar verificação ao adicionar recarga: ${updates.waive_verification_if_refilled ? 'Sim' : 'Não'}`);
     }
+    if (updates.default_screen_filters !== undefined) {
+      diffs.push('Filtros padrão das telas (Data e Status) atualizados');
+    }
     if (updates.sync_operation_mode !== undefined && updates.sync_operation_mode !== old.sync_operation_mode) {
       diffs.push(`Modo de sincronização: ${updates.sync_operation_mode === 'HYBRID_LAN_HUB' ? 'Nível 2 (Híbrido Hub LAN + Nuvem)' : 'Nível 1 (Nuvem + Offline Local)'}`);
       if (typeof window !== 'undefined') {
@@ -6449,6 +6461,120 @@ export class AppStore {
     });
 
     return updated;
+  }
+
+  private static getLocalUserFilterStorageKey(tenantId: string, userId: string): string {
+    return `agilos_user_screen_filters_v1:${tenantId}:${userId}`;
+  }
+
+  static getUserScreenFilterPreferences(tenantId: string, userId?: string): ScreenFilterDefaults {
+    if (!userId) return {};
+    const data = this.getStoreData();
+    const profile = (data.profiles || []).find((p: Profile) => p.id === userId && (!p.tenant_id || p.tenant_id === tenantId));
+    if (profile?.screen_filter_preferences) {
+      return normalizeScreenFilterDefaults(profile.screen_filter_preferences);
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(this.getLocalUserFilterStorageKey(tenantId, userId));
+        if (raw) {
+          return normalizeScreenFilterDefaults(JSON.parse(raw));
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return {};
+  }
+
+  static getEffectiveScreenFilters(tenantId: string, userId?: string): ResolvedScreenFilters {
+    const companyDefaults = this.getSettings(tenantId).default_screen_filters;
+    const userDefaults = this.getUserScreenFilterPreferences(tenantId, userId);
+    return mergeScreenFilterDefaults(companyDefaults, userDefaults);
+  }
+
+  static saveUserScreenFilterPreference<K extends ScreenFilterKey>(
+    tenantId: string,
+    userId: string,
+    screen: K,
+    values: NonNullable<ScreenFilterDefaults[K]>
+  ): ScreenFilterDefaults {
+    const existing = this.getUserScreenFilterPreferences(tenantId, userId);
+    const nextPrefs = normalizeScreenFilterDefaults({
+      ...existing,
+      [screen]: values
+    });
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(this.getLocalUserFilterStorageKey(tenantId, userId), JSON.stringify(nextPrefs));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const data = this.getStoreData();
+    const idx = (data.profiles || []).findIndex((p: Profile) => p.id === userId);
+    if (idx !== -1) {
+      data.profiles[idx] = {
+        ...data.profiles[idx],
+        screen_filter_preferences: nextPrefs
+      };
+      this.saveStoreData(data);
+      this.enqueueOrExecuteMutation({
+        table: 'profiles',
+        action: 'UPDATE',
+        payload: { screen_filter_preferences: nextPrefs },
+        matchField: 'id',
+        matchValue: userId,
+        tenant_id: tenantId
+      });
+    }
+
+    return nextPrefs;
+  }
+
+  static clearUserScreenFilterPreference(
+    tenantId: string,
+    userId: string,
+    screen: ScreenFilterKey
+  ): ScreenFilterDefaults {
+    const existing = { ...this.getUserScreenFilterPreferences(tenantId, userId) };
+    delete existing[screen];
+    const nextPrefs = normalizeScreenFilterDefaults(existing);
+    const hasAny = Object.keys(nextPrefs).length > 0;
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        if (hasAny) {
+          localStorage.setItem(this.getLocalUserFilterStorageKey(tenantId, userId), JSON.stringify(nextPrefs));
+        } else {
+          localStorage.removeItem(this.getLocalUserFilterStorageKey(tenantId, userId));
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const data = this.getStoreData();
+    const idx = (data.profiles || []).findIndex((p: Profile) => p.id === userId);
+    if (idx !== -1) {
+      data.profiles[idx] = {
+        ...data.profiles[idx],
+        screen_filter_preferences: hasAny ? nextPrefs : null
+      };
+      this.saveStoreData(data);
+      this.enqueueOrExecuteMutation({
+        table: 'profiles',
+        action: 'UPDATE',
+        payload: { screen_filter_preferences: hasAny ? nextPrefs : null },
+        matchField: 'id',
+        matchValue: userId,
+        tenant_id: tenantId
+      });
+    }
+
+    return nextPrefs;
   }
 
   static logAudit(log: Omit<AuditLog, 'id' | 'created_at'>): AuditLog {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   BarChart3, 
   FileSpreadsheet, 
@@ -17,7 +17,8 @@ import {
   Calendar, 
   Search, 
   RotateCcw,
-  Tag
+  Tag,
+  BookmarkCheck
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -30,16 +31,22 @@ import {
   getPaymentStatusBadge,
   getResultBadgeConfig,
   getStatusBadgeConfig,
-  matchesDateRange,
-  toLocalDateYMD
+  matchesDateRange
 } from '@/lib/utils';
+import {
+  computeDateRangeFromPreset,
+  REPORTS_DATE_PRESET_OPTIONS,
+  ReportsDatePreset,
+  ReportsOperationalStatusFilter,
+  ReportsPaymentStatusFilter
+} from '@/lib/screen-filters';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 
-type DatePreset = 'TODOS' | 'HOJE' | 'ONTEM' | '7_DIAS' | '30_DIAS' | 'ESTE_MES' | 'MES_ANTERIOR' | 'CUSTOM';
+type DatePreset = ReportsDatePreset | 'CUSTOM';
 
 export default function ReportsPage() {
   const { currentCompany, currentUser } = useAuth();
@@ -49,68 +56,82 @@ export default function ReportsPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'TECHNICAL'>('FINANCIAL');
 
+  const initialEffective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).relatorios;
+  const initialRange = computeDateRangeFromPreset(initialEffective.datePreset);
+
   // Date Filters
-  const [datePreset, setDatePreset] = useState<DatePreset>('TODOS');
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
+  const [datePreset, setDatePreset] = useState<DatePreset>(initialEffective.datePreset);
+  const [startDate, setStartDate] = useState<string>(initialRange.startDate);
+  const [endDate, setEndDate] = useState<string>(initialRange.endDate);
 
   // Search & Filter
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
-  const [selectedPaymentStatus, setSelectedPaymentStatus] = useState<string>('');
-  const [selectedOperationalStatus, setSelectedOperationalStatus] = useState<string>('');
+  const [selectedPaymentStatus, setSelectedPaymentStatus] = useState<string>(initialEffective.paymentStatus);
+  const [selectedOperationalStatus, setSelectedOperationalStatus] = useState<string>(initialEffective.operationalStatus);
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [hasPersonalDefault, setHasPersonalDefault] = useState<boolean>(() =>
+    Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).relatorios)
+  );
+  const [savedFeedback, setSavedFeedback] = useState(false);
+  const hasManualFilterChangeRef = useRef(false);
 
   const loadData = () => {
     setOrders(AppStore.getServiceOrders(currentCompany.id));
     setPayments(AppStore.getPayments(currentCompany.id));
     setItems(AppStore.getCartridges(currentCompany.id));
     setCustomers(AppStore.getCustomers(currentCompany.id));
+    setHasPersonalDefault(Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).relatorios));
+    if (!hasManualFilterChangeRef.current) {
+      const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).relatorios;
+      const range = computeDateRangeFromPreset(effective.datePreset);
+      setDatePreset(effective.datePreset);
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+      setSelectedOperationalStatus(effective.operationalStatus);
+      setSelectedPaymentStatus(effective.paymentStatus);
+    }
   };
 
   useEffect(() => {
+    hasManualFilterChangeRef.current = false;
     loadData();
     const handleUpdate = () => loadData();
     window.addEventListener('supreme_store_updated', handleUpdate);
     return () => window.removeEventListener('supreme_store_updated', handleUpdate);
-  }, [currentCompany.id]);
+  }, [currentCompany.id, currentUser?.id]);
 
   const applyPreset = (preset: DatePreset) => {
+    hasManualFilterChangeRef.current = true;
     setDatePreset(preset);
-    const today = new Date();
-    const formatDateInput = (d: Date) => toLocalDateYMD(d);
+    const range = computeDateRangeFromPreset(preset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
 
-    if (preset === 'TODOS') {
-      setStartDate('');
-      setEndDate('');
-    } else if (preset === 'HOJE') {
-      setStartDate(formatDateInput(today));
-      setEndDate(formatDateInput(today));
-    } else if (preset === 'ONTEM') {
-      const yesterday = new Date();
-      yesterday.setDate(yesterday.getDate() - 1);
-      setStartDate(formatDateInput(yesterday));
-      setEndDate(formatDateInput(yesterday));
-    } else if (preset === '7_DIAS') {
-      const past7 = new Date();
-      past7.setDate(past7.getDate() - 7);
-      setStartDate(formatDateInput(past7));
-      setEndDate(formatDateInput(today));
-    } else if (preset === '30_DIAS') {
-      const past30 = new Date();
-      past30.setDate(past30.getDate() - 30);
-      setStartDate(formatDateInput(past30));
-      setEndDate(formatDateInput(today));
-    } else if (preset === 'ESTE_MES') {
-      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-      const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-      setStartDate(formatDateInput(firstDay));
-      setEndDate(formatDateInput(lastDay));
-    } else if (preset === 'MES_ANTERIOR') {
-      const firstDay = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const lastDay = new Date(today.getFullYear(), today.getMonth(), 0);
-      setStartDate(formatDateInput(firstDay));
-      setEndDate(formatDateInput(lastDay));
-    }
+  const handleSaveDefaultFilter = () => {
+    if (!currentUser?.id || datePreset === 'CUSTOM') return;
+    AppStore.saveUserScreenFilterPreference(currentCompany.id, currentUser.id, 'relatorios', {
+      datePreset,
+      operationalStatus: selectedOperationalStatus as ReportsOperationalStatusFilter,
+      paymentStatus: selectedPaymentStatus as ReportsPaymentStatusFilter
+    });
+    setHasPersonalDefault(true);
+    setSavedFeedback(true);
+    setTimeout(() => setSavedFeedback(false), 2500);
+  };
+
+  const handleResetDefaultFilter = () => {
+    if (!currentUser?.id) return;
+    AppStore.clearUserScreenFilterPreference(currentCompany.id, currentUser.id, 'relatorios');
+    setHasPersonalDefault(false);
+    hasManualFilterChangeRef.current = false;
+    const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser.id).relatorios;
+    const range = computeDateRangeFromPreset(effective.datePreset);
+    setDatePreset(effective.datePreset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+    setSelectedOperationalStatus(effective.operationalStatus);
+    setSelectedPaymentStatus(effective.paymentStatus);
   };
 
   // Filtered Orders
@@ -217,26 +238,56 @@ export default function ReportsPage() {
 
       {/* Filter Card */}
       <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 p-4 space-y-3 no-print">
-        <div className="flex flex-wrap gap-1.5">
-          {(['TODOS', 'HOJE', 'ONTEM', '7_DIAS', '30_DIAS', 'ESTE_MES', 'MES_ANTERIOR'] as DatePreset[]).map(preset => (
-            <button
-              key={preset}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {REPORTS_DATE_PRESET_OPTIONS.map(opt => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => applyPreset(opt.value)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                  datePreset === opt.value
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {savedFeedback && (
+              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 px-2">
+                Padrão salvo!
+              </span>
+            )}
+            <Button
               type="button"
-              onClick={() => applyPreset(preset)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                datePreset === preset
-                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
-                  : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-              }`}
+              variant="outline"
+              size="sm"
+              onClick={handleSaveDefaultFilter}
+              disabled={datePreset === 'CUSTOM'}
+              title={datePreset === 'CUSTOM' ? 'Selecione um período predefinido para salvar como padrão' : 'Abrir sempre os Relatórios com este período e status'}
+              className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1.5 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
             >
-              {preset === 'TODOS' ? 'Todo o Período' :
-               preset === 'HOJE' ? 'Hoje' :
-               preset === 'ONTEM' ? 'Ontem' :
-               preset === '7_DIAS' ? 'Últimos 7 Dias' :
-               preset === '30_DIAS' ? 'Últimos 30 Dias' :
-               preset === 'ESTE_MES' ? 'Este Mês' : 'Mês Anterior'}
-            </button>
-          ))}
+              <BookmarkCheck className="w-3.5 h-3.5" />
+              <span>Salvar como meu padrão</span>
+            </Button>
+            {hasPersonalDefault && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleResetDefaultFilter}
+                title="Voltar ao padrão definido pela empresa"
+                className="h-8 px-2 text-[11px] font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-xl gap-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Padrão empresa</span>
+              </Button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -260,7 +311,10 @@ export default function ReportsPage() {
             <span className="text-[11px] text-slate-500 block mb-1 font-medium">Status Operacional:</span>
             <Select
               value={selectedOperationalStatus}
-              onChange={e => setSelectedOperationalStatus(e.target.value)}
+              onChange={e => {
+                hasManualFilterChangeRef.current = true;
+                setSelectedOperationalStatus(e.target.value);
+              }}
               className="h-10 text-xs rounded-xl"
             >
               <option value="">Todos os Status</option>
@@ -278,7 +332,10 @@ export default function ReportsPage() {
             <span className="text-[11px] text-slate-500 block mb-1 font-medium">Status de Pagamento:</span>
             <Select
               value={selectedPaymentStatus}
-              onChange={e => setSelectedPaymentStatus(e.target.value)}
+              onChange={e => {
+                hasManualFilterChangeRef.current = true;
+                setSelectedPaymentStatus(e.target.value);
+              }}
               className="h-10 text-xs rounded-xl"
             >
               <option value="">Todos os Status</option>
@@ -295,6 +352,7 @@ export default function ReportsPage() {
               type="date"
               value={startDate}
               onChange={e => {
+                hasManualFilterChangeRef.current = true;
                 setStartDate(e.target.value);
                 setDatePreset('CUSTOM');
               }}
@@ -308,6 +366,7 @@ export default function ReportsPage() {
               type="date"
               value={endDate}
               onChange={e => {
+                hasManualFilterChangeRef.current = true;
                 setEndDate(e.target.value);
                 setDatePreset('CUSTOM');
               }}

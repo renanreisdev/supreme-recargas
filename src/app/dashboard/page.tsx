@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Wrench, 
   TrendingUp, 
@@ -20,13 +20,21 @@ import {
   Search,
   Layers,
   ClipboardList,
-  StickyNote
+  StickyNote,
+  BookmarkCheck,
+  RotateCcw
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { ServiceOrderItem, ServiceOrder, WorkflowState } from '@/types';
-import { formatCurrency, formatDateTime, getStatusBadgeConfig } from '@/lib/utils';
+import { formatCurrency, formatDateTime, getStatusBadgeConfig, matchesDateRange } from '@/lib/utils';
+import {
+  computeDateRangeFromPreset,
+  DashboardStatusFilter,
+  SHORT_DATE_PRESET_OPTIONS,
+  ShortDatePreset
+} from '@/lib/screen-filters';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -38,7 +46,25 @@ export default function DashboardPage() {
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
   const [workflowStates, setWorkflowStates] = useState<WorkflowState[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('NAO_FINALIZADOS');
+  const initialDefaults = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).dashboard;
+  const initialRange = computeDateRangeFromPreset(initialDefaults.datePreset);
+  const [statusFilter, setStatusFilter] = useState<string>(initialDefaults.status);
+  const [datePreset, setDatePreset] = useState<ShortDatePreset | 'CUSTOM'>(initialDefaults.datePreset);
+  const [startDate, setStartDate] = useState<string>(initialRange.startDate);
+  const [endDate, setEndDate] = useState<string>(initialRange.endDate);
+  const [hasPersonalDefault, setHasPersonalDefault] = useState<boolean>(() =>
+    Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).dashboard)
+  );
+  const [savedFeedback, setSavedFeedback] = useState(false);
+  const hasManualFilterChangeRef = useRef(false);
+
+  const applyDatePreset = (preset: ShortDatePreset, markManual = true) => {
+    if (markManual) hasManualFilterChangeRef.current = true;
+    setDatePreset(preset);
+    const range = computeDateRangeFromPreset(preset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
 
   const loadData = () => {
     const allItems = AppStore.getCartridges(currentCompany.id);
@@ -46,35 +72,72 @@ export default function DashboardPage() {
     setItems(allItems);
     setOrders(allOrders);
     setWorkflowStates(AppStore.getWorkflowStates(currentCompany.id));
+    setHasPersonalDefault(Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).dashboard));
+    if (!hasManualFilterChangeRef.current) {
+      const defaults = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).dashboard;
+      const range = computeDateRangeFromPreset(defaults.datePreset);
+      setStatusFilter(defaults.status);
+      setDatePreset(defaults.datePreset);
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+    }
   };
 
   useEffect(() => {
+    hasManualFilterChangeRef.current = false;
     loadData();
     const handleUpdate = () => loadData();
     window.addEventListener('supreme_store_updated', handleUpdate);
     return () => window.removeEventListener('supreme_store_updated', handleUpdate);
-  }, [currentCompany.id]);
+  }, [currentCompany.id, currentUser?.id]);
+
+  const handleSaveDefaultFilter = () => {
+    if (!currentUser?.id || datePreset === 'CUSTOM') return;
+    AppStore.saveUserScreenFilterPreference(currentCompany.id, currentUser.id, 'dashboard', {
+      status: (['NAO_FINALIZADOS', 'FINALIZADO', 'ENTREGUE', 'TODOS'].includes(statusFilter)
+        ? statusFilter
+        : 'NAO_FINALIZADOS') as DashboardStatusFilter,
+      datePreset
+    });
+    setHasPersonalDefault(true);
+    setSavedFeedback(true);
+    setTimeout(() => setSavedFeedback(false), 2500);
+  };
+
+  const handleResetDefaultFilter = () => {
+    if (!currentUser?.id) return;
+    AppStore.clearUserScreenFilterPreference(currentCompany.id, currentUser.id, 'dashboard');
+    setHasPersonalDefault(false);
+    hasManualFilterChangeRef.current = false;
+    const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser.id).dashboard;
+    const range = computeDateRangeFromPreset(effective.datePreset);
+    setStatusFilter(effective.status);
+    setDatePreset(effective.datePreset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
 
   if (!currentUser) return null;
 
-  // Stats (respecting custom Kanban stage completion / is_final configuration)
+  // Stats (respecting custom Kanban stage completion / is_final configuration + active date range)
   const isItemCompleted = (status?: string) =>
     Boolean(currentCompany && AppStore.isItemStatusCompleted(currentCompany.id, status, workflowStates));
   const isItemCancelled = (status?: string) =>
     Boolean(currentCompany && AppStore.isItemStatusCancelled(currentCompany.id, status, workflowStates));
   const isItemDelivered = (status?: string) => (status || '').trim().toUpperCase() === 'ENTREGUE';
 
-  const totalItems = items.length;
-  const deliveredTotal = items.filter(it => isItemDelivered(it.status)).length;
-  const readyPickup = items.filter(it => isItemCompleted(it.status) && !isItemDelivered(it.status)).length;
-  const inProgress = items.filter(it => !isItemCompleted(it.status) && !isItemCancelled(it.status)).length;
+  const dateFilteredItems = items.filter(it => matchesDateRange(it.received_at || it.created_at, startDate, endDate));
+  const totalItems = dateFilteredItems.length;
+  const deliveredTotal = dateFilteredItems.filter(it => isItemDelivered(it.status)).length;
+  const readyPickup = dateFilteredItems.filter(it => isItemCompleted(it.status) && !isItemDelivered(it.status)).length;
+  const inProgress = dateFilteredItems.filter(it => !isItemCompleted(it.status) && !isItemCancelled(it.status)).length;
 
   const totalRevenue = orders.reduce((acc, curr) => acc + (curr.total_amount || 0), 0);
   const paidRevenue = orders.reduce((acc, curr) => acc + (curr.paid_amount || 0), 0);
   const pendingRevenue = Math.max(0, totalRevenue - paidRevenue);
 
   // Filtered items list
-  const filteredItems = items.filter(it => {
+  const filteredItems = dateFilteredItems.filter(it => {
     const query = searchQuery.trim().toLowerCase();
     const matchesSearch = !query ||
       it.internal_identifier.toLowerCase().includes(query) ||
@@ -206,21 +269,124 @@ export default function DashboardPage() {
         </div>
 
         {/* Filter Buttons */}
-        <div className="p-3 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap gap-2">
-          {filterTabs.map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                statusFilter === tab.id
-                  ? 'bg-slate-900 text-white shadow-sm dark:bg-white dark:text-slate-900'
-                  : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-              }`}
-            >
-              {tab.label} ({tab.count})
-            </button>
-          ))}
+        <div className="p-3 border-b border-slate-100 dark:border-slate-800/80 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              {filterTabs.map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    hasManualFilterChangeRef.current = true;
+                    setStatusFilter(tab.id);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    statusFilter === tab.id
+                      ? 'bg-slate-900 text-white shadow-sm dark:bg-white dark:text-slate-900'
+                      : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {savedFeedback && (
+                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 px-2">
+                  Padrão salvo!
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleSaveDefaultFilter}
+                disabled={datePreset === 'CUSTOM'}
+                title={datePreset === 'CUSTOM' ? 'Escolha um período predefinido (Hoje, Ontem, Últimos 7 Dias, Este Mês ou Todo o Período) para salvar como padrão' : 'Abrir sempre a Visão Geral com este filtro e período'}
+                className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1.5 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              >
+                <BookmarkCheck className="w-3.5 h-3.5" />
+                <span>Salvar como meu padrão</span>
+              </Button>
+              {hasPersonalDefault && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleResetDefaultFilter}
+                  title="Voltar ao padrão definido pela empresa"
+                  className="h-8 px-2 text-[11px] font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-xl gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Padrão empresa</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/70">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 mr-1">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Período:</span>
+              </span>
+              {SHORT_DATE_PRESET_OPTIONS.map(opt => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => applyDatePreset(opt.value)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                    datePreset === opt.value
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500">De:</span>
+                <Input
+                  type="date"
+                  value={startDate}
+                  onChange={e => {
+                    hasManualFilterChangeRef.current = true;
+                    setStartDate(e.target.value);
+                    setDatePreset('CUSTOM');
+                  }}
+                  className="h-7 text-[11px] rounded-lg w-32"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500">Até:</span>
+                <Input
+                  type="date"
+                  value={endDate}
+                  onChange={e => {
+                    hasManualFilterChangeRef.current = true;
+                    setEndDate(e.target.value);
+                    setDatePreset('CUSTOM');
+                  }}
+                  className="h-7 text-[11px] rounded-lg w-32"
+                />
+              </div>
+              {(startDate || endDate) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => applyDatePreset('TODOS')}
+                  className="h-7 px-2 text-[11px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg"
+                >
+                  Limpar Data
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Table */}

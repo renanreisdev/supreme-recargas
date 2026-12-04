@@ -42,12 +42,31 @@ import {
   Database,
   Banknote,
   Wallet,
-  Wifi
+  Wifi,
+  Filter,
+  Calendar
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore, SYSTEM_MODULES, resolveReceiptCopyConfig, buildFullReceiptCopyConfig, buildCompactReceiptCopyConfig } from '@/lib/store';
+import {
+  DASHBOARD_STATUS_OPTIONS,
+  DashboardStatusFilter,
+  DEFAULT_SCREEN_FILTERS,
+  ENTRIES_STATUS_OPTIONS,
+  EntriesStatusFilter,
+  mergeScreenFilterDefaults,
+  REPORTS_DATE_PRESET_OPTIONS,
+  REPORTS_OPERATIONAL_STATUS_OPTIONS,
+  REPORTS_PAYMENT_STATUS_OPTIONS,
+  ReportsDatePreset,
+  ReportsOperationalStatusFilter,
+  ReportsPaymentStatusFilter,
+  ResolvedScreenFilters,
+  SHORT_DATE_PRESET_OPTIONS,
+  ShortDatePreset
+} from '@/lib/screen-filters';
 import { formatCurrency, getRoleBadgeConfig, cn, formatDateTime } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -285,6 +304,9 @@ function CompanySettingsContent() {
   const [externalPaymentMode, setExternalPaymentMode] = useState<boolean>(settings.external_payment_mode ?? false);
   const [serviceChangeMode, setServiceChangeMode] = useState<'REPLACE' | 'KEEP_CANCELLED'>(settings.service_change_mode || 'REPLACE');
   const [waiveVerificationIfRefilled, setWaiveVerificationIfRefilled] = useState<boolean>(settings.waive_verification_if_refilled ?? true);
+  const [defaultScreenFilters, setDefaultScreenFilters] = useState<ResolvedScreenFilters>(() =>
+    mergeScreenFilterDefaults(settings.default_screen_filters)
+  );
   const [policySaveSuccess, setPolicySaveSuccess] = useState(false);
 
   // Dedicated Thermal Printing State (Tab 5)
@@ -379,6 +401,7 @@ function CompanySettingsContent() {
     setExternalPaymentMode(sets.external_payment_mode ?? false);
     setServiceChangeMode(sets.service_change_mode || 'REPLACE');
     setWaiveVerificationIfRefilled(sets.waive_verification_if_refilled ?? true);
+    setDefaultScreenFilters(mergeScreenFilterDefaults(sets.default_screen_filters));
 
     // Printing Settings
     setPrinterPaperWidth(sets.printer_paper_width || '80mm');
@@ -500,7 +523,8 @@ function CompanySettingsContent() {
       default_cash_register_float: Math.max(0, parseFloat(defaultCashRegisterFloat) || 0),
       external_payment_mode: externalPaymentMode,
       service_change_mode: serviceChangeMode,
-      waive_verification_if_refilled: waiveVerificationIfRefilled
+      waive_verification_if_refilled: waiveVerificationIfRefilled,
+      default_screen_filters: defaultScreenFilters
     }, currentUser?.full_name || 'Administrador');
     setSettings(updated);
     setPolicySaveSuccess(true);
@@ -2254,6 +2278,222 @@ function CompanySettingsContent() {
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 💡 Para liberar ou bloquear qual técnico pode trocar serviços na bancada, acesse a aba <strong>Equipe &amp; Usuários → Permissões → Alterar / Trocar Serviços de Itens na OS &amp; Bancada</strong>.
               </p>
+            </div>
+
+            {/* Filtros Padrão ao Abrir as Telas (Data e Status) */}
+            <div className="p-4 bg-slate-50 dark:bg-slate-900/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Filter className="w-4 h-4 text-emerald-600" />
+                    <span>Filtros Padrão ao Abrir as Telas (Data e Status)</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Escolha com qual filtro de status e período cada tela abre por padrão para toda a empresa. Cada usuário também pode salvar sua preferência pessoal diretamente em cada tela pelo botão <strong>Salvar como meu padrão</strong>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDefaultScreenFilters(DEFAULT_SCREEN_FILTERS)}
+                  className="text-[11px] font-bold text-slate-500 hover:text-emerald-600 shrink-0 underline"
+                >
+                  Restaurar padrão do sistema
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                {/* Visão Geral (Dashboard) */}
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
+                  <div className="font-bold text-xs text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Visão Geral (Dashboard)</span>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Status inicial dos itens
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.dashboard.status}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          dashboard: {
+                            ...prev.dashboard,
+                            status: e.target.value as DashboardStatusFilter
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {DASHBOARD_STATUS_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Período inicial
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.dashboard.datePreset}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          dashboard: {
+                            ...prev.dashboard,
+                            datePreset: e.target.value as ShortDatePreset
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {SHORT_DATE_PRESET_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+
+                {/* Entradas / Ordens de Serviço */}
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
+                  <div className="font-bold text-xs text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <FileCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Entradas &amp; Ordens de Serviço</span>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Status inicial das OS
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.entradas.status}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          entradas: {
+                            ...prev.entradas,
+                            status: e.target.value as EntriesStatusFilter
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {ENTRIES_STATUS_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Período inicial
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.entradas.datePreset}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          entradas: {
+                            ...prev.entradas,
+                            datePreset: e.target.value as ShortDatePreset
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {SHORT_DATE_PRESET_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+
+                {/* Relatórios Financeiros */}
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
+                  <div className="font-bold text-xs text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Sliders className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Relatórios Financeiros</span>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Período inicial
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.relatorios.datePreset}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          relatorios: {
+                            ...prev.relatorios,
+                            datePreset: e.target.value as ReportsDatePreset
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {REPORTS_DATE_PRESET_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Status operacional padrão
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.relatorios.operationalStatus}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          relatorios: {
+                            ...prev.relatorios,
+                            operationalStatus: e.target.value as ReportsOperationalStatusFilter
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {REPORTS_OPERATIONAL_STATUS_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Status de pagamento padrão
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.relatorios.paymentStatus}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          relatorios: {
+                            ...prev.relatorios,
+                            paymentStatus: e.target.value as ReportsPaymentStatusFilter
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {REPORTS_PAYMENT_STATUS_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="flex justify-end pt-2">

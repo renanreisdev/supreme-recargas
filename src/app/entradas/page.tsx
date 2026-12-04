@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { 
   ClipboardList, 
@@ -15,14 +15,21 @@ import {
   QrCode,
   MessageCircle,
   Calendar,
-  StickyNote
+  StickyNote,
+  BookmarkCheck
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { ServiceOrder, CompanySettings } from '@/types';
-import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, matchesDateRange, toLocalDateYMD } from '@/lib/utils';
+import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, matchesDateRange } from '@/lib/utils';
+import {
+  computeDateRangeFromPreset,
+  EntriesStatusFilter,
+  SHORT_DATE_PRESET_OPTIONS,
+  ShortDatePreset
+} from '@/lib/screen-filters';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,7 +39,7 @@ import { DeliveryCheckoutModal } from '@/components/entradas/DeliveryCheckoutMod
 import { ReopenOrderModal } from '@/components/entradas/ReopenOrderModal';
 import { DeleteOrderModal } from '@/components/entradas/DeleteOrderModal';
 
-type EntriesDatePreset = 'TODOS' | 'HOJE' | 'ONTEM' | '7_DIAS' | 'ESTE_MES' | 'CUSTOM';
+type EntriesDatePreset = ShortDatePreset | 'CUSTOM';
 
 function EntriesListContent() {
   const searchParams = useSearchParams();
@@ -42,10 +49,17 @@ function EntriesListContent() {
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
   const [settings, setSettings] = useState<CompanySettings>(AppStore.getSettings(currentCompany.id));
   const [searchTerm, setSearchTerm] = useState(initialSearch);
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'READY' | 'DELIVERED' | 'PROCESSING'>('ALL');
-  const [datePreset, setDatePreset] = useState<EntriesDatePreset>('TODOS');
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
+  const initialEffective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
+  const initialRange = initialSearch ? { startDate: '', endDate: '' } : computeDateRangeFromPreset(initialEffective.datePreset);
+  const [statusFilter, setStatusFilter] = useState<EntriesStatusFilter>(initialSearch ? 'ALL' : initialEffective.status);
+  const [datePreset, setDatePreset] = useState<EntriesDatePreset>(initialSearch ? 'TODOS' : initialEffective.datePreset);
+  const [startDate, setStartDate] = useState<string>(initialRange.startDate);
+  const [endDate, setEndDate] = useState<string>(initialRange.endDate);
+  const [hasPersonalDefault, setHasPersonalDefault] = useState<boolean>(() =>
+    Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).entradas)
+  );
+  const [savedFeedback, setSavedFeedback] = useState(false);
+  const hasManualFilterChangeRef = useRef(false);
   
   // Modal selection states
   const [selectedOrderForDelivery, setSelectedOrderForDelivery] = useState<ServiceOrder | null>(null);
@@ -67,14 +81,24 @@ function EntriesListContent() {
     const sets = AppStore.getSettings(currentCompany.id);
     setOrders(data);
     setSettings(sets);
+    setHasPersonalDefault(Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).entradas));
+    if (!hasManualFilterChangeRef.current && !initialSearch) {
+      const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
+      const range = computeDateRangeFromPreset(effective.datePreset);
+      setStatusFilter(effective.status);
+      setDatePreset(effective.datePreset);
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+    }
   };
 
   useEffect(() => {
+    hasManualFilterChangeRef.current = false;
     loadData();
     const handleUpdate = () => loadData();
     window.addEventListener('supreme_store_updated', handleUpdate);
     return () => window.removeEventListener('supreme_store_updated', handleUpdate);
-  }, [currentCompany.id]);
+  }, [currentCompany.id, currentUser?.id]);
 
   useEffect(() => {
     if (initialSearch) {
@@ -136,32 +160,35 @@ function EntriesListContent() {
   };
 
   const applyDatePreset = (preset: EntriesDatePreset) => {
+    hasManualFilterChangeRef.current = true;
     setDatePreset(preset);
-    const today = new Date();
-    if (preset === 'TODOS') {
-      setStartDate('');
-      setEndDate('');
-    } else if (preset === 'HOJE') {
-      const d = toLocalDateYMD(today);
-      setStartDate(d);
-      setEndDate(d);
-    } else if (preset === 'ONTEM') {
-      const yesterday = new Date();
-      yesterday.setDate(yesterday.getDate() - 1);
-      const d = toLocalDateYMD(yesterday);
-      setStartDate(d);
-      setEndDate(d);
-    } else if (preset === '7_DIAS') {
-      const past7 = new Date();
-      past7.setDate(past7.getDate() - 7);
-      setStartDate(toLocalDateYMD(past7));
-      setEndDate(toLocalDateYMD(today));
-    } else if (preset === 'ESTE_MES') {
-      const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
-      const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-      setStartDate(toLocalDateYMD(firstDay));
-      setEndDate(toLocalDateYMD(lastDay));
-    }
+    const range = computeDateRangeFromPreset(preset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
+
+  const handleSaveDefaultFilter = () => {
+    if (!currentUser?.id || datePreset === 'CUSTOM') return;
+    AppStore.saveUserScreenFilterPreference(currentCompany.id, currentUser.id, 'entradas', {
+      status: statusFilter,
+      datePreset
+    });
+    setHasPersonalDefault(true);
+    setSavedFeedback(true);
+    setTimeout(() => setSavedFeedback(false), 2500);
+  };
+
+  const handleResetDefaultFilter = () => {
+    if (!currentUser?.id) return;
+    AppStore.clearUserScreenFilterPreference(currentCompany.id, currentUser.id, 'entradas');
+    setHasPersonalDefault(false);
+    hasManualFilterChangeRef.current = false;
+    const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser.id).entradas;
+    const range = computeDateRangeFromPreset(effective.datePreset);
+    setStatusFilter(effective.status);
+    setDatePreset(effective.datePreset);
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
   };
 
   // Filter Orders
@@ -236,7 +263,10 @@ function EntriesListContent() {
         <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/60 p-1 rounded-xl border border-slate-200 dark:border-slate-800 w-full sm:w-auto">
           <button
             type="button"
-            onClick={() => setStatusFilter('ALL')}
+            onClick={() => {
+              hasManualFilterChangeRef.current = true;
+              setStatusFilter('ALL');
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               statusFilter === 'ALL' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
@@ -245,7 +275,10 @@ function EntriesListContent() {
           </button>
           <button
             type="button"
-            onClick={() => setStatusFilter('PROCESSING')}
+            onClick={() => {
+              hasManualFilterChangeRef.current = true;
+              setStatusFilter('PROCESSING');
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               statusFilter === 'PROCESSING' ? 'bg-white dark:bg-slate-900 text-amber-600 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
@@ -254,7 +287,10 @@ function EntriesListContent() {
           </button>
           <button
             type="button"
-            onClick={() => setStatusFilter('READY')}
+            onClick={() => {
+              hasManualFilterChangeRef.current = true;
+              setStatusFilter('READY');
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               statusFilter === 'READY' ? 'bg-white dark:bg-slate-900 text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
@@ -263,7 +299,10 @@ function EntriesListContent() {
           </button>
           <button
             type="button"
-            onClick={() => setStatusFilter('DELIVERED')}
+            onClick={() => {
+              hasManualFilterChangeRef.current = true;
+              setStatusFilter('DELIVERED');
+            }}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               statusFilter === 'DELIVERED' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
@@ -291,26 +330,18 @@ function EntriesListContent() {
               <Calendar className="w-3.5 h-3.5 text-emerald-600" />
               <span>Data de Abertura:</span>
             </span>
-            {(['TODOS', 'HOJE', 'ONTEM', '7_DIAS', 'ESTE_MES'] as EntriesDatePreset[]).map(preset => (
+            {SHORT_DATE_PRESET_OPTIONS.map(opt => (
               <button
-                key={preset}
+                key={opt.value}
                 type="button"
-                onClick={() => applyDatePreset(preset)}
+                onClick={() => applyDatePreset(opt.value)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
-                  datePreset === preset
+                  datePreset === opt.value
                     ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
-                {preset === 'TODOS'
-                  ? 'Todo o Período'
-                  : preset === 'HOJE'
-                    ? 'Hoje'
-                    : preset === 'ONTEM'
-                      ? 'Ontem'
-                      : preset === '7_DIAS'
-                        ? 'Últimos 7 Dias'
-                        : 'Este Mês'}
+                {opt.label}
               </button>
             ))}
           </div>
@@ -322,6 +353,7 @@ function EntriesListContent() {
                 type="date"
                 value={startDate}
                 onChange={e => {
+                  hasManualFilterChangeRef.current = true;
                   setStartDate(e.target.value);
                   setDatePreset('CUSTOM');
                 }}
@@ -334,6 +366,7 @@ function EntriesListContent() {
                 type="date"
                 value={endDate}
                 onChange={e => {
+                  hasManualFilterChangeRef.current = true;
                   setEndDate(e.target.value);
                   setDatePreset('CUSTOM');
                 }}
@@ -355,6 +388,36 @@ function EntriesListContent() {
               <Badge className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
                 Exibindo {filteredOrders.length} de {orders.length}
               </Badge>
+            )}
+            {savedFeedback && (
+              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                Padrão salvo!
+              </span>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleSaveDefaultFilter}
+              disabled={datePreset === 'CUSTOM'}
+              title={datePreset === 'CUSTOM' ? 'Selecione um período predefinido para salvar como padrão' : 'Abrir sempre Entradas com este filtro de status e período'}
+              className="h-8 px-2.5 text-[11px] font-bold rounded-xl gap-1.5 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+            >
+              <BookmarkCheck className="w-3.5 h-3.5" />
+              <span>Salvar como meu padrão</span>
+            </Button>
+            {hasPersonalDefault && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleResetDefaultFilter}
+                title="Voltar ao padrão definido pela empresa"
+                className="h-8 px-2 text-[11px] font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-xl gap-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Padrão empresa</span>
+              </Button>
             )}
           </div>
         </div>
