@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Wrench, 
   Search, 
@@ -29,7 +29,11 @@ import {
   Image as ImageIcon,
   ThumbsUp,
   ThumbsDown,
-  StickyNote
+  StickyNote,
+  Volume2,
+  VolumeX,
+  Keyboard,
+  Bell
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -39,6 +43,18 @@ import {
   normalizeTechnicalVerdicts,
   shouldWaiveChargeForVerdict
 } from '@/lib/verdicts';
+import {
+  DEFAULT_KANBAN_ALERT_SETTINGS,
+  KANBAN_SOUND_OPTIONS,
+  KanbanAlertSettings,
+  KanbanSoundType,
+  detectNewIncomingOrders,
+  loadKanbanAlertSettings,
+  playKanbanAlertSound,
+  resolveVerdictKeyboardShortcut,
+  saveKanbanAlertSettings,
+  unlockKanbanAudioContext
+} from '@/lib/kanban-alerts';
 import {
   ServiceOrderItem,
   WorkflowState,
@@ -200,6 +216,18 @@ export default function TechnicianWorkbenchPage() {
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
   const [dragOverColumnCode, setDragOverColumnCode] = useState<string | null>(null);
 
+  // Incoming OS Sound Alert State & Refs
+  const [alertSettings, setAlertSettings] = useState<KanbanAlertSettings>(() =>
+    loadKanbanAlertSettings(currentCompany.id, currentUser?.id)
+  );
+  const [showAlertPopover, setShowAlertPopover] = useState(false);
+  const [newlyArrivedOrderIds, setNewlyArrivedOrderIds] = useState<Set<string>>(new Set());
+  const alertPopoverRef = useRef<HTMLDivElement | null>(null);
+  const alertSettingsRef = useRef<KanbanAlertSettings>(DEFAULT_KANBAN_ALERT_SETTINGS);
+  const knownOrderIdsRef = useRef<Set<string> | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const techFormRef = useRef<HTMLFormElement | null>(null);
+
   const canEditTech = hasPermission('update_tech_status') || hasPermission('technical_update') || currentUser?.role === 'ADMINISTRADOR';
   const canManageKanban = hasPermission('customize_kanban') || currentUser?.role === 'ADMINISTRADOR';
   const canChangeTechnician = hasPermission('change_assigned_technician') || currentUser?.role === 'ADMINISTRADOR';
@@ -207,12 +235,68 @@ export default function TechnicianWorkbenchPage() {
   const canEditOtherTechOrder = hasPermission('edit_other_technician_orders') || currentUser?.role === 'ADMINISTRADOR';
   const canAdjustItemServices = hasPermission('adjust_item_services') || currentUser?.role === 'ADMINISTRADOR';
 
-  const loadData = () => {
+  const resolveVerdictsForItem = (item: ServiceOrderItem | null, catList: ItemCategory[] = categories): TechnicalVerdictOption[] => {
+    if (!item) return [];
+    const cat = catList.find(c => c.id === item.category_id || c.id === item.model?.category_id);
+    const isScaleInspection = cat?.inspection_type === 'SCALE';
+    const customVerdicts = normalizeTechnicalVerdicts(cat?.technical_verdicts);
+    return customVerdicts.length > 0
+      ? customVerdicts
+      : isScaleInspection
+        ? DEFAULT_CARTRIDGE_VERDICTS
+        : DEFAULT_WORKBENCH_VERDICTS;
+  };
+
+  const updateAlertSettings = (patch: Partial<KanbanAlertSettings>, previewSound = false) => {
+    const next = saveKanbanAlertSettings(
+      currentCompany.id,
+      { ...alertSettingsRef.current, ...patch },
+      currentUser?.id
+    );
+    alertSettingsRef.current = next;
+    setAlertSettings(next);
+    if (previewSound && next.enabled && next.volume > 0) {
+      unlockKanbanAudioContext();
+      playKanbanAlertSound(next);
+    }
+  };
+
+  useEffect(() => {
+    alertSettingsRef.current = alertSettings;
+  }, [alertSettings]);
+
+  const loadData = (isInitialSeed = false) => {
     const allItems = AppStore.getCartridges(currentCompany.id);
     const states = AppStore.getWorkflowStates(currentCompany.id);
     const cats = AppStore.getCategories(currentCompany.id);
     const stt = AppStore.getSettings(currentCompany.id);
-    const usrs = AppStore.getUsers(currentCompany.id);
+
+    const currentOrderIds = new Set(allItems.map(it => it.service_order_id).filter(Boolean));
+    if (isInitialSeed || knownOrderIdsRef.current === null) {
+      knownOrderIdsRef.current = currentOrderIds;
+    } else {
+      const incoming = detectNewIncomingOrders(knownOrderIdsRef.current, allItems);
+      for (const id of currentOrderIds) {
+        knownOrderIdsRef.current.add(id);
+      }
+      if (incoming.length > 0) {
+        playKanbanAlertSound(alertSettingsRef.current);
+        if (incoming.length === 1) {
+          toast.info(`Nova OS na Bancada: #${incoming[0].orderNumber} — ${incoming[0].customerName} (${incoming[0].firstModelName})`);
+        } else {
+          toast.info(`${incoming.length} novas OS entraram na Bancada!`);
+        }
+        setNewlyArrivedOrderIds(prev => {
+          const next = new Set(prev);
+          for (const inc of incoming) next.add(inc.orderId);
+          return next;
+        });
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => {
+          setNewlyArrivedOrderIds(new Set());
+        }, 10000);
+      }
+    }
 
     setItems(allItems);
     setWorkflowStates(states);
@@ -222,11 +306,115 @@ export default function TechnicianWorkbenchPage() {
   };
 
   useEffect(() => {
-    loadData();
-    const handleUpdate = () => loadData();
+    const loadedAlerts = loadKanbanAlertSettings(currentCompany.id, currentUser?.id);
+    alertSettingsRef.current = loadedAlerts;
+    setAlertSettings(loadedAlerts);
+    knownOrderIdsRef.current = null;
+    loadData(true);
+    const handleUpdate = () => loadData(false);
     window.addEventListener('supreme_store_updated', handleUpdate);
-    return () => window.removeEventListener('supreme_store_updated', handleUpdate);
-  }, [currentCompany.id]);
+    return () => {
+      window.removeEventListener('supreme_store_updated', handleUpdate);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, [currentCompany.id, currentUser?.id]);
+
+  // Unlock Web Audio API on first user gesture on Kanban screen
+  useEffect(() => {
+    const unlock = () => unlockKanbanAudioContext();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Close sound alert popover when clicking outside
+  useEffect(() => {
+    if (!showAlertPopover) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (alertPopoverRef.current && !alertPopoverRef.current.contains(e.target as Node)) {
+        setShowAlertPopover(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [showAlertPopover]);
+
+  // Keyboard shortcuts for fast verdict switching inside the open OS modal
+  useEffect(() => {
+    if (!selectedItem || dialogModal) return;
+    const isOtherTech = Boolean(selectedItem.assigned_technician_id && currentUser?.id && selectedItem.assigned_technician_id !== currentUser.id);
+    const isReadOnly = isOtherTech && !canEditOtherTechOrder;
+    const activeVerdicts = resolveVerdictsForItem(selectedItem);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase() || '';
+      const isTypingTarget =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      const action = resolveVerdictKeyboardShortcut({
+        key: e.key,
+        code: e.code,
+        altKey: e.altKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        isTypingTarget,
+        verdictCount: activeVerdicts.length
+      });
+
+      if (!action) return;
+
+      if (action.type === 'CLOSE') {
+        e.preventDefault();
+        if (lightboxPhotoUrl) {
+          setLightboxPhotoUrl(null);
+        } else {
+          setSelectedItem(null);
+        }
+        return;
+      }
+
+      if (isReadOnly) return;
+
+      if (action.type === 'SAVE') {
+        e.preventDefault();
+        techFormRef.current?.requestSubmit();
+        return;
+      }
+
+      if (action.type === 'SELECT_INDEX') {
+        const chosen = activeVerdicts[action.index];
+        if (!chosen) return;
+        e.preventDefault();
+        setResultCode(chosen.label);
+        toast.info(`Parecer [${action.index + 1}]: ${chosen.label}${chosen.waive_charge ? ' (R$ 0,00)' : ''}`);
+        return;
+      }
+
+      if (action.type === 'CYCLE' && activeVerdicts.length > 0) {
+        e.preventDefault();
+        const currIdx = activeVerdicts.findIndex(v => v.label === resultCode);
+        const nextIdx =
+          currIdx === -1
+            ? 0
+            : (currIdx + action.delta + activeVerdicts.length) % activeVerdicts.length;
+        const chosen = activeVerdicts[nextIdx];
+        if (chosen) {
+          setResultCode(chosen.label);
+          toast.info(`Parecer [${nextIdx + 1}]: ${chosen.label}${chosen.waive_charge ? ' (R$ 0,00)' : ''}`);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedItem, dialogModal, lightboxPhotoUrl, resultCode, categories, currentUser?.id, canEditOtherTechOrder]);
 
   if (!currentUser) return null;
 
@@ -866,6 +1054,113 @@ export default function TechnicianWorkbenchPage() {
             </Select>
           </div>
 
+          {/* Alert Sound Config Popover (all workbench users) */}
+          <div ref={alertPopoverRef} className="relative">
+            <Button
+              type="button"
+              onClick={() => {
+                unlockKanbanAudioContext();
+                setShowAlertPopover(v => !v);
+              }}
+              variant="outline"
+              className={`h-10 px-3 text-xs font-bold rounded-xl gap-1.5 shrink-0 transition-colors ${
+                alertSettings.enabled && alertSettings.volume > 0
+                  ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-950/30 hover:bg-emerald-100/70'
+                  : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+              }`}
+              title="Configurar alerta sonoro quando entrar nova OS no Kanban"
+            >
+              {alertSettings.enabled && alertSettings.volume > 0 ? (
+                <Volume2 className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              <span>
+                {alertSettings.enabled && alertSettings.volume > 0
+                  ? `Alerta (${alertSettings.volume}%)`
+                  : 'Alerta Mudo'}
+              </span>
+            </Button>
+
+            {showAlertPopover && (
+              <div className="absolute right-0 top-full mt-2 w-72 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl z-40 space-y-3.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                    <Bell className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Alerta de Nova OS</span>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-bold">
+                    <input
+                      type="checkbox"
+                      checked={alertSettings.enabled}
+                      onChange={e => updateAlertSettings({ enabled: e.target.checked }, e.target.checked)}
+                      className="w-3.5 h-3.5 rounded text-emerald-600"
+                    />
+                    <span className={alertSettings.enabled ? 'text-emerald-600' : 'text-slate-400'}>
+                      {alertSettings.enabled ? 'Ativado' : 'Desativado'}
+                    </span>
+                  </label>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                    Tipo do Som
+                  </label>
+                  <Select
+                    value={alertSettings.soundType}
+                    onChange={e => updateAlertSettings({ soundType: e.target.value as KanbanSoundType }, true)}
+                    className="h-9 text-xs rounded-xl"
+                  >
+                    {KANBAN_SOUND_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    <span>Altura / Volume</span>
+                    <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                      {alertSettings.volume}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={alertSettings.volume}
+                      onChange={e => updateAlertSettings({ volume: Number(e.target.value), enabled: Number(e.target.value) > 0 })}
+                      className="w-full accent-emerald-600 cursor-pointer"
+                    />
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    unlockKanbanAudioContext();
+                    playKanbanAlertSound({
+                      ...alertSettings,
+                      enabled: true,
+                      volume: Math.max(alertSettings.volume, 25)
+                    });
+                  }}
+                  className="w-full h-8 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl gap-1.5"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Testar Som</span>
+                </Button>
+              </div>
+            )}
+          </div>
+
           {canManageKanban && (
             <Button
               onClick={() => setShowWorkflowModal(true)}
@@ -928,6 +1223,7 @@ export default function TechnicianWorkbenchPage() {
                     const outW = item.custom_field_values?.output_weight_grams;
                     const diffW = (outW !== undefined && inW !== undefined) ? (outW - inW).toFixed(1) : null;
                     const isBeingDragged = draggedItemId === item.id;
+                    const isNewlyArrived = newlyArrivedOrderIds.has(item.service_order_id);
                     const displayModelName = settings.item_description_display_mode === 'FULL'
                       ? (item.model?.description || item.model?.name || 'Modelo não especificado')
                       : (item.model?.name || 'Modelo não especificado');
@@ -943,6 +1239,8 @@ export default function TechnicianWorkbenchPage() {
                           canEditTech ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
                         } ${
                           isBeingDragged ? 'opacity-40 scale-95 border-dashed border-emerald-500 ring-2 ring-emerald-500/30' : ''
+                        } ${
+                          isNewlyArrived ? 'ring-2 ring-emerald-500 border-emerald-400 shadow-md shadow-emerald-500/15' : ''
                         }`}
                       >
                         {/* OS Header & Identifier */}
@@ -952,8 +1250,13 @@ export default function TechnicianWorkbenchPage() {
                               <GripVertical className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-emerald-500 shrink-0 mt-0.5 transition-colors" />
                             )}
                             <div className="overflow-hidden">
-                              <span className="text-[10px] font-mono font-bold text-slate-400 block">
-                                OS #{item.order_number || '2026-000000'}
+                              <span className="text-[10px] font-mono font-bold text-slate-400 flex items-center gap-1.5">
+                                <span>OS #{item.order_number || '2026-000000'}</span>
+                                {isNewlyArrived && (
+                                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white font-sans text-[9px] font-bold">
+                                    Nova
+                                  </span>
+                                )}
                               </span>
                               <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 transition-colors truncate" title={displayModelName}>
                                 {displayModelName}
@@ -1161,7 +1464,7 @@ export default function TechnicianWorkbenchPage() {
                 </button>
               </div>
 
-              <form onSubmit={handleSaveTechUpdate} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              <form ref={techFormRef} onSubmit={handleSaveTechUpdate} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
                 {/* Read-Only Notice if assigned to another technician */}
                 {isReadOnlyMode && (
                   <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2.5">
@@ -1325,11 +1628,22 @@ export default function TechnicianWorkbenchPage() {
 
                 {/* Result Code & Notes */}
                 <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                        Parecer Técnico / Resultado:
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                          Parecer Técnico / Resultado:
+                        </label>
+                        {!isReadOnlyMode && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400"
+                            title="Teclas 1 a 9 (ou Alt+1 a Alt+9 enquanto digita), Alt+↑/↓ para alternar e Ctrl+Enter para salvar"
+                          >
+                            <Keyboard className="w-3 h-3 text-emerald-600" />
+                            <span>1–9 / Alt+1–9</span>
+                          </span>
+                        )}
+                      </div>
                       <Select
                         value={resultCode}
                         onChange={e => setResultCode(e.target.value)}
@@ -1338,7 +1652,7 @@ export default function TechnicianWorkbenchPage() {
                       >
                         {availableVerdicts.map((verdict, vIdx) => (
                           <option key={vIdx} value={verdict.label}>
-                            {verdict.label}{verdict.waive_charge ? ' — Não cobrar (R$ 0,00)' : ''}
+                            {vIdx < 9 ? `[${vIdx + 1}] ` : ''}{verdict.label}{verdict.waive_charge ? ' — Não cobrar (R$ 0,00)' : ''}
                           </option>
                         ))}
                         {hasMissingResultCode && (
@@ -1360,6 +1674,48 @@ export default function TechnicianWorkbenchPage() {
                       />
                     </div>
                   </div>
+
+                  {!isReadOnlyMode && availableVerdicts.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {availableVerdicts.slice(0, 9).map((verdict, vIdx) => {
+                        const isSelected = verdict.label === resultCode;
+                        return (
+                          <button
+                            key={verdict.label}
+                            type="button"
+                            onClick={() => setResultCode(verdict.label)}
+                            title={`Atalho: tecla ${vIdx + 1} ou Alt+${vIdx + 1}`}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                              isSelected
+                                ? verdict.waive_charge
+                                  ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                  : 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                            }`}
+                          >
+                            <kbd
+                              className={`px-1 py-0.2 rounded text-[9px] font-mono font-extrabold ${
+                                isSelected
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {vIdx + 1}
+                            </kbd>
+                            <span className="truncate max-w-[180px]">{verdict.label}</span>
+                            {verdict.waive_charge && (
+                              <span className={`text-[9px] font-extrabold ${isSelected ? 'text-amber-100' : 'text-amber-600 dark:text-amber-400'}`}>
+                                R$ 0
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                      <span className="text-[10px] text-slate-400 ml-auto hidden sm:inline">
+                        Alt+↑/↓ alterna • Ctrl+Enter salva
+                      </span>
+                    </div>
+                  )}
 
                   {selectedVerdictMeta?.waive_charge && (
                     <div className="p-2.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
