@@ -1,25 +1,28 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { 
-  CheckCircle, 
-  X, 
-  Trash2, 
-  AlertTriangle, 
+import {
+  CheckCircle,
+  X,
+  Trash2,
+  AlertTriangle,
   CheckCircle2,
   Gift,
   Wrench,
   Banknote,
   PlusCircle,
-  StickyNote
+  StickyNote,
+  Package
 } from 'lucide-react';
 import { ServiceOrder, PaymentMethod, Profile, Company } from '@/types';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, getStatusBadgeConfig } from '@/lib/utils';
+import { buildDeliveryOrderBreakdown, extractShortVerdictLabel } from '@/lib/delivery-summary';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
+import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
 import { toast } from '@/lib/toast';
@@ -37,6 +40,16 @@ export interface DeliveryCheckoutModalProps {
   printDeliveryCopies?: number;
   company?: Company;
 }
+
+const STAGE_PILL_CLASSES: Record<string, string> = {
+  emerald: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/60',
+  rose: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/60',
+  amber: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60',
+  purple: 'bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800/60',
+  blue: 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/60',
+  teal: 'bg-teal-100 text-teal-800 border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800/60',
+  slate: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+};
 
 export function DeliveryCheckoutModal({
   order,
@@ -59,6 +72,7 @@ export function DeliveryCheckoutModal({
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [extraSurcharge, setExtraSurcharge] = useState<number>(0);
   const [extraSurchargeLabel, setExtraSurchargeLabel] = useState('');
+  const [showExtraSurchargeBox, setShowExtraSurchargeBox] = useState(false);
   const [useExternalPayment, setUseExternalPayment] = useState(false);
   const [showServicesAdjuster, setShowServicesAdjuster] = useState(false);
   const [refundMethod, setRefundMethod] = useState<PaymentMethod>('DINHEIRO');
@@ -79,6 +93,7 @@ export function DeliveryCheckoutModal({
       setDeliveryNotes('');
       setExtraSurcharge(0);
       setExtraSurchargeLabel('');
+      setShowExtraSurchargeBox(false);
       setUseExternalPayment(Boolean(AppStore.getSettings(order.tenant_id).external_payment_mode));
       setShowServicesAdjuster(false);
       setRefundMethod('DINHEIRO');
@@ -103,24 +118,10 @@ export function DeliveryCheckoutModal({
   const externalPaymentEnabled = Boolean(companySettings.external_payment_mode);
 
   const catalogServices = AppStore.getServices(currentOrder.tenant_id);
-  const courtesyEligibleServices = (currentOrder.items || []).flatMap(item =>
-    (item.services || [])
-      .filter(srv => srv.status !== 'CANCELADO')
-      .map(srv => {
-        const srvDef = catalogServices.find(c => c.id === srv.service_id);
-        const isCourtesy = Boolean(srv.is_courtesy || srv.field_data?.is_courtesy);
-        const isEligible = Boolean(srvDef?.allow_courtesy) || isCourtesy;
-        return isEligible
-          ? {
-              itemName: item.model?.name || item.internal_identifier || 'Item',
-              service: srv,
-              isCourtesy
-            }
-          : null;
-      })
-      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-  );
+  const workflowStates = AppStore.getWorkflowStates(currentOrder.tenant_id);
+  const breakdown = buildDeliveryOrderBreakdown(currentOrder, catalogServices, workflowStates);
 
+  const orderStatusBadge = getStatusBadgeConfig(currentOrder.status);
   const safeExtraSurcharge = Math.max(0, Number(extraSurcharge) || 0);
   const effectiveTotal = Math.max(0, (Number(currentOrder.total_amount) || 0) + safeExtraSurcharge);
   const paidAlready = Number(currentOrder.paid_amount) || 0;
@@ -395,394 +396,521 @@ export function DeliveryCheckoutModal({
     });
   };
 
+  const existingSurcharge = Number(currentOrder.surcharge_amount) || 0;
+  const totalSurchargeCombined = existingSurcharge + safeExtraSurcharge;
+
   return (
     <>
       {dialogModal && <DialogModal {...dialogModal} />}
 
-      {/* Main Delivery Modal */}
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in-0 duration-150">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-lg w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div>
-              <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
-                <CheckCircle className="w-5 h-5 text-emerald-600" />
-                <span>Entrega & Baixa de Ordem de Serviço</span>
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                OS #{currentOrder.order_number} • Cliente: {currentOrder.customer?.name}
+      {/* Main Delivery Modal — Version 1 Two-Column Split Checkout */}
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-sm animate-in fade-in-0 duration-150">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+          {/* Fixed Header */}
+          <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
+                <h3 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white tracking-tight">
+                  Entrega &amp; Baixa da OS #{currentOrder.order_number}
+                </h3>
+                <Badge className={`${orderStatusBadge.className} text-[10px] font-bold px-2 py-0.5`}>
+                  {orderStatusBadge.label}
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                Cliente: <strong className="text-slate-700 dark:text-slate-200">{currentOrder.customer?.name || 'Cliente'}</strong>
+                {currentOrder.customer?.phone ? ` • ${currentOrder.customer.phone}` : ''}
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              aria-label="Fechar janela de baixa"
+              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
 
-          <form onSubmit={handleRegisterDelivery} className="space-y-4">
-            {/* Order Observations (e.g. delivery address, urgency) */}
-            {currentOrder.notes?.trim() && (
-              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
-                <StickyNote className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="font-bold text-[11px] uppercase tracking-wide text-amber-800 dark:text-amber-300">
-                    Observações da Comanda
-                  </div>
-                  <p className="text-xs whitespace-pre-line break-words mt-0.5 leading-snug">
+          <form onSubmit={handleRegisterDelivery} className="flex flex-col flex-1 min-h-0">
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Prominent Order Observations Banner */}
+              {currentOrder.notes?.trim() && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-800/70 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2.5">
+                  <StickyNote className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <p className="whitespace-pre-line break-words leading-snug">
+                    <strong className="font-bold text-amber-900 dark:text-amber-300">Obs. da Comanda:</strong>{' '}
                     {currentOrder.notes.trim()}
                   </p>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Adjust Item Services Section (configurable by permission) */}
-            {canAdjustItemServices && (currentOrder.items || []).length > 0 && (
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                    <Wrench className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Ajustar Serviços dos Itens (Recarga ↔ Verificação)</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowServicesAdjuster(v => !v)}
-                    className="text-[11px] font-bold text-emerald-600 hover:underline"
-                  >
-                    {showServicesAdjuster ? 'Ocultar' : 'Editar Serviços'}
-                  </button>
-                </div>
-
-                {showServicesAdjuster && (
-                  <div className="space-y-2.5">
-                    {(currentOrder.items || []).map(item => (
-                      <div key={item.id} className="space-y-1">
-                        <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 px-1">
-                          {item.model?.name || 'Item'} {item.internal_identifier ? `(${item.internal_identifier})` : ''}
-                        </div>
-                        <ItemServicesPanel
-                          orderId={currentOrder.id}
-                          item={item}
-                          tenantId={currentOrder.tenant_id}
-                          canAdjust={canAdjustItemServices}
-                          currentUserName={currentUser?.full_name || 'Atendente'}
-                          technicianId={item.assigned_technician_id}
-                          onUpdated={({ order: updatedOrder }) => handleOrderAdjustedInModal(updatedOrder)}
-                        />
+              {/* Overpayment Refund Box (when customer prepaid more than new OS total) */}
+              {overpaymentAmount > 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2.5">
+                  <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-extrabold">
+                        Devolução / Crédito ao Cliente: {formatCurrency(overpaymentAmount)}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Overpayment Refund Box (when customer prepaid more than new OS total) */}
-            {overpaymentAmount > 0 && (
-              <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2.5">
-                <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="font-extrabold">
-                      Devolução / Crédito ao Cliente: {formatCurrency(overpaymentAmount)}
+                      <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                        O cliente já pagou {formatCurrency(currentOrder.paid_amount)} adiantado, mas após os ajustes o total ficou em {formatCurrency(currentOrder.total_amount)}.
+                      </p>
                     </div>
-                    <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
-                      O cliente já pagou {formatCurrency(currentOrder.paid_amount)} adiantado, mas após os ajustes o total ficou em {formatCurrency(currentOrder.total_amount)}.
-                    </p>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select
-                    value={refundMethod}
-                    onChange={e => setRefundMethod(e.target.value as PaymentMethod)}
-                    className="h-8 text-xs rounded-xl w-36 bg-white dark:bg-slate-900"
-                  >
-                    <option value="DINHEIRO">Dinheiro</option>
-                    <option value="PIX">PIX</option>
-                  </Select>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleRegisterOverpaymentRefund}
-                    className="h-8 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs gap-1.5"
-                  >
-                    <Banknote className="w-3.5 h-3.5" />
-                    <span>Registrar Devolução no Caixa ({formatCurrency(overpaymentAmount)})</span>
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {/* Courtesy Toggle Box (only when order contains services with allow_courtesy enabled) */}
-            {courtesyEligibleServices.length > 0 && (
-              <div className="p-3.5 bg-amber-50/70 dark:bg-amber-950/25 rounded-2xl border border-amber-200/80 dark:border-amber-900/50 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
-                    <Gift className="w-4 h-4 text-amber-600" />
-                    <span>Cortesia de Serviços na Venda</span>
-                  </span>
-                  <span className="text-[10px] text-amber-700 dark:text-amber-400 font-semibold">
-                    Habilitado no cadastro do serviço
-                  </span>
-                </div>
-                <div className="space-y-1.5">
-                  {courtesyEligibleServices.map(({ itemName, service, isCourtesy }) => (
-                    <div
-                      key={service.id}
-                      className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white/90 dark:bg-slate-900/80 border border-amber-200/60 dark:border-amber-800/40 text-xs"
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      value={refundMethod}
+                      onChange={e => setRefundMethod(e.target.value as PaymentMethod)}
+                      className="h-8 text-xs rounded-xl w-36 bg-white dark:bg-slate-900"
                     >
-                      <div className="min-w-0">
-                        <div className="font-bold text-slate-800 dark:text-slate-100 truncate">
-                          {service.service_name || 'Serviço'}
-                        </div>
-                        <div className="text-[10px] text-slate-500 truncate">
-                          Item: {itemName} • Padrão: {formatCurrency(service.unit_price)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleCourtesyInModal(service.id, !isCourtesy)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border shrink-0 transition-colors flex items-center gap-1 ${
-                          isCourtesy
-                            ? 'bg-amber-600 text-white border-amber-600 hover:bg-amber-700'
-                            : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                        }`}
-                      >
-                        <Gift className="w-3 h-3" />
-                        <span>{isCourtesy ? 'Cortesia (R$ 0,00)' : 'Aplicar Cortesia'}</span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-            {/* Receiver Info */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center mb-1">
-                  <span>Nome do Recebedor</span>
-                  <span className="text-red-500 font-bold ml-1">*</span>
-                </label>
-                <Input
-                  required
-                  placeholder="Quem está retirando..."
-                  value={receiverName}
-                  onChange={e => setReceiverName(e.target.value)}
-                  className="h-10 text-xs rounded-xl"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                  Relação c/ Cliente:
-                </label>
-                <Select
-                  value={receiverRelation}
-                  onChange={e => setReceiverRelation(e.target.value)}
-                  className="h-10 text-xs rounded-xl"
-                >
-                  <option value="Próprio Cliente">Próprio Cliente</option>
-                  <option value="Funcionário / Portador">Funcionário / Portador</option>
-                  <option value="Familiar">Familiar</option>
-                  <option value="Outro">Outro</option>
-                </Select>
-              </div>
-            </div>
-
-            {/* Extra Charge / Surcharge Box */}
-            <div className="p-3.5 bg-slate-50/80 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
-                    <PlusCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                    <span>Valor Extra / Taxa (Opcional)</span>
-                  </div>
-                  {(currentOrder.surcharge_amount || 0) > 0 && (
-                    <span className="inline-block mt-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
-                      Já incluso na OS: + {formatCurrency(currentOrder.surcharge_amount)}
-                    </span>
-                  )}
-                </div>
-                <div className="w-28 shrink-0">
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="R$ 0,00"
-                    value={extraSurcharge || ''}
-                    onChange={e => handleExtraSurchargeChange(e.target.value)}
-                    className="h-9 text-xs rounded-xl text-right font-bold bg-white dark:bg-slate-900"
-                  />
-                </div>
-              </div>
-
-              {safeExtraSurcharge > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <Input
-                    placeholder="Descrição (ex: Taxa de entrega, motoboy...)"
-                    value={extraSurchargeLabel}
-                    onChange={e => setExtraSurchargeLabel(e.target.value)}
-                    className="h-9 text-xs rounded-xl bg-white dark:bg-slate-900"
-                  />
-                  <div className="flex justify-between items-center text-[11px] font-bold text-slate-700 dark:text-slate-300 px-0.5">
-                    <span>Total atualizado:</span>
-                    <span className="text-emerald-600 dark:text-emerald-400">{formatCurrency(effectiveTotal)}</span>
+                      <option value="DINHEIRO">Dinheiro</option>
+                      <option value="PIX">PIX</option>
+                    </Select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleRegisterOverpaymentRefund}
+                      className="h-8 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs gap-1.5"
+                    >
+                      <Banknote className="w-3.5 h-3.5" />
+                      <span>Registrar Devolução no Caixa ({formatCurrency(overpaymentAmount)})</span>
+                    </Button>
                   </div>
                 </div>
               )}
-            </div>
 
-            {/* Payments Split Box or Paid/External Confirmation */}
-            {isFullyPaid ? (
-              <div className="p-4 bg-emerald-50/90 dark:bg-emerald-950/30 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    {effectiveTotal === 0
-                      ? 'OS Isenta / Cortesia (R$ 0,00)'
-                      : 'OS já quitada — nenhum pagamento pendente'}
-                  </span>
-                </div>
-                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  Total: {formatCurrency(effectiveTotal)} • Já pago: {formatCurrency(paidAlready)} • Saldo: R$ 0,00
-                </p>
-                <p className="text-[11px] text-emerald-700/85 dark:text-emerald-300/85">
-                  Não há valor restante a cobrar. Confira o recebedor e clique em &quot;Confirmar Baixa &amp; Entregar&quot;.
-                </p>
-              </div>
-            ) : externalPaymentEnabled && useExternalPayment ? (
-              <div className="p-4 bg-sky-50/90 dark:bg-sky-950/30 rounded-2xl border border-sky-200 dark:border-sky-900/60 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-sky-900 dark:text-sky-200">
-                    <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
-                    <span>Baixa Operacional (Pagamento em Outro Sistema)</span>
+              {/* Two-Column Split Layout */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* LEFT COLUMN: Items, Status, Verdicts & Services Breakdown */}
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Package className="w-4 h-4 text-emerald-600" />
+                      <span>
+                        Itens &amp; Serviços da OS ({breakdown.items.length} {breakdown.items.length === 1 ? 'item' : 'itens'})
+                      </span>
+                    </h4>
+
+                    {canAdjustItemServices && breakdown.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowServicesAdjuster(v => !v)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors"
+                      >
+                        <Wrench className="w-3 h-3 text-emerald-600" />
+                        <span>{showServicesAdjuster ? 'Concluir ajustes' : 'Ajustar serviços'}</span>
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setUseExternalPayment(false)}
-                    className="text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:underline shrink-0"
-                  >
-                    Informar pagamento aqui
-                  </button>
+
+                  {breakdown.items.length === 0 ? (
+                    <div className="p-4 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 text-center">
+                      Nenhum item vinculado a esta Ordem de Serviço.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {breakdown.items.map((itemView, idx) => {
+                        const rawItem = (currentOrder.items || [])[idx];
+                        const pillStyle = STAGE_PILL_CLASSES[itemView.stageColor] || STAGE_PILL_CLASSES.slate;
+                        return (
+                          <div
+                            key={itemView.id}
+                            className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/60 overflow-hidden shadow-xs"
+                          >
+                            {/* Item Header */}
+                            <div className="px-3.5 py-2.5 bg-slate-50/70 dark:bg-slate-900/70 border-b border-slate-100 dark:border-slate-800/80">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                                    {itemView.modelName}
+                                  </span>
+                                  {itemView.identifier && (
+                                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                      #{itemView.identifier}
+                                    </span>
+                                  )}
+                                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${pillStyle}`}>
+                                    {itemView.stageLabel}
+                                  </span>
+                                </div>
+                              </div>
+                              {itemView.verdict && (
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                  Parecer: <span className="font-semibold text-slate-700 dark:text-slate-300">{itemView.verdict}</span>
+                                </p>
+                              )}
+                            </div>
+
+                            {/* Services List or Inline Adjuster */}
+                            {showServicesAdjuster && canAdjustItemServices && rawItem ? (
+                              <div className="p-2.5">
+                                <ItemServicesPanel
+                                  orderId={currentOrder.id}
+                                  item={rawItem}
+                                  tenantId={currentOrder.tenant_id}
+                                  canAdjust={canAdjustItemServices}
+                                  currentUserName={currentUser?.full_name || 'Atendente'}
+                                  technicianId={rawItem.assigned_technician_id}
+                                  onUpdated={({ order: updatedOrder }) => handleOrderAdjustedInModal(updatedOrder)}
+                                />
+                              </div>
+                            ) : (
+                              <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                                {itemView.services.length === 0 ? (
+                                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                                    <span className="text-slate-700 dark:text-slate-300 font-medium">Serviço / Atendimento</span>
+                                    <span className="font-bold text-slate-900 dark:text-white">
+                                      {formatCurrency(itemView.itemChargedTotal)}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  itemView.services.map(srv => (
+                                    <div
+                                      key={srv.id}
+                                      className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+                                    >
+                                      <span
+                                        className={`min-w-0 truncate font-medium ${
+                                          srv.kind === 'CANCELLED'
+                                            ? 'line-through text-slate-400'
+                                            : 'text-slate-700 dark:text-slate-200'
+                                        }`}
+                                      >
+                                        {srv.name}
+                                        {srv.quantity > 1 ? ` (x${srv.quantity})` : ''}
+                                      </span>
+
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        {srv.kind === 'VERDICT_WAIVED' && (
+                                          <>
+                                            <span className="text-[11px] text-slate-400 line-through">
+                                              {formatCurrency(srv.grossAmount)}
+                                            </span>
+                                            <span
+                                              title={`Isento pelo parecer técnico: ${srv.waivedByVerdict}`}
+                                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/60"
+                                            >
+                                              ISENTO ({extractShortVerdictLabel(srv.waivedByVerdict)}) • R$ 0,00
+                                            </span>
+                                          </>
+                                        )}
+
+                                        {srv.kind === 'COURTESY' && (
+                                          <>
+                                            <span className="text-[11px] text-slate-400 line-through">
+                                              {formatCurrency(srv.grossAmount)}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleToggleCourtesyInModal(srv.id, false)}
+                                              title="Clique para remover cortesia e cobrar valor padrão"
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 hover:bg-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 transition-colors"
+                                            >
+                                              <Gift className="w-3 h-3" />
+                                              <span>CORTESIA • R$ 0,00</span>
+                                            </button>
+                                          </>
+                                        )}
+
+                                        {srv.kind === 'CANCELLED' && (
+                                          <>
+                                            <span className="text-[11px] text-slate-400 line-through">
+                                              {formatCurrency(srv.grossAmount)}
+                                            </span>
+                                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700">
+                                              CANCELADO • R$ 0,00
+                                            </span>
+                                          </>
+                                        )}
+
+                                        {srv.kind === 'CHARGED' && (
+                                          <>
+                                            <span className="font-bold text-slate-900 dark:text-white">
+                                              {formatCurrency(srv.finalAmount)}
+                                            </span>
+                                            {srv.allowCourtesyToggle && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleToggleCourtesyInModal(srv.id, true)}
+                                                title="Conceder cortesia (zerar valor deste serviço)"
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 hover:border-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition-colors"
+                                              >
+                                                <Gift className="w-3 h-3 text-amber-600" />
+                                                <span>Cortesia</span>
+                                              </button>
+                                            )}
+                                          </>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <p className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">
-                  Valor da OS: {formatCurrency(effectiveTotal)} • Recebimento controlado fora do AgilOS
-                </p>
-                <p className="text-[11px] text-sky-800/80 dark:text-sky-300/80">
-                  A comanda será marcada como entregue e quitada sem exigir seleção de PIX/Dinheiro neste modal.
-                </p>
-              </div>
-            ) : (
-              <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
-                <div className="space-y-0.5">
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <span className="font-bold text-slate-900 dark:text-white">Pagamentos &amp; Baixa Financeira</span>
-                    <span className="font-bold text-emerald-600">Saldo a Pagar: {formatCurrency(modalRemainingToPay)}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    {(paidAlready > 0 || safeExtraSurcharge > 0) && (
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Total: {formatCurrency(effectiveTotal)} • Já pago: {formatCurrency(paidAlready)}
+
+                {/* RIGHT COLUMN: Summary, Receiver Info & Payment */}
+                <div className="lg:col-span-5 space-y-3.5">
+                  <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                    Retirada &amp; Pagamento
+                  </h4>
+
+                  {/* Highlight Financial Summary Card */}
+                  <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300">
+                      <span className="font-semibold">Total da OS:</span>
+                      <span className="font-bold text-slate-900 dark:text-white">{formatCurrency(effectiveTotal)}</span>
+                    </div>
+                    {totalSurchargeCombined > 0 && (
+                      <div className="text-[10px] text-amber-700 dark:text-amber-300 font-semibold text-right">
+                        (inclui +{formatCurrency(totalSurchargeCombined)} de taxa extra)
                       </div>
                     )}
-                    {externalPaymentEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => setUseExternalPayment(true)}
-                        className="text-[11px] font-bold text-sky-600 hover:underline ml-auto"
-                      >
-                        Baixar sem lançar pagamento (outro PDV)
-                      </button>
-                    )}
+                    <div className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300">
+                      <span className="font-semibold">Já pago:</span>
+                      <span className="font-bold text-slate-900 dark:text-white">{formatCurrency(paidAlready)}</span>
+                    </div>
+                    <div className="pt-2 mt-1 border-t border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-between">
+                      <span className="text-xs sm:text-sm font-extrabold text-emerald-900 dark:text-emerald-200">
+                        A Receber:
+                      </span>
+                      <span className="text-lg font-black text-emerald-700 dark:text-emerald-400">
+                        {formatCurrency(modalRemainingToPay)}
+                      </span>
+                    </div>
                   </div>
-                </div>
 
-                {payments.map((p) => (
-                  <div key={p.id} className="flex items-center gap-2">
-                    <Select
-                      value={p.method}
-                      onChange={e => handleUpdatePaymentLine(p.id, 'method', e.target.value)}
-                      className="h-10 text-xs rounded-xl flex-1"
-                    >
-                      <option value="PIX">PIX</option>
-                      <option value="DINHEIRO">Dinheiro</option>
-                      <option value="CARTAO_DEBITO">Cartão de Débito</option>
-                      <option value="CARTAO_CREDITO">Cartão de Crédito</option>
-                      <option value="A_PRAZO">A Prazo / Faturado</option>
-                      <option value="ISENTO">Isento / Garantia</option>
-                    </Select>
+                  {/* Receiver Info */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center mb-1">
+                        <span>Nome do Recebedor</span>
+                        <span className="text-red-500 font-bold ml-1">*</span>
+                      </label>
+                      <Input
+                        required
+                        placeholder="Quem está retirando..."
+                        value={receiverName}
+                        onChange={e => setReceiverName(e.target.value)}
+                        className="h-9 text-xs rounded-xl"
+                      />
+                    </div>
 
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                        Relação
+                      </label>
+                      <Select
+                        value={receiverRelation}
+                        onChange={e => setReceiverRelation(e.target.value)}
+                        className="h-9 text-xs rounded-xl"
+                      >
+                        <option value="Próprio Cliente">Próprio Cliente</option>
+                        <option value="Funcionário / Portador">Funcionário / Portador</option>
+                        <option value="Familiar">Familiar</option>
+                        <option value="Outro">Outro</option>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {/* Payment Area */}
+                  {isFullyPaid ? (
+                    <div className="p-3.5 bg-emerald-50/70 dark:bg-emerald-950/25 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 space-y-1">
+                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          {effectiveTotal === 0
+                            ? 'OS Isenta / Cortesia (R$ 0,00)'
+                            : 'OS já quitada — nenhum pagamento pendente'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-700/85 dark:text-emerald-300/85">
+                        Confira o recebedor e clique em &quot;Confirmar Baixa &amp; Entregar&quot;.
+                      </p>
+                    </div>
+                  ) : externalPaymentEnabled && useExternalPayment ? (
+                    <div className="p-3.5 bg-sky-50/90 dark:bg-sky-950/30 rounded-2xl border border-sky-200 dark:border-sky-900/60 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-sky-900 dark:text-sky-200">
+                          <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
+                          <span>Baixa Operacional (Outro PDV)</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setUseExternalPayment(false)}
+                          className="text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:underline shrink-0"
+                        >
+                          Informar pagamento aqui
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-sky-800/85 dark:text-sky-300/85">
+                        Recebimento de {formatCurrency(effectiveTotal)} controlado fora do AgilOS.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 bg-slate-50 dark:bg-slate-950/70 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                          Pagamento
+                        </span>
+                        {externalPaymentEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => setUseExternalPayment(true)}
+                            className="text-[11px] font-bold text-sky-600 hover:underline"
+                          >
+                            Receber em outro PDV
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        {payments.map(p => (
+                          <div key={p.id} className="flex items-center gap-2">
+                            <Select
+                              value={p.method}
+                              onChange={e => handleUpdatePaymentLine(p.id, 'method', e.target.value)}
+                              className="h-9 text-xs rounded-xl flex-1 bg-white dark:bg-slate-900"
+                            >
+                              <option value="PIX">PIX</option>
+                              <option value="DINHEIRO">Dinheiro</option>
+                              <option value="CARTAO_DEBITO">Cartão de Débito</option>
+                              <option value="CARTAO_CREDITO">Cartão de Crédito</option>
+                              <option value="A_PRAZO">A Prazo / Faturado</option>
+                              <option value="ISENTO">Isento / Garantia</option>
+                            </Select>
+
+                            <Input
+                              type="number"
+                              step="0.01"
+                              placeholder="Valor"
+                              value={p.amount || ''}
+                              onChange={e => handleUpdatePaymentLine(p.id, 'amount', e.target.value)}
+                              className="h-9 text-xs rounded-xl w-28 text-right font-bold bg-white dark:bg-slate-900"
+                            />
+
+                            {payments.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePaymentLine(p.id)}
+                                className="text-rose-500 hover:text-rose-700 p-1"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={handleAddPaymentLine}
+                          className="text-[11px] font-bold text-emerald-600 hover:underline"
+                        >
+                          + Dividir pagamento
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowExtraSurchargeBox(v => !v)}
+                          className="text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-600 hover:underline inline-flex items-center gap-1"
+                        >
+                          <PlusCircle className="w-3 h-3 text-amber-600" />
+                          <span>{showExtraSurchargeBox || safeExtraSurcharge > 0 ? 'Ocultar taxa extra' : 'Adicionar taxa extra'}</span>
+                        </button>
+                      </div>
+
+                      {(liveChange > 0 || liveRemaining > 0) && (
+                        <div className="text-right text-[11px] font-bold">
+                          {liveChange > 0 && <span className="text-emerald-600">Troco: {formatCurrency(liveChange)}</span>}
+                          {liveRemaining > 0 && <span className="text-amber-600">Faltante (desconto): {formatCurrency(liveRemaining)}</span>}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Expandable Extra Surcharge Box */}
+                  {(showExtraSurchargeBox || safeExtraSurcharge > 0) && (
+                    <div className="p-3 bg-slate-50/90 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          Valor Extra / Taxa (R$)
+                        </span>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="0,00"
+                          value={extraSurcharge || ''}
+                          onChange={e => handleExtraSurchargeChange(e.target.value)}
+                          className="h-8 text-xs rounded-xl w-28 text-right font-bold bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <Input
+                        placeholder="Descrição (ex: Taxa de entrega, motoboy...)"
+                        value={extraSurchargeLabel}
+                        onChange={e => setExtraSurchargeLabel(e.target.value)}
+                        className="h-8 text-xs rounded-xl bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                  )}
+
+                  {/* Delivery Notes */}
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                      Observações de Entrega (Opcional)
+                    </label>
                     <Input
-                      type="number"
-                      step="0.01"
-                      placeholder="Valor"
-                      value={p.amount || ''}
-                      onChange={e => handleUpdatePaymentLine(p.id, 'amount', e.target.value)}
-                      className="h-10 text-xs rounded-xl w-28 text-right font-bold"
+                      placeholder="Ex: Entregue testado na frente do cliente..."
+                      value={deliveryNotes}
+                      onChange={e => setDeliveryNotes(e.target.value)}
+                      className="h-9 text-xs rounded-xl"
                     />
-
-                    {payments.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemovePaymentLine(p.id)}
-                        className="text-rose-500 hover:text-rose-700 p-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-
-                <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-800">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={handleAddPaymentLine}
-                    className="text-xs text-emerald-600 h-7 px-2"
-                  >
-                    + Dividir em Outra Forma (Split)
-                  </Button>
-
-                  <div className="text-right text-xs">
-                    {liveChange > 0 && <span className="text-emerald-600 font-bold">Troco: {formatCurrency(liveChange)}</span>}
-                    {liveRemaining > 0 && <span className="text-amber-600 font-bold">Faltante: {formatCurrency(liveRemaining)}</span>}
                   </div>
                 </div>
               </div>
-            )}
-
-            {/* Delivery Notes */}
-            <div>
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                Observações de Entrega (Opcional)
-              </label>
-              <Input
-                placeholder="Ex: Entregue testado na frente do cliente..."
-                value={deliveryNotes}
-                onChange={e => setDeliveryNotes(e.target.value)}
-                className="h-9 text-xs rounded-xl"
-              />
             </div>
 
-            {/* Actions */}
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onClose}
-                className="rounded-xl text-xs h-9"
-              >
-                Cancelar
-              </Button>
-              <Button
-                type="submit"
-                size="sm"
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-9 px-4"
-              >
-                Confirmar Baixa & Entregar
-              </Button>
+            {/* Sticky Bottom Bar */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+              <div className="flex flex-wrap items-center justify-between sm:justify-start gap-3 text-xs">
+                <span className="text-slate-500 dark:text-slate-400 font-medium">
+                  {breakdown.chargedCount} {breakdown.chargedCount === 1 ? 'cobrado' : 'cobrados'}
+                  {breakdown.courtesyCount > 0 ? ` • ${breakdown.courtesyCount} ${breakdown.courtesyCount === 1 ? 'cortesia' : 'cortesias'}` : ''}
+                  {breakdown.verdictWaivedCount > 0 ? ` • ${breakdown.verdictWaivedCount} ${breakdown.verdictWaivedCount === 1 ? 'isento' : 'isentos'}` : ''}
+                </span>
+                <span className="font-extrabold text-slate-900 dark:text-white">
+                  Subtotal: {formatCurrency(effectiveTotal)}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onClose}
+                  className="rounded-xl text-xs h-9 px-4"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-9 px-5 shadow-sm shadow-emerald-600/20"
+                >
+                  Confirmar Baixa &amp; Entregar
+                </Button>
+              </div>
             </div>
           </form>
         </div>
