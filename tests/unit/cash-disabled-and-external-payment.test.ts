@@ -163,4 +163,81 @@ describe('Caixa Desativado, Baixa Somente Operacional & Relatório por Forma de 
     expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
     expect(AppStore.getPayments(tenantId)).toHaveLength(0);
   });
+
+  it('Modo Somente Operacional (external_payment_mode=true) nunca abre caixa em pagamentos ou devoluções mesmo com cash_register_policy AUTO_OPEN', () => {
+    const data = (AppStore as any).getStoreData();
+    const srvVerif: Service = {
+      id: 'srv-verif-ext-test',
+      tenant_id: tenantId,
+      name: 'Verificação',
+      code: 'VERIFICACAO',
+      default_price: 25,
+      is_active: true
+    };
+    data.services = [srvRecarga, srvVerif];
+    (AppStore as any).saveStoreData(data, false);
+
+    // Simula configuração legada do cliente: Modo Somente Operacional marcado, política ainda em AUTO_OPEN
+    AppStore.updateSettings(
+      tenantId,
+      { cash_register_policy: 'AUTO_OPEN', external_payment_mode: true },
+      'Administrador'
+    );
+
+    const order = AppStore.addServiceOrder(
+      {
+        tenant_id: tenantId,
+        customer_id: 'cust-1',
+        opened_by: 'user-1',
+        initial_payment: { amount: 80, payment_method: 'DINHEIRO' },
+        items: [
+          {
+            model_id: modelBrother.id,
+            internal_identifier: 'TN-003',
+            services: [{ service_id: srvRecarga.id, quantity: 1, unit_price: 80 }]
+          }
+        ]
+      },
+      'Atendente'
+    );
+
+    // Mesmo com initial_payment, NÃO deve abrir caixa automaticamente
+    expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
+
+    // Simula troca de serviço gerando excedente e devolução da diferença (caso exato da OS #2026-000009)
+    const adj = AppStore.adjustOrderItemServices({
+      orderId: order.id,
+      itemId: order.items![0].id,
+      action: 'REPLACE',
+      targetItemServiceId: order.items![0].services![0].id,
+      newServiceId: srvVerif.id,
+      reason: 'Cartucho só precisou de verificação',
+      performedByName: 'Técnico'
+    });
+    expect(adj.overpaymentAmount).toBe(55);
+
+    const refunded = AppStore.registerOrderOverpaymentRefund(
+      order.id,
+      adj.overpaymentAmount,
+      'DINHEIRO',
+      'Atendente',
+      'user-1'
+    );
+
+    expect(refunded.paid_amount).toBe(25);
+    expect(refunded.financial_status).toBe('PAGO');
+    // Crucial: NÃO abriu caixa nem criou movimento de SANGRIA
+    expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
+  });
+
+  it('assertCashRegisterAllowsPayment não bloqueia quando external_payment_mode=true mesmo com policy REQUIRE_OPEN', () => {
+    AppStore.updateSettings(
+      tenantId,
+      { cash_register_policy: 'REQUIRE_OPEN', external_payment_mode: true },
+      'Administrador'
+    );
+
+    expect(() => AppStore.assertCashRegisterAllowsPayment(tenantId, 'user-1')).not.toThrow();
+    expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
+  });
 });

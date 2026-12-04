@@ -2139,7 +2139,13 @@ function CompanySettingsContent() {
                 <input
                   type="checkbox"
                   checked={externalPaymentMode}
-                  onChange={e => setExternalPaymentMode(e.target.checked)}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setExternalPaymentMode(checked);
+                    if (checked) {
+                      setCashRegisterPolicy('DISABLED');
+                    }
+                  }}
                   className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
                 />
                 <div className="space-y-0.5">
@@ -2147,10 +2153,25 @@ function CompanySettingsContent() {
                     Modo Somente Operacional (Recebimento em Outro Sistema / PDV)
                   </div>
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Indicado para empresas que controlam apenas recargas/serviços no AgilOS e recebem o pagamento em outro PDV/sistema. Permite dar baixa e entrega da OS confirmando apenas o recebedor, sem exigir PIX/Dinheiro no AgilOS.
+                    Indicado para empresas que controlam apenas recargas/serviços no AgilOS e recebem o pagamento em outro PDV/sistema. Permite dar baixa e entrega da OS confirmando apenas o recebedor, sem exigir PIX/Dinheiro no AgilOS. Ao ativar, a política do Frente de Caixa muda automaticamente para Desativado (você pode ajustar acima se desejar).
                   </p>
                 </div>
               </label>
+
+              {externalPaymentMode && cashRegisterPolicy !== 'DISABLED' && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border border-amber-300 bg-amber-50/80 dark:border-amber-700/60 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200">
+                  <span>
+                    O <strong>Modo Somente Operacional</strong> já impede aberturas automáticas de caixa em OS e devoluções. Para também ocultar o menu <strong>Frente de Caixa</strong>, altere a política do caixa para <strong>Desativado</strong>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCashRegisterPolicy('DISABLED')}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition-colors"
+                  >
+                    Alterar para Desativado
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Troca e Ajuste de Serviços na Bancada & OS */}

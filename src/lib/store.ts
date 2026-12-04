@@ -5224,9 +5224,9 @@ export class AppStore {
     const actorName = performedByName || 'Atendente';
     const nowIso = new Date().toISOString();
 
-    // Registra sangria vinculada à OS no caixa conforme política da empresa
-    const { mode, policy, defaultFloat } = this.getCashRegisterConfig(order.tenant_id);
-    if (policy !== 'OPTIONAL' && policy !== 'DISABLED') {
+    // Registra sangria vinculada à OS no caixa conforme política da empresa (nunca no Modo Somente Operacional)
+    const { mode, policy, defaultFloat, externalPaymentMode } = this.getCashRegisterConfig(order.tenant_id);
+    if (!externalPaymentMode && policy !== 'OPTIONAL' && policy !== 'DISABLED') {
       let active = (data.cashRegisters || []).find((r: CashRegisterSession) =>
         r.tenant_id === order.tenant_id &&
         r.status === 'ABERTO' &&
@@ -6480,18 +6480,20 @@ export class AppStore {
     mode: 'SHARED' | 'PER_OPERATOR';
     policy: 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED';
     defaultFloat: number;
+    externalPaymentMode: boolean;
   } {
     const settings = this.getSettings(tenantId);
     return {
       mode: settings.cash_register_mode || 'SHARED',
       policy: settings.cash_register_policy || 'AUTO_OPEN',
-      defaultFloat: Number(settings.default_cash_register_float || 0)
+      defaultFloat: Number(settings.default_cash_register_float || 0),
+      externalPaymentMode: Boolean(settings.external_payment_mode)
     };
   }
 
   static assertCashRegisterAllowsPayment(tenantId: string, userId?: string): void {
-    const { policy, mode } = this.getCashRegisterConfig(tenantId);
-    if (policy !== 'REQUIRE_OPEN') return;
+    const { policy, mode, externalPaymentMode } = this.getCashRegisterConfig(tenantId);
+    if (policy !== 'REQUIRE_OPEN' || externalPaymentMode) return;
     const active = this.getActiveCashRegister(tenantId, userId);
     if (!active) {
       throw new Error(
@@ -6680,8 +6682,8 @@ export class AppStore {
     userName: string
   ) {
     try {
-      const { mode, policy, defaultFloat } = this.getCashRegisterConfig(tenantId);
-      if (policy === 'DISABLED') return;
+      const { mode, policy, defaultFloat, externalPaymentMode } = this.getCashRegisterConfig(tenantId);
+      if (policy === 'DISABLED' || externalPaymentMode) return;
       let data = this.getStoreData();
       let active = (data.cashRegisters || []).find((r: CashRegisterSession) =>
         r.tenant_id === tenantId &&
