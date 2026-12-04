@@ -33,6 +33,14 @@ import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 
 import { toast } from '@/lib/toast';
+import {
+  findCustomerDuplicateConflict,
+  formatCpfCnpjMask,
+  formatPhoneMask,
+  isValidBrazilPhone,
+  onlyDigits,
+  validateCpfCnpjOptional
+} from '@/lib/customer-validation';
 
 export default function CustomersPage() {
   const { currentCompany, currentUser, hasPermission } = useAuth();
@@ -78,15 +86,24 @@ export default function CustomersPage() {
     return () => window.removeEventListener('supreme_store_updated', handleUpdate);
   }, [currentCompany.id]);
 
-  const filteredCustomers = customers.filter(c => 
-    c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.phone.includes(searchTerm) ||
-    (c.secondary_phone && c.secondary_phone.includes(searchTerm)) ||
-    (c.whatsapp && c.whatsapp.includes(searchTerm)) ||
-    (c.document && c.document.includes(searchTerm)) ||
-    (c.company_name && c.company_name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-    c.internal_code.toString().includes(searchTerm)
-  );
+  const filteredCustomers = customers.filter(c => {
+    const searchLower = searchTerm.toLowerCase();
+    const searchDigits = onlyDigits(searchTerm);
+    return (
+      c.name.toLowerCase().includes(searchLower) ||
+      c.phone.includes(searchTerm) ||
+      (c.secondary_phone && c.secondary_phone.includes(searchTerm)) ||
+      (c.whatsapp && c.whatsapp.includes(searchTerm)) ||
+      (c.document && c.document.includes(searchTerm)) ||
+      (searchDigits.length > 0 && (
+        onlyDigits(c.phone).includes(searchDigits) ||
+        onlyDigits(c.secondary_phone).includes(searchDigits) ||
+        onlyDigits(c.document).includes(searchDigits)
+      )) ||
+      (c.company_name && c.company_name.toLowerCase().includes(searchLower)) ||
+      c.internal_code.toString().includes(searchTerm)
+    );
+  });
 
   const handleOpenCreate = () => {
     setEditingCustomerId(null);
@@ -117,11 +134,11 @@ export default function CustomersPage() {
     }
     setEditingCustomerId(customer.id);
     setName(customer.name || '');
-    setPhone(customer.phone || '');
+    setPhone(customer.phone ? formatPhoneMask(customer.phone) : '');
     setPhoneIsWhatsapp(customer.phone_is_whatsapp ?? (customer.whatsapp ? customer.whatsapp.replace(/\D/g, '') === (customer.phone || '').replace(/\D/g, '') : true));
-    setSecondaryPhone(customer.secondary_phone || '');
+    setSecondaryPhone(customer.secondary_phone ? formatPhoneMask(customer.secondary_phone) : '');
     setSecondaryPhoneIsWhatsapp(customer.secondary_phone_is_whatsapp ?? (customer.whatsapp && customer.secondary_phone ? customer.whatsapp.replace(/\D/g, '') === customer.secondary_phone.replace(/\D/g, '') : false));
-    setDocument(customer.document || '');
+    setDocument(customer.document ? formatCpfCnpjMask(customer.document) : '');
     setEmail(customer.email || '');
     setCompanyName(customer.company_name || '');
     setNotes(customer.notes || '');
@@ -228,31 +245,48 @@ export default function CustomersPage() {
     if (csvRows.length === 0) return;
     setIsImporting(true);
     let successCount = 0;
+    let skippedCount = 0;
     try {
       for (const item of csvRows) {
-        AppStore.addCustomer({
-          tenant_id: currentCompany.id,
-          name: item.name,
-          phone: item.phone,
-          phone_is_whatsapp: true,
-          document: item.document,
-          email: item.email,
-          company_name: item.company_name,
-          notes: item.notes
-        }, currentUser?.full_name || 'Importador CSV');
-        successCount++;
+        try {
+          AppStore.addCustomer({
+            tenant_id: currentCompany.id,
+            name: item.name,
+            phone: formatPhoneMask(item.phone) || item.phone,
+            phone_is_whatsapp: true,
+            document: item.document ? (formatCpfCnpjMask(item.document) || item.document) : undefined,
+            email: item.email,
+            company_name: item.company_name,
+            notes: item.notes
+          }, currentUser?.full_name || 'Importador CSV');
+          successCount++;
+        } catch {
+          skippedCount++;
+        }
       }
       loadData();
       setShowImportModal(false);
       setCsvRows([]);
       setImportFileName('');
-      toast.success(`${successCount} cliente(s) importado(s) com sucesso para a base!`);
+      if (skippedCount > 0) {
+        toast.info(`${successCount} cliente(s) importado(s). ${skippedCount} ignorado(s) por telefone/CPF já cadastrado.`);
+      } else {
+        toast.success(`${successCount} cliente(s) importado(s) com sucesso para a base!`);
+      }
     } catch (err: any) {
       toast.error(err?.message || 'Erro durante a importação.');
     } finally {
       setIsImporting(false);
     }
   };
+
+  const liveConflict = showModal
+    ? findCustomerDuplicateConflict(
+        customers,
+        { phone, secondary_phone: secondaryPhone, document },
+        editingCustomerId || undefined
+      )
+    : null;
 
   const handleSaveCustomer = (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,6 +296,32 @@ export default function CustomersPage() {
         type: 'warning',
         title: 'Campos Obrigatórios',
         message: 'Por favor, informe ao menos o Nome e o Telefone Principal do cliente.',
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
+
+    if (!isValidBrazilPhone(phone)) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'Telefone Inválido',
+        message: 'Informe um Telefone Principal válido com DDD (10 ou 11 dígitos).',
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
+
+    if (secondaryPhone.trim() && !isValidBrazilPhone(secondaryPhone)) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'Telefone Secundário Inválido',
+        message: 'Informe um Telefone Secundário válido com DDD (10 ou 11 dígitos), ou deixe o campo em branco.',
         isAlertOnly: true,
         confirmLabel: 'Entendido',
         onConfirm: () => setDialogModal(null)
@@ -283,8 +343,41 @@ export default function CustomersPage() {
       return;
     }
 
-    const primaryClean = phone.trim();
-    const secondaryClean = secondaryPhone.trim();
+    const docValidation = validateCpfCnpjOptional(document);
+    if (!docValidation.valid) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'CPF / CNPJ Inválido',
+        message: docValidation.error || 'Verifique o CPF ou CNPJ informado.',
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
+
+    const conflict = findCustomerDuplicateConflict(
+      customers,
+      { phone, secondary_phone: secondaryPhone, document },
+      editingCustomerId || undefined
+    );
+    if (conflict) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'Cadastro Duplicado',
+        message: conflict.message,
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
+
+    const primaryClean = formatPhoneMask(phone);
+    const secondaryClean = secondaryPhone.trim() ? formatPhoneMask(secondaryPhone) : '';
+    const documentClean = document.trim() ? formatCpfCnpjMask(document) : '';
     const effectiveWhatsapp = phoneIsWhatsapp 
       ? primaryClean 
       : (secondaryPhoneIsWhatsapp ? secondaryClean : '');
@@ -311,7 +404,7 @@ export default function CustomersPage() {
           secondary_phone: secondaryClean,
           secondary_phone_is_whatsapp: secondaryPhoneIsWhatsapp,
           whatsapp: effectiveWhatsapp,
-          document: document.trim(),
+          document: documentClean,
           email: email.trim(),
           company_name: companyName.trim(),
           notes: notes.trim()
@@ -340,7 +433,7 @@ export default function CustomersPage() {
           secondary_phone: secondaryClean,
           secondary_phone_is_whatsapp: secondaryPhoneIsWhatsapp,
           whatsapp: effectiveWhatsapp,
-          document: document.trim(),
+          document: documentClean,
           email: email.trim(),
           company_name: companyName.trim(),
           notes: notes.trim()
@@ -621,11 +714,19 @@ export default function CustomersPage() {
                   </div>
                   <Input 
                     required 
+                    type="tel"
+                    inputMode="tel"
+                    maxLength={15}
                     value={phone} 
-                    onChange={e => setPhone(e.target.value)} 
+                    onChange={e => setPhone(formatPhoneMask(e.target.value))} 
                     placeholder="(11) 99999-9999" 
-                    className="h-10 rounded-xl text-xs"
+                    className={`h-10 rounded-xl text-xs ${liveConflict?.field === 'phone' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                   />
+                  {liveConflict?.field === 'phone' && (
+                    <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                      {liveConflict.message}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -644,11 +745,19 @@ export default function CustomersPage() {
                     </label>
                   </div>
                   <Input 
+                    type="tel"
+                    inputMode="tel"
+                    maxLength={15}
                     value={secondaryPhone} 
-                    onChange={e => setSecondaryPhone(e.target.value)} 
+                    onChange={e => setSecondaryPhone(formatPhoneMask(e.target.value))} 
                     placeholder="(11) 98888-8888 (Opcional)" 
-                    className="h-10 rounded-xl text-xs"
+                    className={`h-10 rounded-xl text-xs ${liveConflict?.field === 'secondary_phone' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                   />
+                  {liveConflict?.field === 'secondary_phone' && (
+                    <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                      {liveConflict.message}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -664,11 +773,18 @@ export default function CustomersPage() {
                   </label>
                   <Input 
                     required={isDocRequired}
+                    inputMode="numeric"
+                    maxLength={18}
                     value={document} 
-                    onChange={e => setDocument(e.target.value)} 
+                    onChange={e => setDocument(formatCpfCnpjMask(e.target.value))} 
                     placeholder={isDocRequired ? "000.000.000-00 (Obrigatório)" : "000.000.000-00 (Opcional)"} 
-                    className="h-10 rounded-xl text-xs"
+                    className={`h-10 rounded-xl text-xs ${liveConflict?.field === 'document' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                   />
+                  {liveConflict?.field === 'document' && (
+                    <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                      {liveConflict.message}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="text-xs font-bold mb-1.5 block text-slate-700 dark:text-slate-300">Empresa / Nome Fantasia</label>

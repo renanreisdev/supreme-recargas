@@ -23,6 +23,13 @@ import {
   normalizeScreenFilterDefaults,
   mergeScreenFilterDefaults
 } from '@/lib/screen-filters';
+import {
+  findCustomerDuplicateConflict,
+  formatCpfCnpjMask,
+  formatPhoneMask,
+  normalizeDocumentDigits,
+  normalizePhoneDigits
+} from '@/lib/customer-validation';
 import { 
   Profile, 
   UserRole, 
@@ -3436,9 +3443,36 @@ export class AppStore {
   static addCustomer(customer: Omit<Customer, 'id' | 'internal_code' | 'created_at'>, performedByName?: string): Customer {
     const data = this.getStoreData();
     const tenantCustomers = (data.customers || []).filter((c: Customer) => c.tenant_id === customer.tenant_id);
+
+    const conflict = findCustomerDuplicateConflict(tenantCustomers, {
+      phone: customer.phone,
+      secondary_phone: customer.secondary_phone,
+      document: customer.document
+    });
+    if (conflict) {
+      throw new Error(conflict.message);
+    }
+
+    const formattedPhone =
+      normalizePhoneDigits(customer.phone).length >= 10
+        ? formatPhoneMask(customer.phone)
+        : (customer.phone || '').trim();
+    const formattedSecondary =
+      customer.secondary_phone && normalizePhoneDigits(customer.secondary_phone).length >= 10
+        ? formatPhoneMask(customer.secondary_phone)
+        : (customer.secondary_phone || '').trim();
+    const docDigits = normalizeDocumentDigits(customer.document);
+    const formattedDoc =
+      docDigits.length === 11 || docDigits.length === 14
+        ? formatCpfCnpjMask(docDigits)
+        : (customer.document || '').trim();
+
     const maxCode = tenantCustomers.reduce((max: number, c: Customer) => (c.internal_code > max ? c.internal_code : max), 100);
     const newCustomer: Customer = {
       ...customer,
+      phone: formattedPhone,
+      secondary_phone: formattedSecondary || undefined,
+      document: formattedDoc || undefined,
       id: generateUUID(),
       internal_code: maxCode + 1,
       created_at: new Date().toISOString()
@@ -3483,10 +3517,50 @@ export class AppStore {
     const idx = data.customers.findIndex((c: Customer) => c.id === id);
     if (idx === -1) throw new Error('Cliente não encontrado');
     const old = data.customers[idx];
-    const updated = { ...old, ...updates, updated_at: new Date().toISOString() };
+
+    const normalizedUpdates: Partial<Customer> = { ...updates };
+    if (normalizedUpdates.phone !== undefined && normalizePhoneDigits(normalizedUpdates.phone).length >= 10) {
+      normalizedUpdates.phone = formatPhoneMask(normalizedUpdates.phone);
+    }
+    if (
+      normalizedUpdates.secondary_phone !== undefined &&
+      normalizedUpdates.secondary_phone &&
+      normalizePhoneDigits(normalizedUpdates.secondary_phone).length >= 10
+    ) {
+      normalizedUpdates.secondary_phone = formatPhoneMask(normalizedUpdates.secondary_phone);
+    }
+    if (normalizedUpdates.document !== undefined && normalizedUpdates.document) {
+      const dDigits = normalizeDocumentDigits(normalizedUpdates.document);
+      if (dDigits.length === 11 || dDigits.length === 14) {
+        normalizedUpdates.document = formatCpfCnpjMask(dDigits);
+      }
+    }
+
+    if (
+      normalizedUpdates.phone !== undefined ||
+      normalizedUpdates.secondary_phone !== undefined ||
+      normalizedUpdates.document !== undefined
+    ) {
+      const tenantCustomers = (data.customers || []).filter((c: Customer) => c.tenant_id === old.tenant_id);
+      const conflict = findCustomerDuplicateConflict(
+        tenantCustomers,
+        {
+          phone: normalizedUpdates.phone !== undefined ? normalizedUpdates.phone : old.phone,
+          secondary_phone:
+            normalizedUpdates.secondary_phone !== undefined ? normalizedUpdates.secondary_phone : old.secondary_phone,
+          document: normalizedUpdates.document !== undefined ? normalizedUpdates.document : old.document
+        },
+        id
+      );
+      if (conflict) {
+        throw new Error(conflict.message);
+      }
+    }
+
+    const updated = { ...old, ...normalizedUpdates, updated_at: new Date().toISOString() };
     data.customers[idx] = updated;
     this.saveStoreData(data);
-    this.enqueueOrExecuteMutation({ table: 'customers', action: 'UPDATE', payload: updates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+    this.enqueueOrExecuteMutation({ table: 'customers', action: 'UPDATE', payload: normalizedUpdates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
 
     const diffs: string[] = [];
     if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);

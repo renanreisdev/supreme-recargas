@@ -53,6 +53,13 @@ import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { CustomerCombobox } from '@/components/CustomerCombobox';
 import { ModelCombobox } from '@/components/ModelCombobox';
+import {
+  findCustomerDuplicateConflict,
+  formatCpfCnpjMask,
+  formatPhoneMask,
+  isValidBrazilPhone,
+  validateCpfCnpjOptional
+} from '@/lib/customer-validation';
 import { CategoryCombobox } from '@/components/CategoryCombobox';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { toast } from '@/lib/toast';
@@ -358,9 +365,43 @@ export default function NovaEntradaPage() {
   };
 
   // Quick Customer Creation
+  const quickCustomerConflict = showQuickCustomerModal
+    ? findCustomerDuplicateConflict(customers, {
+        phone: newCustPhone,
+        secondary_phone: newCustSecondaryPhone,
+        document: newCustDoc
+      })
+    : null;
+
   const handleCreateCustomerInline = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCustName || !newCustPhone) return;
+    if (!newCustName.trim() || !newCustPhone.trim()) return;
+
+    if (!isValidBrazilPhone(newCustPhone)) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'Telefone Inválido',
+        message: 'Informe um Telefone Principal válido com DDD (10 ou 11 dígitos).',
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
+
+    if (newCustSecondaryPhone.trim() && !isValidBrazilPhone(newCustSecondaryPhone)) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'Telefone Secundário Inválido',
+        message: 'Informe um Telefone Secundário válido com DDD (10 ou 11 dígitos), ou deixe o campo em branco.',
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
 
     if (settings.require_customer_document && !newCustDoc.trim()) {
       setDialogModal({
@@ -376,32 +417,70 @@ export default function NovaEntradaPage() {
       return;
     }
 
-    const primaryClean = newCustPhone.trim();
-    const secondaryClean = newCustSecondaryPhone.trim();
+    const docValidation = validateCpfCnpjOptional(newCustDoc);
+    if (!docValidation.valid) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'CPF / CNPJ Inválido',
+        message: docValidation.error || 'Verifique o CPF ou CNPJ informado.',
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
+
+    const conflict = findCustomerDuplicateConflict(customers, {
+      phone: newCustPhone,
+      secondary_phone: newCustSecondaryPhone,
+      document: newCustDoc
+    });
+    if (conflict) {
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'Cadastro Duplicado',
+        message: conflict.message,
+        isAlertOnly: true,
+        confirmLabel: 'Entendido',
+        onConfirm: () => setDialogModal(null)
+      });
+      return;
+    }
+
+    const primaryClean = formatPhoneMask(newCustPhone);
+    const secondaryClean = newCustSecondaryPhone.trim() ? formatPhoneMask(newCustSecondaryPhone) : '';
+    const documentClean = newCustDoc.trim() ? formatCpfCnpjMask(newCustDoc) : '';
     const effectiveWhatsapp = newCustPhoneIsWhatsapp 
       ? primaryClean 
       : (newCustSecondaryPhoneIsWhatsapp ? secondaryClean : '');
 
-    const created = AppStore.addCustomer({
-      tenant_id: currentCompany.id,
-      name: newCustName.trim(),
-      phone: primaryClean,
-      phone_is_whatsapp: newCustPhoneIsWhatsapp,
-      secondary_phone: secondaryClean,
-      secondary_phone_is_whatsapp: newCustSecondaryPhoneIsWhatsapp,
-      document: newCustDoc.trim(),
-      notes: 'Cadastrado no balcão de entrada'
-    }, currentUser?.full_name || 'Atendente');
+    try {
+      const created = AppStore.addCustomer({
+        tenant_id: currentCompany.id,
+        name: newCustName.trim(),
+        phone: primaryClean,
+        phone_is_whatsapp: newCustPhoneIsWhatsapp,
+        secondary_phone: secondaryClean,
+        secondary_phone_is_whatsapp: newCustSecondaryPhoneIsWhatsapp,
+        whatsapp: effectiveWhatsapp,
+        document: documentClean,
+        notes: 'Cadastrado no balcão de entrada'
+      }, currentUser?.full_name || 'Atendente');
 
-    const updatedCusts = AppStore.getCustomers(currentCompany.id);
-    setCustomers(updatedCusts);
-    setSelectedCustomerId(created.id);
-    setShowQuickCustomerModal(false);
-    toast.success(`Cliente "${created.name}" cadastrado com sucesso!`);
-    setNewCustName('');
-    setNewCustPhone('');
-    setNewCustSecondaryPhone('');
-    setNewCustDoc('');
+      const updatedCusts = AppStore.getCustomers(currentCompany.id);
+      setCustomers(updatedCusts);
+      setSelectedCustomerId(created.id);
+      setShowQuickCustomerModal(false);
+      toast.success(`Cliente "${created.name}" cadastrado com sucesso!`);
+      setNewCustName('');
+      setNewCustPhone('');
+      setNewCustSecondaryPhone('');
+      setNewCustDoc('');
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao cadastrar cliente.');
+    }
   };
 
   // Calculate Subtotals & Grand Total
@@ -1220,11 +1299,19 @@ export default function NovaEntradaPage() {
                 </div>
                 <Input
                   required
+                  type="tel"
+                  inputMode="tel"
+                  maxLength={15}
                   placeholder="(11) 98765-4321"
                   value={newCustPhone}
-                  onChange={e => setNewCustPhone(e.target.value)}
-                  className="h-10 text-xs rounded-xl"
+                  onChange={e => setNewCustPhone(formatPhoneMask(e.target.value))}
+                  className={`h-10 text-xs rounded-xl ${quickCustomerConflict?.field === 'phone' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                 />
+                {quickCustomerConflict?.field === 'phone' && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                    {quickCustomerConflict.message}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1243,11 +1330,19 @@ export default function NovaEntradaPage() {
                   </label>
                 </div>
                 <Input
+                  type="tel"
+                  inputMode="tel"
+                  maxLength={15}
                   placeholder="(11) 3344-5566"
                   value={newCustSecondaryPhone}
-                  onChange={e => setNewCustSecondaryPhone(e.target.value)}
-                  className="h-10 text-xs rounded-xl"
+                  onChange={e => setNewCustSecondaryPhone(formatPhoneMask(e.target.value))}
+                  className={`h-10 text-xs rounded-xl ${quickCustomerConflict?.field === 'secondary_phone' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                 />
+                {quickCustomerConflict?.field === 'secondary_phone' && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                    {quickCustomerConflict.message}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1260,11 +1355,18 @@ export default function NovaEntradaPage() {
                   )}
                 </label>
                 <Input
+                  inputMode="numeric"
+                  maxLength={18}
                   placeholder="000.000.000-00"
                   value={newCustDoc}
-                  onChange={e => setNewCustDoc(e.target.value)}
-                  className="h-10 text-xs rounded-xl"
+                  onChange={e => setNewCustDoc(formatCpfCnpjMask(e.target.value))}
+                  className={`h-10 text-xs rounded-xl ${quickCustomerConflict?.field === 'document' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                 />
+                {quickCustomerConflict?.field === 'document' && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+                    {quickCustomerConflict.message}
+                  </p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-3">

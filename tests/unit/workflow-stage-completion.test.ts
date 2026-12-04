@@ -3,6 +3,7 @@ import { AppStore, MOCK_COMPANY_SUPREME } from '../../src/lib/store';
 
 describe('Etapas Kanban Concluídas (stage_type === CONCLUIDO ou is_final === true)', () => {
   const tenantId = MOCK_COMPANY_SUPREME.id;
+  let phoneSeq = 1000;
 
   beforeEach(() => {
     if (typeof localStorage !== 'undefined') {
@@ -42,7 +43,7 @@ describe('Etapas Kanban Concluídas (stage_type === CONCLUIDO ou is_final === tr
       {
         tenant_id: tenantId,
         name: 'Cliente Fluxo Kanban',
-        phone: '48999999999'
+        phone: `(48) 99999-${String(++phoneSeq).padStart(4, '0')}`
       },
       'Admin'
     );
