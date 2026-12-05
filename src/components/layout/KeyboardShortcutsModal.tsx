@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Keyboard, RotateCcw, X, Check } from 'lucide-react';
 import {
   DEFAULT_KEYBOARD_SHORTCUTS,
@@ -75,7 +76,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
     return () => window.removeEventListener('keydown', handleCaptureKeyDown, true);
   }, [isOpen, capturingId, uiPrefs.shortcuts, saveUiPrefs]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const categories: Array<'Geral' | 'Nova OS' | 'Bancada Técnica'> = [
     'Geral',
@@ -89,13 +90,13 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
     toast.success('Todos os atalhos foram restaurados para o padrão!');
   };
 
-  return (
+  return createPortal(
     <div
       data-shortcuts-modal="true"
       onClick={() => {
         if (!capturingId) onClose();
       }}
-      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+      className="fixed inset-0 z-[90] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
     >
       <div
         onClick={e => e.stopPropagation()}
@@ -217,6 +218,7 @@ export function KeyboardShortcutsModal({ isOpen, onClose }: KeyboardShortcutsMod
           </Button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

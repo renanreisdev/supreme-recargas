@@ -187,6 +187,7 @@ export function Header({
   const roleConfig = currentUser ? getRoleBadgeConfig(currentUser.role) : null;
 
   return (
+    <>
     <header className="h-16 bg-white/95 dark:bg-[#0c1222]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-3 sm:px-6 flex items-center justify-between sticky top-0 z-20 shadow-xs gap-3 print:hidden transition-colors duration-150">
       {/* Mobile Hamburger Menu & Desktop Hidden-Sidebar Trigger */}
       <div className={sidebarMode === 'HIDDEN' ? 'flex items-center gap-2' : 'flex items-center gap-2 lg:hidden'}>
@@ -640,10 +641,12 @@ export function Header({
         )}
       </div>
 
+    </header>
+
       <KeyboardShortcutsModal
         isOpen={showShortcutsModal}
         onClose={() => setShowShortcutsModal(false)}
       />
-    </header>
+    </>
   );
 }
