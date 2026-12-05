@@ -179,3 +179,63 @@ export function findCustomerDuplicateConflict(
 
   return null;
 }
+
+export interface CustomerQuickPrefill {
+  name: string;
+  phone: string;
+  document: string;
+}
+
+/**
+ * Classifies a search query typed by the user into Name, Phone, or CPF/CNPJ
+ * so quick registration can pre-fill the corresponding masked field without retyping.
+ */
+export function inferCustomerPrefillFromQuery(rawQuery?: string | null): CustomerQuickPrefill {
+  const empty: CustomerQuickPrefill = { name: '', phone: '', document: '' };
+  const trimmed = (rawQuery || '').trim();
+  if (!trimmed) return empty;
+
+  if (/[a-zA-ZÀ-ÿ]/.test(trimmed)) {
+    return { name: trimmed, phone: '', document: '' };
+  }
+
+  const digits = onlyDigits(trimmed);
+  if (!digits) return empty;
+
+  if (trimmed.includes('.') || trimmed.includes('/')) {
+    return { name: '', phone: '', document: formatCpfCnpjMask(digits) };
+  }
+
+  if (trimmed.includes('(') || trimmed.includes(')') || trimmed.startsWith('+')) {
+    return { name: '', phone: formatPhoneMask(digits), document: '' };
+  }
+
+  if (digits.length === 14) {
+    return { name: '', phone: '', document: formatCpfCnpjMask(digits) };
+  }
+
+  if (digits.length === 12 || digits.length === 13) {
+    if (digits.startsWith('55')) {
+      return { name: '', phone: formatPhoneMask(digits), document: '' };
+    }
+    return { name: '', phone: '', document: formatCpfCnpjMask(digits) };
+  }
+
+  if (digits.length === 11) {
+    if (/^\d{2}[\s-]\d{5}-\d{4}$/.test(trimmed)) {
+      return { name: '', phone: formatPhoneMask(digits), document: '' };
+    }
+    if (/^\d{9}-\d{2}$/.test(trimmed)) {
+      return { name: '', phone: '', document: formatCpfCnpjMask(digits) };
+    }
+    if (isValidCpf(digits)) {
+      return { name: '', phone: '', document: formatCpfCnpjMask(digits) };
+    }
+    if (digits[0] !== '0' && digits[2] === '9' && isValidBrazilPhone(digits)) {
+      return { name: '', phone: formatPhoneMask(digits), document: '' };
+    }
+    return { name: '', phone: '', document: formatCpfCnpjMask(digits) };
+  }
+
+  return { name: '', phone: formatPhoneMask(digits), document: '' };
+}

@@ -58,6 +58,7 @@ import {
   findCustomerDuplicateConflict,
   formatCpfCnpjMask,
   formatPhoneMask,
+  inferCustomerPrefillFromQuery,
   isValidBrazilPhone,
   validateCpfCnpjOptional
 } from '@/lib/customer-validation';
@@ -136,6 +137,8 @@ export default function NovaEntradaPage() {
 
   // Keyboard-first navigation refs
   const orderFormRef = useRef<HTMLFormElement | null>(null);
+  const quickCustNameInputRef = useRef<HTMLInputElement | null>(null);
+  const quickCustPhoneInputRef = useRef<HTMLInputElement | null>(null);
   const pendingFocusItemIdRef = useRef<string | null>(null);
   const addItemShortcutRef = useRef<() => void>(() => {});
 
@@ -467,6 +470,23 @@ export default function NovaEntradaPage() {
     setNewCustSecondaryPhone('');
     setNewCustSecondaryPhoneIsWhatsapp(false);
     setNewCustDoc('');
+  };
+
+  const openQuickCustomerModal = (initialQuery?: string) => {
+    resetQuickCustomerForm();
+    const prefill = inferCustomerPrefillFromQuery(initialQuery);
+    setNewCustName(prefill.name);
+    setNewCustPhone(prefill.phone);
+    setNewCustDoc(prefill.document);
+    setShowQuickCustomerModal(true);
+
+    requestAnimationFrame(() => {
+      if (prefill.name && !prefill.phone) {
+        quickCustPhoneInputRef.current?.focus();
+      } else {
+        quickCustNameInputRef.current?.focus();
+      }
+    });
   };
 
   const advanceFocusAfterCustomerSelected = () => {
@@ -898,7 +918,7 @@ export default function NovaEntradaPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setShowQuickCustomerModal(true)}
+                onClick={() => openQuickCustomerModal()}
                 className="h-8 text-xs font-semibold rounded-xl text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 gap-1.5"
               >
                 <UserPlus className="w-3.5 h-3.5" />
@@ -921,7 +941,7 @@ export default function NovaEntradaPage() {
                   selectedCustomerId={selectedCustomerId}
                   onSelect={setSelectedCustomerId}
                   onEnterAdvance={advanceFromElement}
-                  onQuickRegister={() => setShowQuickCustomerModal(true)}
+                  onQuickRegister={openQuickCustomerModal}
                   placeholder="Digite o nome, telefone ou CPF do cliente..."
                   required
                 />
@@ -1475,12 +1495,12 @@ export default function NovaEntradaPage() {
                   <span className="text-red-500 font-bold ml-1">*</span>
                 </label>
                 <Input
+                  ref={quickCustNameInputRef}
                   required
                   placeholder="Ex: João da Silva / Empresa LTDA"
                   value={newCustName}
                   onChange={e => setNewCustName(e.target.value)}
                   className="h-10 text-xs rounded-xl"
-                  autoFocus
                 />
               </div>
 
@@ -1501,6 +1521,7 @@ export default function NovaEntradaPage() {
                   </label>
                 </div>
                 <Input
+                  ref={quickCustPhoneInputRef}
                   required
                   type="tel"
                   inputMode="tel"

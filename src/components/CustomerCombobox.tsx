@@ -4,13 +4,20 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, ChevronDown, Check, X, User, Phone, FileText, UserPlus, Building } from 'lucide-react';
 import { Customer } from '@/types';
 import { Badge } from '@/components/ui/badge';
+import { onlyDigits } from '@/lib/customer-validation';
+
+function formatCustomerDisplay(customer: Customer): string {
+  const docTag = customer.document ? ` • ${customer.document}` : '';
+  const phoneTag = customer.phone ? ` • Tel: ${customer.phone}` : '';
+  return `${customer.name}${phoneTag}${docTag}`;
+}
 
 interface CustomerComboboxProps {
   customers: Customer[];
   selectedCustomerId: string;
   onSelect: (customerId: string) => void;
   onEnterAdvance?: (currentInput: HTMLInputElement | null) => void;
-  onQuickRegister?: () => void;
+  onQuickRegister?: (initialQuery?: string) => void;
   placeholder?: string;
   required?: boolean;
   disabled?: boolean;
@@ -39,63 +46,67 @@ export function CustomerCombobox({
     return customers.find(c => c.id === selectedCustomerId);
   }, [customers, selectedCustomerId]);
 
+  const selectedCustomerDisplay = useMemo(() => {
+    return selectedCustomer ? formatCustomerDisplay(selectedCustomer) : '';
+  }, [selectedCustomer]);
+
+  const isShowingSelectedLabel = Boolean(selectedCustomer && searchQuery === selectedCustomerDisplay);
+
   // Sync display value when selectedCustomer changes and dropdown is closed
   useEffect(() => {
     if (!isOpen) {
-      if (selectedCustomer) {
-        const docTag = selectedCustomer.document ? ` • ${selectedCustomer.document}` : '';
-        const phoneTag = selectedCustomer.phone ? ` • Tel: ${selectedCustomer.phone}` : '';
-        setSearchQuery(`${selectedCustomer.name}${phoneTag}${docTag}`);
-      } else {
-        setSearchQuery('');
-      }
+      setSearchQuery(selectedCustomerDisplay);
     }
-  }, [selectedCustomer, isOpen]);
+  }, [selectedCustomerDisplay, isOpen]);
 
   // Click outside listener to close dropdown
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
-        if (selectedCustomer) {
-          const docTag = selectedCustomer.document ? ` • ${selectedCustomer.document}` : '';
-          const phoneTag = selectedCustomer.phone ? ` • Tel: ${selectedCustomer.phone}` : '';
-          setSearchQuery(`${selectedCustomer.name}${phoneTag}${docTag}`);
-        } else {
-          setSearchQuery('');
-        }
+        setSearchQuery(selectedCustomerDisplay);
       }
     }
 
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [selectedCustomer]);
+  }, [selectedCustomerDisplay]);
 
   // Filter customers based on search query
   const filteredCustomers = useMemo(() => {
-    if (!searchQuery.trim() || (!isOpen && selectedCustomer)) {
+    if (!searchQuery.trim() || isShowingSelectedLabel) {
       return customers;
     }
 
     const query = searchQuery.toLowerCase().trim();
     const queryParts = query.split(/\s+/);
+    const hasLetters = /[a-zA-ZÀ-ÿ]/.test(query);
+    const queryDigits = !hasLetters ? onlyDigits(query) : '';
 
     return customers.filter(c => {
-      const targetStr = `${c.name} ${c.phone || ''} ${c.secondary_phone || ''} ${c.document || ''} ${c.company_name || ''} ${c.email || ''} #${c.internal_code || ''}`.toLowerCase();
+      const targetStr = `${c.name} ${c.phone || ''} ${onlyDigits(c.phone)} ${c.secondary_phone || ''} ${onlyDigits(c.secondary_phone)} ${c.document || ''} ${onlyDigits(c.document)} ${c.company_name || ''} ${c.email || ''} #${c.internal_code || ''}`.toLowerCase();
+      if (queryDigits && targetStr.includes(queryDigits)) {
+        return true;
+      }
       return queryParts.every(part => targetStr.includes(part));
     });
-  }, [customers, searchQuery, isOpen, selectedCustomer]);
+  }, [customers, searchQuery, isShowingSelectedLabel]);
 
   // Reset highlight index on filter change
   useEffect(() => {
     setHighlightedIndex(0);
   }, [filteredCustomers]);
 
+  const triggerQuickRegister = () => {
+    setIsOpen(false);
+    if (!onQuickRegister) return;
+    const rawQuery = isShowingSelectedLabel ? '' : searchQuery.trim();
+    onQuickRegister(rawQuery || undefined);
+  };
+
   const handleSelectCustomer = (customer: Customer, shouldAdvance = false) => {
     onSelect(customer.id);
-    const docTag = customer.document ? ` • ${customer.document}` : '';
-    const phoneTag = customer.phone ? ` • Tel: ${customer.phone}` : '';
-    setSearchQuery(`${customer.name}${phoneTag}${docTag}`);
+    setSearchQuery(formatCustomerDisplay(customer));
     setIsOpen(false);
     if (shouldAdvance && onEnterAdvance) {
       requestAnimationFrame(() => onEnterAdvance(inputRef.current));
@@ -134,8 +145,13 @@ export function CustomerCombobox({
       case 'Enter':
         e.preventDefault();
         e.stopPropagation();
-        if (filteredCustomers[highlightedIndex]) {
+        if (isShowingSelectedLabel && selectedCustomer && onEnterAdvance) {
+          setIsOpen(false);
+          onEnterAdvance(inputRef.current);
+        } else if (filteredCustomers[highlightedIndex]) {
           handleSelectCustomer(filteredCustomers[highlightedIndex], true);
+        } else if (filteredCustomers.length === 0 && searchQuery.trim() && !isShowingSelectedLabel && onQuickRegister) {
+          triggerQuickRegister();
         } else if (selectedCustomer && onEnterAdvance) {
           setIsOpen(false);
           onEnterAdvance(inputRef.current);
@@ -144,13 +160,7 @@ export function CustomerCombobox({
       case 'Escape':
         e.preventDefault();
         setIsOpen(false);
-        if (selectedCustomer) {
-          const docTag = selectedCustomer.document ? ` • ${selectedCustomer.document}` : '';
-          const phoneTag = selectedCustomer.phone ? ` • Tel: ${selectedCustomer.phone}` : '';
-          setSearchQuery(`${selectedCustomer.name}${phoneTag}${docTag}`);
-        } else {
-          setSearchQuery('');
-        }
+        setSearchQuery(selectedCustomerDisplay);
         break;
       case 'Tab':
         setIsOpen(false);
@@ -237,10 +247,7 @@ export function CustomerCombobox({
             {onQuickRegister && (
               <button
                 type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  onQuickRegister();
-                }}
+                onClick={triggerQuickRegister}
                 className="text-[11px] font-bold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 flex items-center gap-1"
               >
                 <UserPlus className="w-3 h-3" />
@@ -262,10 +269,7 @@ export function CustomerCombobox({
                 {onQuickRegister && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsOpen(false);
-                      onQuickRegister();
-                    }}
+                    onClick={triggerQuickRegister}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs shadow-sm transition-colors"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
@@ -356,10 +360,7 @@ export function CustomerCombobox({
             <div className="p-2 bg-slate-50 dark:bg-slate-850 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  onQuickRegister();
-                }}
+                onClick={triggerQuickRegister}
                 className="w-full py-1.5 px-3 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-dashed border-emerald-300 dark:border-emerald-800 flex items-center justify-center gap-1.5 transition-colors"
               >
                 <UserPlus className="w-3.5 h-3.5" />

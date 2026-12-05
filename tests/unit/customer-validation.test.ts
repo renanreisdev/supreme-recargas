@@ -4,6 +4,7 @@ import {
   findCustomerDuplicateConflict,
   formatCpfCnpjMask,
   formatPhoneMask,
+  inferCustomerPrefillFromQuery,
   isValidBrazilPhone,
   validateCpfCnpjOptional
 } from '@/lib/customer-validation';
@@ -244,5 +245,81 @@ describe('Máscaras e Unicidade de Cadastro de Clientes (Telefone Principal/Secu
     });
     expect(selfDuplicatePhones?.field).toBe('secondary_phone');
     expect(selfDuplicatePhones?.existingCustomer).toBeUndefined();
+  });
+
+  it('6. inferCustomerPrefillFromQuery classifica corretamente nome, telefone e CPF/CNPJ mantendo a máscara', () => {
+    expect(inferCustomerPrefillFromQuery('')).toEqual({ name: '', phone: '', document: '' });
+    expect(inferCustomerPrefillFromQuery('   ')).toEqual({ name: '', phone: '', document: '' });
+
+    // Nomes (inclusive com números, como nome de empresa)
+    expect(inferCustomerPrefillFromQuery('Maria da Silva')).toEqual({
+      name: 'Maria da Silva',
+      phone: '',
+      document: ''
+    });
+    expect(inferCustomerPrefillFromQuery('Oficina 24h LTDA')).toEqual({
+      name: 'Oficina 24h LTDA',
+      phone: '',
+      document: ''
+    });
+
+    // Telefones (sem máscara, mascarado, +55, fixo, parcial)
+    expect(inferCustomerPrefillFromQuery('48999887766')).toEqual({
+      name: '',
+      phone: '(48) 99988-7766',
+      document: ''
+    });
+    expect(inferCustomerPrefillFromQuery('(48) 99988-7766')).toEqual({
+      name: '',
+      phone: '(48) 99988-7766',
+      document: ''
+    });
+    expect(inferCustomerPrefillFromQuery('48 99988-7766')).toEqual({
+      name: '',
+      phone: '(48) 99988-7766',
+      document: ''
+    });
+    expect(inferCustomerPrefillFromQuery('+5548999887766')).toEqual({
+      name: '',
+      phone: '(48) 99988-7766',
+      document: ''
+    });
+    expect(inferCustomerPrefillFromQuery('4833445566')).toEqual({
+      name: '',
+      phone: '(48) 3344-5566',
+      document: ''
+    });
+    expect(inferCustomerPrefillFromQuery('999887766')).toEqual({
+      name: '',
+      phone: '(99) 9887-766',
+      document: ''
+    });
+
+    // CPF/CNPJ (válido sem máscara, mascarado, parcial com ponto, CNPJ e CPF inválido começando com 0)
+    expect(inferCustomerPrefillFromQuery(VALID_CPF_1)).toEqual({
+      name: '',
+      phone: '',
+      document: '529.982.247-25'
+    });
+    expect(inferCustomerPrefillFromQuery('529.982.247-25')).toEqual({
+      name: '',
+      phone: '',
+      document: '529.982.247-25'
+    });
+    expect(inferCustomerPrefillFromQuery('123.456')).toEqual({
+      name: '',
+      phone: '',
+      document: '123.456'
+    });
+    expect(inferCustomerPrefillFromQuery(VALID_CNPJ_1)).toEqual({
+      name: '',
+      phone: '',
+      document: '11.222.333/0001-81'
+    });
+    expect(inferCustomerPrefillFromQuery('01234567890')).toEqual({
+      name: '',
+      phone: '',
+      document: '012.345.678-90'
+    });
   });
 });

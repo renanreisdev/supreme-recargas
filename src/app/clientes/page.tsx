@@ -37,6 +37,7 @@ import {
   findCustomerDuplicateConflict,
   formatCpfCnpjMask,
   formatPhoneMask,
+  inferCustomerPrefillFromQuery,
   isValidBrazilPhone,
   onlyDigits,
   validateCpfCnpjOptional
@@ -105,14 +106,15 @@ export default function CustomersPage() {
     );
   });
 
-  const handleOpenCreate = () => {
+  const handleOpenCreate = (initialQuery?: string) => {
+    const prefill = inferCustomerPrefillFromQuery(initialQuery);
     setEditingCustomerId(null);
-    setName('');
-    setPhone('');
+    setName(prefill.name);
+    setPhone(prefill.phone);
     setPhoneIsWhatsapp(true);
     setSecondaryPhone('');
     setSecondaryPhoneIsWhatsapp(false);
-    setDocument('');
+    setDocument(prefill.document);
     setEmail('');
     setCompanyName('');
     setNotes('');
@@ -518,7 +520,7 @@ export default function CustomersPage() {
               </Button>
 
               <Button 
-                onClick={handleOpenCreate} 
+                onClick={() => handleOpenCreate(filteredCustomers.length === 0 ? searchTerm : undefined)} 
                 className="bg-emerald-600 hover:bg-emerald-700 font-bold text-xs gap-1.5 shadow-md shadow-emerald-950/30 text-white shrink-0 h-10 rounded-xl px-4"
               >
                 <PlusCircle className="w-4 h-4" />
@@ -657,7 +659,20 @@ export default function CustomersPage() {
               {filteredCustomers.length === 0 && (
                 <tr>
                   <td colSpan={8} className="text-center py-10 text-slate-400">
-                    Nenhum cliente encontrado com os filtros informados.
+                    <div className="flex flex-col items-center gap-3">
+                      <span>Nenhum cliente encontrado com os filtros informados.</span>
+                      {canCreate && searchTerm.trim() && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => handleOpenCreate(searchTerm)}
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 rounded-xl h-9 px-4"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" />
+                          <span>Cadastrar &quot;{searchTerm.trim()}&quot; Agora</span>
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               )}
