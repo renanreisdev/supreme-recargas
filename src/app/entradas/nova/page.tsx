@@ -1148,10 +1148,15 @@ export default function NovaEntradaPage() {
                           const chosenModel = models.find(m => m.id === modelId);
                           setItems(prev => prev.map(it => {
                             if (it.id !== item.id) return it;
-                            const updatedServices = it.services.map(srv => ({
-                              ...srv,
-                              unit_price: AppStore.getServicePriceForModel(srv.service_id, modelId)
-                            }));
+                            const updatedServices = it.services.map(srv => {
+                              const srvDef = allServices.find(s => s.id === srv.service_id);
+                              return {
+                                ...srv,
+                                unit_price: srvDef?.allow_custom_price
+                                  ? srv.unit_price
+                                  : AppStore.getServicePriceForModel(srv.service_id, modelId)
+                              };
+                            });
                             return {
                               ...it,
                               model_id: modelId,
@@ -1300,7 +1305,8 @@ export default function NovaEntradaPage() {
                         const srvDef = allServices.find(s => s.id === srvInput.service_id);
                         if (!srvDef) return null;
                         const isCourtesy = Boolean(srvInput.is_courtesy);
-                        const canUseCourtesy = Boolean(srvDef.allow_courtesy);
+                        const canUseCustomPrice = Boolean(srvDef.allow_custom_price);
+                        const canUseCourtesy = Boolean(srvDef.allow_courtesy) && !canUseCustomPrice;
 
                         return (
                           <div
@@ -1310,7 +1316,9 @@ export default function NovaEntradaPage() {
                               srvInput.selected
                                 ? isCourtesy
                                   ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/80 shadow-sm'
-                                  : 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800/80 shadow-sm'
+                                  : canUseCustomPrice
+                                    ? 'bg-sky-50/80 dark:bg-sky-950/30 border-sky-300 dark:border-sky-800/80 shadow-sm'
+                                    : 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800/80 shadow-sm'
                                 : 'bg-slate-50/50 dark:bg-slate-950/30 border-slate-200 dark:border-slate-800 opacity-70 hover:opacity-100'
                             }`}
                           >
@@ -1336,7 +1344,12 @@ export default function NovaEntradaPage() {
                                     </span>
                                   </span>
                                 ) : (
-                                  <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0">
+                                  <span className={cn(
+                                    'font-black shrink-0',
+                                    canUseCustomPrice
+                                      ? 'text-sky-600 dark:text-sky-400'
+                                      : 'text-emerald-600 dark:text-emerald-400'
+                                  )}>
                                     {formatCurrency(srvInput.unit_price)}
                                   </span>
                                 )}
@@ -1345,6 +1358,51 @@ export default function NovaEntradaPage() {
                                 <p className="text-[10px] text-slate-500 line-clamp-1 mt-0.5">
                                   {srvDef.description}
                                 </p>
+                              )}
+                              {canUseCustomPrice && (
+                                <div
+                                  onClick={e => e.stopPropagation()}
+                                  className="mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-1 cursor-default"
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                                      Valor na abertura (opcional):
+                                    </span>
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-bold">
+                                      Ajustável
+                                    </span>
+                                  </div>
+                                  <div className="relative">
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
+                                      R$
+                                    </span>
+                                    <Input
+                                      type="number"
+                                      min="0"
+                                      step="0.50"
+                                      value={srvInput.unit_price}
+                                      onChange={e => {
+                                        const nextPrice = Math.max(0, parseFloat(e.target.value) || 0);
+                                        setItems(prev => prev.map(it => {
+                                          if (it.id !== item.id) return it;
+                                          return {
+                                            ...it,
+                                            services: it.services.map(s =>
+                                              s.service_id === srvInput.service_id
+                                                ? { ...s, unit_price: nextPrice, selected: true, is_courtesy: false }
+                                                : s
+                                            )
+                                          };
+                                        }));
+                                      }}
+                                      placeholder="0.00"
+                                      className="h-7 pl-7 pr-2 text-xs font-mono font-bold bg-white dark:bg-slate-900 border-sky-300 dark:border-sky-800"
+                                    />
+                                  </div>
+                                  <p className="text-[9px] text-slate-500 dark:text-slate-400 leading-tight">
+                                    Deixe R$ 0,00 agora ou informe o valor já na abertura (também editável na baixa).
+                                  </p>
+                                </div>
                               )}
                               {canUseCourtesy && (
                                 <div className="mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between">

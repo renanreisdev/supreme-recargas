@@ -382,6 +382,7 @@ export interface Service {
   description?: string;
   default_price: number;
   allow_courtesy?: boolean;
+  allow_custom_price?: boolean;
   estimated_time_minutes?: number;
   is_active: boolean;
   category_ids?: string[]; // Compatible category IDs
@@ -542,6 +543,22 @@ export interface ItemQualityReview {
   customer_feedback?: string;
   decided_at?: string;
   updated_at: string;
+}
+
+export interface ItemModelChangeRecord {
+  id: string;
+  changed_at: string;
+  changed_by: string;
+  from_model_id: string;
+  from_model_name: string;
+  to_model_id: string;
+  to_model_name: string;
+  reason?: string;
+  recalculated_prices: boolean;
+  old_item_total: number;
+  new_item_total: number;
+  old_order_total: number;
+  new_order_total: number;
 }
 
 export interface ServiceOrderItem {
@@ -1078,6 +1095,7 @@ export interface PresetImportServiceInput {
   description?: string;
   default_price: number;
   allow_courtesy?: boolean;
+  allow_custom_price?: boolean;
   estimated_time_minutes?: number;
   category_slugs?: string[];
 }

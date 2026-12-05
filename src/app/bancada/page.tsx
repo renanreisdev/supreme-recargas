@@ -112,6 +112,7 @@ import { Badge } from '@/components/ui/badge';
 import { Select } from '@/components/ui/select';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
+import { ItemModelSwapPanel } from '@/components/ItemModelSwapPanel';
 import { toast } from '@/lib/toast';
 
 const COLOR_MAP: Record<string, { bg: string; border: string; text: string; headerBg: string; badge: string }> = {
@@ -236,6 +237,7 @@ export default function TechnicianWorkbenchPage() {
   const canTransferAssignedItem = hasPermission('transfer_assigned_tech_order') || currentUser?.role === 'ADMINISTRADOR';
   const canEditOtherTechOrder = hasPermission('edit_other_technician_orders') || currentUser?.role === 'ADMINISTRADOR';
   const canAdjustItemServices = hasPermission('adjust_item_services') || currentUser?.role === 'ADMINISTRADOR';
+  const canChangeItemModel = hasPermission('change_item_model') || currentUser?.role === 'ADMINISTRADOR';
 
   const resolveVerdictsForItem = (item: ServiceOrderItem | null, catList: ItemCategory[] = categories): TechnicalVerdictOption[] => {
     if (!item) return [];
@@ -1585,6 +1587,26 @@ export default function TechnicianWorkbenchPage() {
                     </Select>
                   </div>
                 </div>
+
+                {/* Troca de Modelo / Item na Bancada (com registro histórico & auditoria) */}
+                <ItemModelSwapPanel
+                  orderId={selectedItem.service_order_id}
+                  item={selectedItem}
+                  tenantId={currentCompany.id}
+                  canChangeModel={canChangeItemModel && !isReadOnlyMode}
+                  currentUserName={currentUser.full_name || 'Técnico'}
+                  displayMode={settings?.item_description_display_mode || 'BASIC'}
+                  onUpdated={({ item: refreshedItem }) => {
+                    setSelectedItem({
+                      ...refreshedItem,
+                      order_number: selectedItem.order_number,
+                      order_notes: selectedItem.order_notes,
+                      customer: selectedItem.customer,
+                      customer_name: selectedItem.customer_name
+                    });
+                    loadData();
+                  }}
+                />
 
                 {/* Ajuste / Troca de Serviços do Item na Bancada */}
                 <ItemServicesPanel

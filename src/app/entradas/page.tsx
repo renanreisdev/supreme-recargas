@@ -89,9 +89,11 @@ function EntriesListContent() {
 
   const canApplyDiscount = hasPermission('apply_discount_on_delivery') || hasPermission('orders_discount') || currentUser?.role === 'ADMINISTRADOR';
   const canAllowZeroValue = hasPermission('allow_zero_value_delivery') || currentUser?.role === 'ADMINISTRADOR';
+  const canEditEntry = hasPermission('edit_entry') || hasPermission('orders_edit') || currentUser?.role === 'ADMINISTRADOR';
   const canReopenEntry = hasPermission('reopen_entry') || hasPermission('orders_reopen') || currentUser?.role === 'ADMINISTRADOR';
   const canDeleteEntry = hasPermission('delete_entry') || hasPermission('orders_cancel') || currentUser?.role === 'ADMINISTRADOR';
   const canAdjustItemServices = hasPermission('adjust_item_services') || currentUser?.role === 'ADMINISTRADOR';
+  const canChangeItemModel = hasPermission('change_item_model') || currentUser?.role === 'ADMINISTRADOR';
 
   const loadData = () => {
     const data = AppStore.getServiceOrders(currentCompany.id);
@@ -553,15 +555,17 @@ function EntriesListContent() {
                     </Button>
                     {!isDelivered && order.status !== 'CANCELADA' && (
                       <>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setOrderToEdit(order)}
-                          className="text-xs h-8 rounded-xl px-2.5 gap-1"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Editar</span>
-                        </Button>
+                        {canEditEntry && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setOrderToEdit(order)}
+                            className="text-xs h-8 rounded-xl px-2.5 gap-1"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Editar</span>
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           onClick={() => setSelectedOrderForDelivery(order)}
@@ -720,7 +724,7 @@ function EntriesListContent() {
                           <Eye className="w-3.5 h-3.5" />
                         </Button>
 
-                        {!isDelivered && order.status !== 'CANCELADA' && (
+                        {canEditEntry && !isDelivered && order.status !== 'CANCELADA' && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -847,7 +851,7 @@ function EntriesListContent() {
 
       {/* Edit Open Order Modal */}
       <EditOrderModal
-        isOpen={!!orderToEdit}
+        isOpen={canEditEntry && !!orderToEdit}
         order={orderToEdit}
         onClose={() => setOrderToEdit(null)}
         onSuccess={loadData}
@@ -863,6 +867,12 @@ function EntriesListContent() {
         company={currentCompany}
         settings={settings}
         canReopen={canReopenEntry}
+        canChangeItemModel={canChangeItemModel}
+        currentUserName={currentUser?.full_name || 'Operador'}
+        onOrderUpdated={(updatedOrder) => {
+          setSelectedOrderForDetails({ ...updatedOrder, items: [...(updatedOrder.items || [])] });
+          loadData();
+        }}
         onOpenDelivery={(ord) => setSelectedOrderForDelivery(ord)}
         onOpenReopen={(ord) => setOrderToReopen(ord)}
         onSendWhatsApp={(ord) => handleSendWhatsAppOrder(ord)}

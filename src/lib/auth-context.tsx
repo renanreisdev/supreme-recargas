@@ -398,6 +398,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       case 'view_financial_reports':
       case 'view_revenue_dashboard':
       case 'view_audit_logs':
+      case 'edit_entry':
       case 'reopen_entry':
       case 'delete_entry':
       case 'close_uncompleted_entry':
@@ -406,6 +407,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       case 'transfer_assigned_tech_order':
       case 'edit_other_technician_orders':
       case 'adjust_item_services':
+      case 'change_item_model':
+      case 'orders_edit':
       case 'orders_cancel':
       case 'orders_reopen':
       case 'orders_discount':

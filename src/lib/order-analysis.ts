@@ -113,9 +113,15 @@ function mapActionToTitleAndTone(actionRaw?: string): { title: string; tone: Ord
       return { title: 'Diagnóstico e bancada', tone: 'amber' };
     case 'ATRIBUICAO_TECNICO':
       return { title: 'Técnico atribuído', tone: 'purple' };
+    case 'EDICAO_ORDEM_SERVICO':
+      return { title: 'Dados da OS editados', tone: 'blue' };
+    case 'TROCA_MODELO_ITEM':
+      return { title: 'Modelo do item alterado', tone: 'amber' };
     case 'AJUSTE_SERVICO_OS':
+    case 'AJUSTE_SERVICO_ITEM':
+    case 'AJUSTE_VALOR_SERVICO':
     case 'SERVICO':
-      return { title: 'Serviços atualizados', tone: 'purple' };
+      return { title: action === 'AJUSTE_VALOR_SERVICO' ? 'Valor do serviço ajustado' : 'Serviços atualizados', tone: 'purple' };
     case 'ENTREGA_ORDEM_SERVICO':
       return { title: 'Entregue e baixada', tone: 'emerald' };
     case 'REABERTURA_ORDEM_SERVICO':

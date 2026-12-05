@@ -78,6 +78,7 @@ import {
   PresetImportResult,
   CategoryCustomField,
   ItemQualityReview,
+  ItemModelChangeRecord,
   ReceiptCopyConfig,
   SyncOperationMode
 } from '@/types';
@@ -1148,6 +1149,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
     permissions: {
       create_entry: true,
       view_entries: true,
+      edit_entry: true,
       register_delivery: true,
       close_uncompleted_entry: true,
       apply_discount_on_delivery: true,
@@ -1161,6 +1163,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       transfer_assigned_tech_order: true,
       edit_other_technician_orders: true,
       adjust_item_services: true,
+      change_item_model: true,
       customize_kanban: true,
       reopen_entry: true,
       delete_entry: true,
@@ -1186,6 +1189,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
     permissions: {
       create_entry: true,
       view_entries: true,
+      edit_entry: false,
       register_delivery: true,
       close_uncompleted_entry: false,
       apply_discount_on_delivery: true,
@@ -1199,6 +1203,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       transfer_assigned_tech_order: false,
       edit_other_technician_orders: false,
       adjust_item_services: false,
+      change_item_model: false,
       customize_kanban: false,
       reopen_entry: false,
       delete_entry: false,
@@ -1224,6 +1229,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
     permissions: {
       create_entry: false,
       view_entries: false,
+      edit_entry: false,
       register_delivery: false,
       close_uncompleted_entry: false,
       apply_discount_on_delivery: false,
@@ -1237,6 +1243,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       transfer_assigned_tech_order: false,
       edit_other_technician_orders: false,
       adjust_item_services: false,
+      change_item_model: false,
       customize_kanban: false,
       reopen_entry: false,
       delete_entry: false,
@@ -3903,7 +3910,8 @@ export class AppStore {
     const services = data.services || INITIAL_SERVICES;
     const srv = services.find((s: Service) => s.id === serviceId);
     if (!srv) return 0;
-    
+    if (srv.allow_custom_price) return 0;
+
     if (modelId) {
       const models = data.models || INITIAL_MODELS;
       const model = models.find((m: ItemModel) => m.id === modelId);
@@ -4117,11 +4125,17 @@ export class AppStore {
     const normalizedName = normalizeSingleSpaceText(service.name);
     const normalizedDesc =
       service.description !== undefined ? normalizeSingleSpaceText(service.description) || undefined : undefined;
+    const allowCustomPrice = Boolean(service.allow_custom_price);
+    const allowCourtesy = allowCustomPrice ? false : Boolean(service.allow_courtesy);
+    const defaultPrice = allowCustomPrice ? 0 : (Number(service.default_price) || 0);
+
     const newService: Service = {
       ...service,
       name: normalizedName,
       description: normalizedDesc,
-      allow_courtesy: Boolean(service.allow_courtesy),
+      default_price: defaultPrice,
+      allow_courtesy: allowCourtesy,
+      allow_custom_price: allowCustomPrice,
       id: generateUUID(),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -4140,6 +4154,7 @@ export class AppStore {
         description: newService.description || null,
         default_price: newService.default_price || 0,
         allow_courtesy: Boolean(newService.allow_courtesy),
+        allow_custom_price: Boolean(newService.allow_custom_price),
         estimated_time_minutes: newService.estimated_time_minutes || 60,
         category_ids: newService.category_ids || [],
         is_active: newService.is_active !== false
@@ -4147,13 +4162,19 @@ export class AppStore {
       tenant_id: newService.tenant_id
     });
 
+    const modeSummary = newService.allow_custom_price
+      ? 'Valor ajustável na OS'
+      : newService.allow_courtesy
+        ? 'Cortesia permitida'
+        : 'Preço fixo padrão';
+
     this.logAudit({
       tenant_id: newService.tenant_id,
       user_name: performedByName || 'Administrador',
       action: 'CADASTRO_SERVICO',
       resource: 'services',
       resource_id: newService.id,
-      details: `Cadastrado serviço "${newService.name}" (Valor padrão: R$ ${(newService.default_price || 0).toFixed(2)}, Cortesia: ${newService.allow_courtesy ? 'Permitida' : 'Não'}, Código: ${newService.code})`
+      details: `Cadastrado serviço "${newService.name}" (Valor padrão: R$ ${(newService.default_price || 0).toFixed(2)}, Modalidade: ${modeSummary}, Código: ${newService.code})`
     });
 
     return newService;
@@ -4171,6 +4192,13 @@ export class AppStore {
     if (normalizedUpdates.description !== undefined) {
       normalizedUpdates.description = normalizeSingleSpaceText(normalizedUpdates.description) || undefined;
     }
+    // Mutual exclusivity between allow_courtesy and allow_custom_price
+    if (normalizedUpdates.allow_custom_price === true) {
+      normalizedUpdates.allow_courtesy = false;
+      normalizedUpdates.default_price = 0;
+    } else if (normalizedUpdates.allow_courtesy === true) {
+      normalizedUpdates.allow_custom_price = false;
+    }
     const updated = { ...old, ...normalizedUpdates, updated_at: new Date().toISOString() };
     data.services[idx] = updated;
     this.saveStoreData(data);
@@ -4179,11 +4207,14 @@ export class AppStore {
     const diffs: string[] = [];
     if (normalizedUpdates.name !== undefined && normalizedUpdates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${normalizedUpdates.name}"`);
     if (normalizedUpdates.code !== undefined && normalizedUpdates.code !== old.code) diffs.push(`Código de "${old.code}" para "${normalizedUpdates.code}"`);
-    if (updates.default_price !== undefined && updates.default_price !== old.default_price) {
-      diffs.push(`Preço padrão de R$ ${Number(old.default_price || 0).toFixed(2)} para R$ ${Number(updates.default_price || 0).toFixed(2)}`);
+    if (normalizedUpdates.default_price !== undefined && normalizedUpdates.default_price !== old.default_price) {
+      diffs.push(`Preço padrão de R$ ${Number(old.default_price || 0).toFixed(2)} para R$ ${Number(normalizedUpdates.default_price || 0).toFixed(2)}`);
     }
-    if (updates.allow_courtesy !== undefined && Boolean(updates.allow_courtesy) !== Boolean(old.allow_courtesy)) {
-      diffs.push(`Cortesia na venda ${updates.allow_courtesy ? 'Habilitada' : 'Desabilitada'}`);
+    if (normalizedUpdates.allow_courtesy !== undefined && Boolean(normalizedUpdates.allow_courtesy) !== Boolean(old.allow_courtesy)) {
+      diffs.push(`Cortesia na venda ${normalizedUpdates.allow_courtesy ? 'Habilitada' : 'Desabilitada'}`);
+    }
+    if (normalizedUpdates.allow_custom_price !== undefined && Boolean(normalizedUpdates.allow_custom_price) !== Boolean(old.allow_custom_price)) {
+      diffs.push(`Valor ajustável na OS ${normalizedUpdates.allow_custom_price ? 'Habilitado' : 'Desabilitado'}`);
     }
     if (updates.estimated_time_minutes !== undefined && updates.estimated_time_minutes !== old.estimated_time_minutes) {
       diffs.push(`Tempo estimado de ${old.estimated_time_minutes || 0}min para ${updates.estimated_time_minutes}min`);
@@ -5544,6 +5575,131 @@ export class AppStore {
     return order;
   }
 
+  static updateOrderItemServicePrice(
+    orderId: string,
+    itemServiceId: string,
+    newUnitPrice: number,
+    performedByName?: string
+  ): ServiceOrder {
+    const data = this.getStoreData();
+    const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === orderId);
+    if (orderIdx === -1) throw new Error('Ordem de Serviço não encontrada.');
+
+    const order: ServiceOrder = data.serviceOrders[orderIdx];
+    if (order.status === 'ENTREGUE' || order.status === 'CANCELADA') {
+      throw new Error('Não é possível ajustar o valor de um serviço em OS já entregue ou cancelada.');
+    }
+
+    let targetItem: ServiceOrderItem | null = null;
+    let targetService: ServiceOrderItemService | null = null;
+    for (const item of order.items || []) {
+      const srv = (item.services || []).find((s: ServiceOrderItemService) => s.id === itemServiceId);
+      if (srv) {
+        targetItem = item;
+        targetService = srv;
+        break;
+      }
+    }
+
+    if (!targetItem || !targetService) {
+      throw new Error('Serviço do item não encontrado na Ordem de Serviço.');
+    }
+    if (targetService.status === 'CANCELADO') {
+      throw new Error('Não é possível alterar o valor de um serviço cancelado.');
+    }
+
+    const parsed = Number(newUnitPrice);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new Error('Informe um valor válido igual ou maior que zero.');
+    }
+
+    const safePrice = Number(parsed.toFixed(2));
+    const oldUnitPrice = Number(targetService.unit_price) || 0;
+    const qty = Math.max(1, Number(targetService.quantity) || 1);
+    const gross = Number((safePrice * qty).toFixed(2));
+    const nowIso = new Date().toISOString();
+    const actorName = performedByName || 'Atendente';
+    const isWaived = Boolean(targetService.is_courtesy || targetService.field_data?.verdict_waived);
+
+    targetService.unit_price = safePrice;
+    if (isWaived) {
+      targetService.discount_amount = gross;
+      targetService.total_amount = 0;
+    } else {
+      const existingDiscount = Math.min(Number(targetService.discount_amount) || 0, gross);
+      targetService.discount_amount = existingDiscount;
+      targetService.total_amount = Math.max(
+        0,
+        Number((gross - existingDiscount + (Number(targetService.surcharge_amount) || 0)).toFixed(2))
+      );
+    }
+    targetService.field_data = {
+      ...(targetService.field_data || {}),
+      custom_price_adjusted: true,
+      custom_price_updated_at: nowIso,
+      custom_price_updated_by: actorName
+    };
+    targetService.updated_at = nowIso;
+    targetItem.updated_at = nowIso;
+
+    this.recalculateOrderTotals(order, nowIso);
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_order_item_services',
+      action: 'UPDATE',
+      payload: {
+        unit_price: targetService.unit_price,
+        discount_amount: targetService.discount_amount,
+        total_amount: targetService.total_amount,
+        field_data: targetService.field_data,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: targetService.id,
+      tenant_id: order.tenant_id
+    });
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_order_items',
+      action: 'UPDATE',
+      payload: {
+        subtotal_amount: targetItem.subtotal_amount,
+        total_amount: targetItem.total_amount,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: targetItem.id,
+      tenant_id: order.tenant_id
+    });
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_orders',
+      action: 'UPDATE',
+      payload: {
+        subtotal_amount: order.subtotal_amount,
+        total_amount: order.total_amount,
+        remaining_amount: order.remaining_amount,
+        financial_status: order.financial_status,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: order.id,
+      tenant_id: order.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: order.tenant_id,
+      user_name: actorName,
+      action: 'AJUSTE_VALOR_SERVICO',
+      resource: 'service_order_item_services',
+      resource_id: targetService.id,
+      details: `Valor do serviço "${targetService.service_name || 'Serviço'}" na OS nº ${order.order_number} ajustado de R$ ${oldUnitPrice.toFixed(2)} para R$ ${safePrice.toFixed(2)} (Novo total da OS: R$ ${order.total_amount.toFixed(2)})`
+    });
+
+    return order;
+  }
+
   static async submitCustomerQualityDecisionAsync(
     tokenOrOrderId: string,
     itemId: string,
@@ -6428,6 +6584,197 @@ export class AppStore {
     });
 
     return updatedOrder;
+  }
+
+  static changeServiceOrderItemModel(
+    orderId: string,
+    itemId: string,
+    params: {
+      newModelId: string;
+      reason?: string;
+      recalculatePrices?: boolean;
+      performedByName?: string;
+    }
+  ): {
+    order: ServiceOrder;
+    item: ServiceOrderItem;
+    changeRecord: ItemModelChangeRecord;
+    overpaymentAmount: number;
+  } {
+    const data = this.getStoreData();
+    const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === orderId);
+    if (orderIdx === -1) throw new Error('Ordem de Serviço não encontrada.');
+
+    const order: ServiceOrder = data.serviceOrders[orderIdx];
+    if (order.status === 'ENTREGUE' || order.status === 'CANCELADA') {
+      throw new Error('Não é possível trocar o modelo de um item em uma OS já entregue ou cancelada.');
+    }
+
+    const targetItem = (order.items || []).find((it: ServiceOrderItem) => it.id === itemId);
+    if (!targetItem) throw new Error('Item não encontrado na Ordem de Serviço.');
+
+    const allModels: ItemModel[] = data.models || INITIAL_MODELS;
+    const newModel =
+      allModels.find((m: ItemModel) => m.id === params.newModelId && m.tenant_id === order.tenant_id) ||
+      allModels.find((m: ItemModel) => m.id === params.newModelId);
+    if (!newModel) throw new Error('Novo modelo selecionado não encontrado no catálogo.');
+
+    if (newModel.id === targetItem.model_id) {
+      throw new Error('Selecione um modelo diferente do atual.');
+    }
+
+    const oldModel =
+      targetItem.model || allModels.find((m: ItemModel) => m.id === targetItem.model_id);
+    const oldModelId = oldModel?.id || targetItem.model_id;
+    const oldModelName = oldModel?.name || 'Modelo anterior';
+    const newModelName = newModel.name;
+
+    const oldItemTotal = Number(targetItem.total_amount) || 0;
+    const oldOrderTotal = Number(order.total_amount) || 0;
+    const nowIso = new Date().toISOString();
+    const actorName = params.performedByName || 'Técnico';
+    const cleanReason = normalizeSingleSpaceText(params.reason || '') || undefined;
+    const shouldRecalc = params.recalculatePrices !== false;
+
+    targetItem.model_id = newModel.id;
+    targetItem.category_id = newModel.category_id;
+    targetItem.model = newModel;
+
+    const catalogServices: Service[] = data.services || INITIAL_SERVICES;
+    const pendingServiceMutations: any[] = [];
+
+    if (shouldRecalc && Array.isArray(targetItem.services)) {
+      for (const srv of targetItem.services) {
+        if (srv.status === 'CANCELADO') continue;
+        const catalogDef = catalogServices.find((s: Service) => s.id === srv.service_id);
+        if (catalogDef?.allow_custom_price) continue;
+
+        const nextUnitPrice = this.getServicePriceForModel(srv.service_id, newModel.id);
+        if (!Number.isFinite(nextUnitPrice)) continue;
+
+        const qty = Math.max(1, Number(srv.quantity) || 1);
+        const gross = Number((nextUnitPrice * qty).toFixed(2));
+        const isWaived = Boolean(srv.is_courtesy || srv.field_data?.verdict_waived);
+
+        srv.unit_price = nextUnitPrice;
+        if (isWaived) {
+          srv.discount_amount = gross;
+          srv.total_amount = 0;
+        } else {
+          const existingDiscount = Math.min(Number(srv.discount_amount) || 0, gross);
+          srv.discount_amount = existingDiscount;
+          srv.total_amount = Math.max(
+            0,
+            Number((gross - existingDiscount + (Number(srv.surcharge_amount) || 0)).toFixed(2))
+          );
+        }
+        srv.field_data = {
+          ...(srv.field_data || {}),
+          model_price_updated_at: nowIso,
+          model_price_updated_by: actorName
+        };
+        srv.updated_at = nowIso;
+
+        pendingServiceMutations.push({
+          table: 'service_order_item_services',
+          action: 'UPDATE',
+          payload: {
+            unit_price: srv.unit_price,
+            discount_amount: srv.discount_amount,
+            total_amount: srv.total_amount,
+            field_data: srv.field_data,
+            updated_at: nowIso
+          },
+          matchField: 'id',
+          matchValue: srv.id,
+          tenant_id: order.tenant_id
+        });
+      }
+    }
+
+    this.recalculateOrderTotals(order, nowIso);
+
+    const changeRecord: ItemModelChangeRecord = {
+      id: generateUUID(),
+      changed_at: nowIso,
+      changed_by: actorName,
+      from_model_id: oldModelId,
+      from_model_name: oldModelName,
+      to_model_id: newModel.id,
+      to_model_name: newModelName,
+      reason: cleanReason,
+      recalculated_prices: shouldRecalc,
+      old_item_total: oldItemTotal,
+      new_item_total: Number(targetItem.total_amount) || 0,
+      old_order_total: oldOrderTotal,
+      new_order_total: Number(order.total_amount) || 0
+    };
+
+    const existingHistory = Array.isArray(targetItem.custom_field_values?.model_change_history)
+      ? targetItem.custom_field_values!.model_change_history
+      : [];
+
+    targetItem.custom_field_values = {
+      ...(targetItem.custom_field_values || {}),
+      model_change_history: [...existingHistory, changeRecord]
+    };
+    targetItem.updated_at = nowIso;
+
+    this.saveStoreData(data);
+
+    for (const mut of pendingServiceMutations) {
+      this.enqueueOrExecuteMutation(mut);
+    }
+
+    // NOTE: service_order_items in Supabase does NOT have a category_id column
+    this.enqueueOrExecuteMutation({
+      table: 'service_order_items',
+      action: 'UPDATE',
+      payload: {
+        model_id: targetItem.model_id,
+        custom_field_values: targetItem.custom_field_values,
+        subtotal_amount: targetItem.subtotal_amount,
+        total_amount: targetItem.total_amount,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: targetItem.id,
+      tenant_id: order.tenant_id
+    });
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_orders',
+      action: 'UPDATE',
+      payload: {
+        subtotal_amount: order.subtotal_amount,
+        total_amount: order.total_amount,
+        remaining_amount: order.remaining_amount,
+        financial_status: order.financial_status,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: order.id,
+      tenant_id: order.tenant_id
+    });
+
+    const serialSuffix = targetItem.internal_identifier ? ` (#${targetItem.internal_identifier})` : '';
+    const reasonSuffix = cleanReason ? ` — Motivo: ${cleanReason}` : '';
+    const totalSuffix =
+      Math.abs(oldOrderTotal - order.total_amount) >= 0.005
+        ? ` | Total OS: R$ ${oldOrderTotal.toFixed(2)} → R$ ${order.total_amount.toFixed(2)}`
+        : '';
+
+    this.logAudit({
+      tenant_id: order.tenant_id,
+      user_name: actorName,
+      action: 'TROCA_MODELO_ITEM',
+      resource: 'service_order_items',
+      resource_id: targetItem.id,
+      details: `OS #${order.order_number}${serialSuffix}: modelo alterado de "${oldModelName}" para "${newModelName}"${reasonSuffix}${totalSuffix}`
+    });
+
+    const overpaymentAmount = Math.max(0, (Number(order.paid_amount) || 0) - order.total_amount);
+    return { order, item: targetItem, changeRecord, overpaymentAmount };
   }
 
   static deleteServiceOrder(orderId: string, performedByName?: string, reason?: string): boolean {
@@ -8483,6 +8830,7 @@ export class AppStore {
           description: srvInput.description,
           default_price: Number(srvInput.default_price) || 0,
           allow_courtesy: Boolean(srvInput.allow_courtesy),
+          allow_custom_price: Boolean(srvInput.allow_custom_price),
           estimated_time_minutes: Number(srvInput.estimated_time_minutes) || 60,
           category_ids: resolvedCategoryIds,
           is_active: true

@@ -8,11 +8,13 @@ export interface DeliveryServiceLineView {
   serviceId: string;
   name: string;
   quantity: number;
+  unitPrice: number;
   grossAmount: number;
   finalAmount: number;
   kind: DeliveryServiceBillingKind;
   waivedByVerdict?: string;
   allowCourtesyToggle: boolean;
+  allowCustomPriceEdit: boolean;
 }
 
 export interface DeliveryItemView {
@@ -115,9 +117,17 @@ export function buildDeliveryOrderBreakdown(
         itemChargedTotal += finalAmount;
       }
 
+      const isCustomPriceService = Boolean(catalogDef?.allow_custom_price);
+      const allowCustomPriceEdit =
+        !isCancelled &&
+        !waivedByVerdict &&
+        !isCourtesyFlag &&
+        isCustomPriceService;
+
       const allowCourtesyToggle =
         !isCancelled &&
         !waivedByVerdict &&
+        !isCustomPriceService &&
         (Boolean(catalogDef?.allow_courtesy) || isCourtesyFlag);
 
       return {
@@ -125,11 +135,13 @@ export function buildDeliveryOrderBreakdown(
         serviceId: srv.service_id,
         name: srv.service_name || catalogDef?.name || 'Serviço',
         quantity: qty,
+        unitPrice: unit,
         grossAmount,
         finalAmount,
         kind,
         waivedByVerdict,
-        allowCourtesyToggle
+        allowCourtesyToggle,
+        allowCustomPriceEdit
       };
     });
 

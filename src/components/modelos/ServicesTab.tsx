@@ -10,7 +10,8 @@ import {
   Check, 
   X, 
   PlusCircle,
-  Gift
+  Gift,
+  SlidersHorizontal
 } from 'lucide-react';
 import { Service, ItemCategory, Company, Profile } from '@/types';
 import { AppStore } from '@/lib/store';
@@ -62,7 +63,7 @@ export function ServicesTab({
   const [serviceCode, setServiceCode] = useState('');
   const [serviceDesc, setServiceDesc] = useState('');
   const [servicePrice, setServicePrice] = useState('50.00');
-  const [serviceAllowCourtesy, setServiceAllowCourtesy] = useState(false);
+  const [servicePricingMode, setServicePricingMode] = useState<'FIXED' | 'COURTESY' | 'CUSTOM_PRICE'>('FIXED');
   const [serviceEstTime, setServiceEstTime] = useState('45');
   const [selectedServiceCategories, setSelectedServiceCategories] = useState<string[]>([]);
 
@@ -80,7 +81,7 @@ export function ServicesTab({
     setServiceCode('');
     setServiceDesc('');
     setServicePrice('40.00');
-    setServiceAllowCourtesy(false);
+    setServicePricingMode('FIXED');
     setServiceEstTime('45');
     setSelectedServiceCategories(categories.map(c => c.id));
     setShowServiceModal(true);
@@ -97,8 +98,13 @@ export function ServicesTab({
     setServiceName(srv.name);
     setServiceCode(srv.code);
     setServiceDesc(srv.description || '');
-    setServicePrice(String(srv.default_price || '0.00'));
-    setServiceAllowCourtesy(Boolean(srv.allow_courtesy));
+    const mode = srv.allow_custom_price
+      ? 'CUSTOM_PRICE'
+      : srv.allow_courtesy
+        ? 'COURTESY'
+        : 'FIXED';
+    setServicePricingMode(mode);
+    setServicePrice(mode === 'CUSTOM_PRICE' ? '0.00' : String(srv.default_price ?? '0.00'));
     setServiceEstTime(String(srv.estimated_time_minutes || '30'));
     setSelectedServiceCategories(srv.category_ids || categories.map(c => c.id));
     setShowServiceModal(true);
@@ -129,13 +135,16 @@ export function ServicesTab({
     }
 
     const cleanServiceName = normalizeSingleSpaceText(serviceName);
+    const isCustomPriceMode = servicePricingMode === 'CUSTOM_PRICE';
+    const isCourtesyMode = servicePricingMode === 'COURTESY';
     const payload: Partial<Service> = {
       tenant_id: currentCompany.id,
       name: cleanServiceName,
       code: (serviceCode || cleanServiceName.toUpperCase().replace(/\s+/g, '_')).trim(),
       description: normalizeSingleSpaceText(serviceDesc) || undefined,
-      default_price: parseFloat(servicePrice) || 0,
-      allow_courtesy: serviceAllowCourtesy,
+      default_price: isCustomPriceMode ? 0 : (parseFloat(servicePrice) || 0),
+      allow_courtesy: isCourtesyMode,
+      allow_custom_price: isCustomPriceMode,
       estimated_time_minutes: parseInt(serviceEstTime, 10) || 30,
       category_ids: selectedServiceCategories,
       is_active: true
@@ -252,10 +261,16 @@ export function ServicesTab({
                     <td className="p-3.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-extrabold text-slate-900 dark:text-slate-100 text-sm">{srv.name}</span>
-                        {srv.allow_courtesy && (
+                        {srv.allow_courtesy && !srv.allow_custom_price && (
                           <Badge className="bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[9px] font-bold inline-flex items-center gap-1">
                             <Gift className="w-2.5 h-2.5" />
                             Permite Cortesia
+                          </Badge>
+                        )}
+                        {srv.allow_custom_price && (
+                          <Badge className="bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[9px] font-bold inline-flex items-center gap-1">
+                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                            Valor Ajustável na OS
                           </Badge>
                         )}
                       </div>
@@ -288,7 +303,12 @@ export function ServicesTab({
                       </span>
                     </td>
                     <td className="p-3.5 text-right font-black text-emerald-600 dark:text-emerald-400 text-sm">
-                      {formatCurrency(srv.default_price)}
+                      <div>{formatCurrency(srv.allow_custom_price ? 0 : srv.default_price)}</div>
+                      {srv.allow_custom_price && (
+                        <div className="text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                          Ajustável na OS
+                        </div>
+                      )}
                     </td>
                     {canManage && (
                       <td className="p-3.5 text-right">
@@ -387,39 +407,113 @@ export function ServicesTab({
                   <Input
                     type="number"
                     step="0.50"
-                    value={servicePrice}
+                    min="0"
+                    value={servicePricingMode === 'CUSTOM_PRICE' ? '0.00' : servicePrice}
                     onChange={e => setServicePrice(e.target.value)}
+                    disabled={servicePricingMode === 'CUSTOM_PRICE'}
                     placeholder="50.00"
-                    className="pl-9 text-xs font-mono font-bold"
+                    className={cn(
+                      'pl-9 text-xs font-mono font-bold',
+                      servicePricingMode === 'CUSTOM_PRICE' && 'bg-slate-100 dark:bg-slate-800/70 text-slate-500 cursor-not-allowed'
+                    )}
                     required
                   />
                 </div>
+                {servicePricingMode === 'CUSTOM_PRICE' && (
+                  <p className="text-[11px] text-sky-600 dark:text-sky-400 mt-1 font-medium">
+                    Serviço criado com R$ 0,00; o valor será definido na abertura e/ou fechamento da OS.
+                  </p>
+                )}
               </div>
 
-              <label
-                className={cn(
-                  'flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all select-none',
-                  serviceAllowCourtesy
-                    ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
-                    : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
-                )}
-              >
-                <input
-                  type="checkbox"
-                  checked={serviceAllowCourtesy}
-                  onChange={e => setServiceAllowCourtesy(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 rounded text-amber-600 focus:ring-amber-500"
-                />
-                <div className="space-y-0.5">
-                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                    <Gift className="w-3.5 h-3.5 text-amber-600" />
-                    Habilitar opção de Cortesia na hora da venda
-                  </span>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                    Permite manter o valor padrão cadastrado, mas liberar o serviço como R$ 0,00 (Cortesia) na abertura ou baixa da OS.
-                  </p>
-                </div>
-              </label>
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                  Modalidade de Preço na OS
+                </label>
+
+                <label
+                  className={cn(
+                    'flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all select-none',
+                    servicePricingMode === 'FIXED'
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700'
+                      : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="servicePricingMode"
+                    checked={servicePricingMode === 'FIXED'}
+                    onChange={() => {
+                      setServicePricingMode('FIXED');
+                      if (parseFloat(servicePrice) === 0) setServicePrice('40.00');
+                    }}
+                    className="mt-0.5 w-4 h-4 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100 block">
+                      Preço fixo padrão (sem cortesia nem ajuste livre)
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      Cobra o valor padrão do serviço ou da tabela do modelo cadastrado.
+                    </p>
+                  </div>
+                </label>
+
+                <label
+                  className={cn(
+                    'flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all select-none',
+                    servicePricingMode === 'COURTESY'
+                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
+                      : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="servicePricingMode"
+                    checked={servicePricingMode === 'COURTESY'}
+                    onChange={() => setServicePricingMode('COURTESY')}
+                    className="mt-0.5 w-4 h-4 text-amber-600 focus:ring-amber-500"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <Gift className="w-3.5 h-3.5 text-amber-600" />
+                      Habilitar opção de Cortesia na hora da venda
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      Mantém o preço padrão cadastrado, permitindo marcar como Cortesia (R$ 0,00) na abertura ou baixa da OS.
+                    </p>
+                  </div>
+                </label>
+
+                <label
+                  className={cn(
+                    'flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all select-none',
+                    servicePricingMode === 'CUSTOM_PRICE'
+                      ? 'bg-sky-50/80 dark:bg-sky-950/30 border-sky-300 dark:border-sky-800'
+                      : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="servicePricingMode"
+                    checked={servicePricingMode === 'CUSTOM_PRICE'}
+                    onChange={() => {
+                      setServicePricingMode('CUSTOM_PRICE');
+                      setServicePrice('0.00');
+                    }}
+                    className="mt-0.5 w-4 h-4 text-sky-600 focus:ring-sky-500"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600" />
+                      Valor zerado (R$ 0,00) ajustável na abertura e/ou baixa da OS
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      Inicia em R$ 0,00 e libera campo editável de valor na abertura da OS e no fechamento/entrega.
+                    </p>
+                  </div>
+                </label>
+              </div>
 
               <div>
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">

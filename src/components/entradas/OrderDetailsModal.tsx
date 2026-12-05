@@ -44,6 +44,7 @@ import {
 } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { ItemModelSwapPanel } from '@/components/ItemModelSwapPanel';
 
 export interface OrderDetailsModalProps {
   order: ServiceOrder | null;
@@ -52,6 +53,9 @@ export interface OrderDetailsModalProps {
   company?: Company;
   settings?: CompanySettings;
   canReopen?: boolean;
+  canChangeItemModel?: boolean;
+  currentUserName?: string;
+  onOrderUpdated?: (order: ServiceOrder) => void;
   onOpenDelivery?: (order: ServiceOrder) => void;
   onOpenReopen?: (order: ServiceOrder) => void;
   onSendWhatsApp?: (order: ServiceOrder) => void;
@@ -83,6 +87,9 @@ export function OrderDetailsModal({
   company,
   settings,
   canReopen = false,
+  canChangeItemModel = false,
+  currentUserName = 'Operador',
+  onOrderUpdated,
   onOpenDelivery,
   onOpenReopen,
   onSendWhatsApp
@@ -394,6 +401,20 @@ export function OrderDetailsModal({
                         </div>
 
                         <div className="p-3.5 space-y-3">
+                          {rawItem && ((canChangeItemModel && !isDelivered && order.status !== 'CANCELADA') || (Array.isArray(rawItem.custom_field_values?.model_change_history) && rawItem.custom_field_values.model_change_history.length > 0)) && (
+                            <ItemModelSwapPanel
+                              orderId={order.id}
+                              item={rawItem}
+                              tenantId={order.tenant_id}
+                              canChangeModel={Boolean(canChangeItemModel && !isDelivered && order.status !== 'CANCELADA')}
+                              currentUserName={currentUserName}
+                              displayMode={effectiveSettings.item_description_display_mode || 'BASIC'}
+                              onUpdated={({ order: updatedOrder }) => {
+                                onOrderUpdated?.(updatedOrder);
+                              }}
+                            />
+                          )}
+
                           {/* Technical Details (Weighing, Issue, Notes, Checklist, Photos) */}
                           {(weightMetrics ||
                             rawItem?.reported_issue?.trim() ||

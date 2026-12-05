@@ -100,6 +100,7 @@ interface PermissionOption {
 const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'create_entry', label: 'Criar Nova Entrada no Balcão', description: 'Permite receber novos itens/cartuchos e emitir comandas', category: 'Balcão' },
   { key: 'view_entries', label: 'Entradas & Entregas (Listar Comandas)', description: 'Permite acessar a lista geral de comandas e conferência', category: 'Balcão' },
+  { key: 'edit_entry', label: 'Editar Dados de OS Aberta', description: 'Permite alterar cliente, técnico responsável, observações e notas internas de uma ordem de serviço ainda aberta', category: 'Balcão' },
   { key: 'register_delivery', label: 'Registrar Baixa Financeira & Entrega', description: 'Permite receber pagamentos e concluir entregas de itens', category: 'Balcão' },
   { key: 'close_uncompleted_entry', label: 'Encerrar Comanda sem Conclusão Técnica (Desistência)', description: 'Permite dar baixa ou finalizar comandas mesmo com itens não finalizados na bancada técnica (desistência ou devolução)', category: 'Balcão' },
   { key: 'apply_discount_on_delivery', label: 'Conceder Desconto na Baixa / Pagamento', description: 'Permite receber valor menor do que o total da comanda e aplicar a diferença como desconto financeiro (respeitando o limite de % do usuário/grupo)', category: 'Balcão' },
@@ -113,6 +114,7 @@ const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'transfer_assigned_tech_order', label: 'Transferir OS de Outro Técnico (Puxar para Si)', description: 'Permite ao técnico assumir ou transferir para si uma ordem de serviço que já está sob responsabilidade de outro técnico', category: 'Oficina' },
   { key: 'edit_other_technician_orders', label: 'Alterar / Editar OS de Outro Técnico', description: 'Permite visualizar e alterar informações, diagnósticos, laudos, checklists, pesos e serviços em ordens de serviço atribuídas a outro técnico', category: 'Oficina' },
   { key: 'adjust_item_services', label: 'Alterar / Trocar Serviços de Itens na OS & Bancada', description: 'Permite ao técnico ou operador trocar, adicionar, remover ou aplicar cortesia nos serviços de um item já cadastrado (ex.: Recarga ↔ Verificação) com recálculo automático da OS', category: 'Oficina' },
+  { key: 'change_item_model', label: 'Trocar Modelo / Item Cadastrado na OS & Bancada', description: 'Permite substituir o modelo/equipamento de um item já aberto na OS (ex.: 667 Preto XL → 667 Preto normal) com registro histórico em auditoria e recálculo opcional de preços', category: 'Oficina' },
   { key: 'customize_kanban', label: 'Personalizar Colunas do Kanban', description: 'Permite editar nomes, cores e etapas das colunas da bancada', category: 'Oficina' },
   { key: 'reopen_entry', label: 'Reabrir Comandas Finalizadas/Entregues', description: 'Permite reverter o status de comandas entregues ou pagas para novo processamento', category: 'Gestão' },
   { key: 'delete_entry', label: 'Excluir Comandas', description: 'Permite excluir permanentemente comandas e seus itens do sistema', category: 'Gestão' },

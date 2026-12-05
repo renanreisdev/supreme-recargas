@@ -198,6 +198,7 @@ export default function AuditLogsPage() {
               <option value="">-- Todos os Tipos de Ação --</option>
               <optgroup label="Ordens de Serviço & Balcão">
                 <option value="CRIACAO_ORDEM_SERVICO">Abertura de OS</option>
+                <option value="EDICAO_ORDEM_SERVICO">Edição de Dados da OS</option>
                 <option value="ENTREGA_ORDEM_SERVICO">Entrega & Baixa de OS</option>
                 <option value="REABERTURA_ORDEM_SERVICO">Reabertura de OS</option>
                 <option value="EXCLUSAO_ORDEM_SERVICO">Exclusão de OS</option>
@@ -205,6 +206,9 @@ export default function AuditLogsPage() {
               <optgroup label="Oficina & Bancada Técnica">
                 <option value="DIAGNOSTICO_TECNICO">Diagnóstico Técnico & Pesagem</option>
                 <option value="ATRIBUICAO_TECNICO">Atribuição / Transferência de Técnico</option>
+                <option value="TROCA_MODELO_ITEM">Troca de Modelo / Item na OS</option>
+                <option value="AJUSTE_SERVICO_ITEM">Ajuste / Troca de Serviços na OS</option>
+                <option value="AJUSTE_VALOR_SERVICO">Ajuste de Valor de Serviço na OS</option>
               </optgroup>
               <optgroup label="Clientes">
                 <option value="CADASTRO_CLIENTE">Cadastro de Cliente</option>

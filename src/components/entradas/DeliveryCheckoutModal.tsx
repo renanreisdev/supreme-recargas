@@ -12,7 +12,8 @@ import {
   Banknote,
   PlusCircle,
   StickyNote,
-  Package
+  Package,
+  Check
 } from 'lucide-react';
 import { ServiceOrder, PaymentMethod, Profile, Company } from '@/types';
 import { AppStore } from '@/lib/store';
@@ -76,6 +77,7 @@ export function DeliveryCheckoutModal({
   const [showExtraSurchargeBox, setShowExtraSurchargeBox] = useState(false);
   const [useExternalPayment, setUseExternalPayment] = useState(false);
   const [showServicesAdjuster, setShowServicesAdjuster] = useState(false);
+  const [customPriceDrafts, setCustomPriceDrafts] = useState<Record<string, string>>({});
   const [refundMethod, setRefundMethod] = useState<PaymentMethod>('DINHEIRO');
 
   // Zero Value Delivery Justification State
@@ -107,6 +109,7 @@ export function DeliveryCheckoutModal({
       setShowExtraSurchargeBox(false);
       setUseExternalPayment(Boolean(AppStore.getSettings(order.tenant_id).external_payment_mode));
       setShowServicesAdjuster(false);
+      setCustomPriceDrafts({});
       setRefundMethod('DINHEIRO');
       setShowZeroValueModal(false);
       setZeroValueReason('');
@@ -184,6 +187,33 @@ export function DeliveryCheckoutModal({
       toast.success(`Devolução de ${formatCurrency(overpaymentAmount)} registrada no caixa (${refundMethod})!`);
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao registrar devolução no caixa.');
+    }
+  };
+
+  const handleCommitCustomServicePrice = (itemServiceId: string, rawVal: string) => {
+    const normalized = rawVal.replace(',', '.').trim();
+    const parsed = normalized === '' ? 0 : parseFloat(normalized);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      toast.warning('Informe um valor válido igual ou maior que zero.');
+      return;
+    }
+
+    try {
+      const updated = AppStore.updateOrderItemServicePrice(
+        currentOrder.id,
+        itemServiceId,
+        parsed,
+        currentUser?.full_name || 'Atendente'
+      );
+      handleOrderAdjustedInModal(updated);
+      setCustomPriceDrafts(prev => {
+        const next = { ...prev };
+        delete next[itemServiceId];
+        return next;
+      });
+      toast.success(`Valor do serviço atualizado para ${formatCurrency(parsed)}!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao atualizar valor do serviço.');
     }
   };
 
@@ -640,9 +670,76 @@ export function DeliveryCheckoutModal({
 
                                         {srv.kind === 'CHARGED' && (
                                           <>
-                                            <span className="font-bold text-slate-900 dark:text-white">
-                                              {formatCurrency(srv.finalAmount)}
-                                            </span>
+                                            {srv.allowCustomPriceEdit ? (
+                                              <div className="flex items-center gap-1.5">
+                                                {srv.finalAmount === 0 && (
+                                                  <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[9px] font-bold">
+                                                    Definir valor
+                                                  </span>
+                                                )}
+                                                <div className="relative flex items-center">
+                                                  <span className="absolute left-2 text-[10px] font-bold text-slate-400 pointer-events-none">
+                                                    R$
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    min="0"
+                                                    step="0.50"
+                                                    value={customPriceDrafts[srv.id] ?? srv.unitPrice.toFixed(2)}
+                                                    onChange={e =>
+                                                      setCustomPriceDrafts(prev => ({
+                                                        ...prev,
+                                                        [srv.id]: e.target.value
+                                                      }))
+                                                    }
+                                                    onKeyDown={e => {
+                                                      if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        e.stopPropagation();
+                                                        handleCommitCustomServicePrice(
+                                                          srv.id,
+                                                          customPriceDrafts[srv.id] ?? srv.unitPrice.toFixed(2)
+                                                        );
+                                                      }
+                                                    }}
+                                                    onBlur={() => {
+                                                      const draft = customPriceDrafts[srv.id];
+                                                      if (draft !== undefined) {
+                                                        const parsed = parseFloat(draft.replace(',', '.'));
+                                                        if (Number.isFinite(parsed) && Math.abs(parsed - srv.unitPrice) >= 0.005) {
+                                                          handleCommitCustomServicePrice(srv.id, draft);
+                                                        } else {
+                                                          setCustomPriceDrafts(prev => {
+                                                            const next = { ...prev };
+                                                            delete next[srv.id];
+                                                            return next;
+                                                          });
+                                                        }
+                                                      }
+                                                    }}
+                                                    aria-label={`Valor de ${srv.name}`}
+                                                    className="w-24 h-7 pl-6 pr-2 text-xs font-mono font-bold text-right rounded-lg border border-sky-300 dark:border-sky-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-sky-500/30"
+                                                  />
+                                                </div>
+                                                {customPriceDrafts[srv.id] !== undefined && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleCommitCustomServicePrice(srv.id, customPriceDrafts[srv.id])
+                                                    }
+                                                    title="Aplicar novo valor do serviço"
+                                                    className="h-7 px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold inline-flex items-center gap-0.5 transition-colors"
+                                                  >
+                                                    <Check className="w-3 h-3" />
+                                                    <span>OK</span>
+                                                  </button>
+                                                )}
+                                              </div>
+                                            ) : (
+                                              <span className="font-bold text-slate-900 dark:text-white">
+                                                {formatCurrency(srv.finalAmount)}
+                                              </span>
+                                            )}
                                             {srv.allowCourtesyToggle && (
                                               <button
                                                 type="button"
