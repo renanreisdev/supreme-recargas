@@ -8,6 +8,7 @@ interface CategoryComboboxProps {
   categories: ItemCategory[];
   selectedCategoryId: string;
   onSelect: (categoryId: string) => void;
+  onEnterAdvance?: (currentInput: HTMLInputElement | null) => void;
   placeholder?: string;
   required?: boolean;
   disabled?: boolean;
@@ -18,6 +19,7 @@ export function CategoryCombobox({
   categories,
   selectedCategoryId,
   onSelect,
+  onEnterAdvance,
   placeholder = 'Selecione ou busque a categoria...',
   required = false,
   disabled = false,
@@ -97,17 +99,28 @@ export function CategoryCombobox({
     setHighlightedIndex(0);
   }, [filteredCategories]);
 
-  const handleSelectCategory = (category: ItemCategory) => {
+  const handleSelectCategory = (category: ItemCategory, shouldAdvance = false) => {
     onSelect(category.id);
     setSearchQuery(getCategoryDisplayName(category));
     setIsOpen(false);
-    inputRef.current?.blur();
+    if (shouldAdvance && onEnterAdvance) {
+      requestAnimationFrame(() => onEnterAdvance(inputRef.current));
+    } else {
+      inputRef.current?.blur();
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (disabled) return;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return;
 
     if (!isOpen) {
+      if (e.key === 'Enter' && selectedCategory && onEnterAdvance) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEnterAdvance(inputRef.current);
+        return;
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
         setIsOpen(true);
         e.preventDefault();
@@ -126,8 +139,12 @@ export function CategoryCombobox({
         break;
       case 'Enter':
         e.preventDefault();
+        e.stopPropagation();
         if (filteredCategories[highlightedIndex]) {
-          handleSelectCategory(filteredCategories[highlightedIndex]);
+          handleSelectCategory(filteredCategories[highlightedIndex], true);
+        } else if (selectedCategory && onEnterAdvance) {
+          setIsOpen(false);
+          onEnterAdvance(inputRef.current);
         }
         break;
       case 'Escape':

@@ -30,6 +30,11 @@ import {
   normalizeDocumentDigits,
   normalizePhoneDigits
 } from '@/lib/customer-validation';
+import {
+  UserAccessibilityPreferences,
+  normalizeAccessibilityPrefs,
+  applyAccessibilityToDocument
+} from '@/lib/accessibility';
 import { 
   Profile, 
   UserRole, 
@@ -6648,6 +6653,68 @@ export class AppStore {
       });
     }
 
+    return nextPrefs;
+  }
+
+  private static getLocalUserA11yStorageKey(tenantId: string, userId: string): string {
+    return `agilos_user_a11y_v1:${tenantId}:${userId}`;
+  }
+
+  static getUserAccessibilityPreferences(tenantId: string, userId?: string): UserAccessibilityPreferences {
+    if (!userId) return normalizeAccessibilityPrefs(null);
+    const data = this.getStoreData();
+    const profile = (data.profiles || []).find((p: Profile) => p.id === userId && (!p.tenant_id || p.tenant_id === tenantId));
+    if (profile?.accessibility_preferences) {
+      return normalizeAccessibilityPrefs(profile.accessibility_preferences);
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(this.getLocalUserA11yStorageKey(tenantId, userId));
+        if (raw) {
+          return normalizeAccessibilityPrefs(JSON.parse(raw));
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return normalizeAccessibilityPrefs(null);
+  }
+
+  static saveUserAccessibilityPreferences(
+    tenantId: string,
+    userId: string,
+    prefs: Partial<UserAccessibilityPreferences>
+  ): UserAccessibilityPreferences {
+    const current = this.getUserAccessibilityPreferences(tenantId, userId);
+    const nextPrefs = normalizeAccessibilityPrefs({ ...current, ...prefs });
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(this.getLocalUserA11yStorageKey(tenantId, userId), JSON.stringify(nextPrefs));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const data = this.getStoreData();
+    const idx = (data.profiles || []).findIndex((p: Profile) => p.id === userId);
+    if (idx !== -1) {
+      data.profiles[idx] = {
+        ...data.profiles[idx],
+        accessibility_preferences: nextPrefs
+      };
+      this.saveStoreData(data);
+      this.enqueueOrExecuteMutation({
+        table: 'profiles',
+        action: 'UPDATE',
+        payload: { accessibility_preferences: nextPrefs },
+        matchField: 'id',
+        matchValue: userId,
+        tenant_id: tenantId
+      });
+    }
+
+    applyAccessibilityToDocument(nextPrefs);
     return nextPrefs;
   }
 

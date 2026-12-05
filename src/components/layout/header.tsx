@@ -1,11 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle, X, ArrowRight } from 'lucide-react';
+import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle, X, ArrowRight, Eye, RotateCcw } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useTheme } from '@/lib/theme-context';
 import { AppStore } from '@/lib/store';
+import {
+  DEFAULT_ACCESSIBILITY_PREFS,
+  FONT_SCALE_PRESETS,
+  UserAccessibilityPreferences
+} from '@/lib/accessibility';
 import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -28,12 +33,23 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
   const [storeRevision, setStoreRevision] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncState, setSyncState] = useState(() => AppStore.getSyncStatus());
+  const [showA11yPopover, setShowA11yPopover] = useState(false);
+  const [a11yPrefs, setA11yPrefs] = useState<UserAccessibilityPreferences>(DEFAULT_ACCESSIBILITY_PREFS);
   const searchBoxRef = useRef<HTMLFormElement | null>(null);
+  const a11yBoxRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
   const pathname = usePathname();
   const isOnEntriesPage = pathname === '/entradas';
   const { currentUser, currentCompany, logout, hasPermission } = useAuth();
   const { theme, toggleTheme } = useTheme();
+
+  useEffect(() => {
+    if (currentCompany?.id && currentUser?.id) {
+      setA11yPrefs(AppStore.getUserAccessibilityPreferences(currentCompany.id, currentUser.id));
+    } else {
+      setA11yPrefs(DEFAULT_ACCESSIBILITY_PREFS);
+    }
+  }, [currentCompany?.id, currentUser?.id, storeRevision]);
 
   useEffect(() => {
     if (pathname === '/entradas' && typeof window !== 'undefined') {
@@ -61,6 +77,9 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
     const handleClickOutside = (e: MouseEvent) => {
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
         setIsSearchFocused(false);
+      }
+      if (a11yBoxRef.current && !a11yBoxRef.current.contains(e.target as Node)) {
+        setShowA11yPopover(false);
       }
     };
     window.addEventListener('supreme_sync_status_updated', handleStatus);
@@ -268,6 +287,163 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
 
       {/* Header Actions */}
       <div className="flex items-center gap-2 sm:gap-3">
+        {/* Per-User Accessibility (Font Zoom & High Legibility) */}
+        {currentUser?.id && currentCompany?.id && (
+          <div ref={a11yBoxRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowA11yPopover(v => !v)}
+              className={`h-9 px-2.5 rounded-xl border flex items-center gap-1 text-xs font-black transition-all shadow-xs ${
+                a11yPrefs.fontScale !== 100 || a11yPrefs.highLegibility
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700/80'
+              }`}
+              title="Acessibilidade: aumentar tamanho das fontes / zoom (salvo apenas para seu usuário)"
+            >
+              <span>A+</span>
+              {(a11yPrefs.fontScale !== 100 || a11yPrefs.highLegibility) && (
+                <span className="text-[10px] font-mono hidden sm:inline">
+                  {a11yPrefs.fontScale}%
+                </span>
+              )}
+            </button>
+
+            {showA11yPopover && (
+              <div className="absolute right-0 top-full mt-2 w-72 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl z-50 space-y-3.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                    <Eye className="w-4 h-4 text-emerald-600" />
+                    <span>Acessibilidade &amp; Zoom</span>
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                    {a11yPrefs.fontScale}%
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block">
+                    Tamanho do texto na tela
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {FONT_SCALE_PRESETS.map(preset => {
+                      const active = a11yPrefs.fontScale === preset.value;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          onClick={() => {
+                            const updated = AppStore.saveUserAccessibilityPreferences(
+                              currentCompany.id,
+                              currentUser.id,
+                              { fontScale: preset.value }
+                            );
+                            setA11yPrefs(updated);
+                          }}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                          }`}
+                        >
+                          {preset.short}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const updated = AppStore.saveUserAccessibilityPreferences(
+                          currentCompany.id,
+                          currentUser.id,
+                          { fontScale: Math.max(90, a11yPrefs.fontScale - 5) }
+                        );
+                        setA11yPrefs(updated);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-emerald-500"
+                    >
+                      A-
+                    </button>
+                    <input
+                      type="range"
+                      min={90}
+                      max={150}
+                      step={5}
+                      value={a11yPrefs.fontScale}
+                      onChange={e => {
+                        const updated = AppStore.saveUserAccessibilityPreferences(
+                          currentCompany.id,
+                          currentUser.id,
+                          { fontScale: Number(e.target.value) }
+                        );
+                        setA11yPrefs(updated);
+                      }}
+                      className="flex-1 accent-emerald-600 cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const updated = AppStore.saveUserAccessibilityPreferences(
+                          currentCompany.id,
+                          currentUser.id,
+                          { fontScale: Math.min(150, a11yPrefs.fontScale + 5) }
+                        );
+                        setA11yPrefs(updated);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-emerald-500"
+                    >
+                      A+
+                    </button>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={a11yPrefs.highLegibility}
+                    onChange={e => {
+                      const updated = AppStore.saveUserAccessibilityPreferences(
+                        currentCompany.id,
+                        currentUser.id,
+                        { highLegibility: e.target.checked }
+                      );
+                      setA11yPrefs(updated);
+                    }}
+                    className="mt-0.5 w-4 h-4 rounded text-emerald-600"
+                  />
+                  <span className="text-[11px] leading-snug">
+                    <strong className="block text-slate-900 dark:text-white">Alto Destaque &amp; Contraste</strong>
+                    <span className="text-slate-500 dark:text-slate-400">Escurece rótulos e reforça nomes de clientes e Nº de Série</span>
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const updated = AppStore.saveUserAccessibilityPreferences(
+                        currentCompany.id,
+                        currentUser.id,
+                        DEFAULT_ACCESSIBILITY_PREFS
+                      );
+                      setA11yPrefs(updated);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 hover:text-emerald-600"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Restaurar (100%)</span>
+                  </button>
+                  <span className="text-[10px] text-slate-400 text-right truncate max-w-[140px]" title={`Salvo apenas para ${currentUser.full_name}. Não afeta impressão.`}>
+                    Só p/ {currentUser.full_name.split(' ')[0]}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Light / Dark Mode Toggle Button */}
         <button
           type="button"

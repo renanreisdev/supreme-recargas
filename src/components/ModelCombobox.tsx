@@ -10,6 +10,7 @@ interface ModelComboboxProps {
   models: ItemModel[];
   selectedModelId: string;
   onSelect: (modelId: string) => void;
+  onEnterAdvance?: (currentInput: HTMLInputElement | null) => void;
   placeholder?: string;
   required?: boolean;
   disabled?: boolean;
@@ -22,6 +23,7 @@ export function ModelCombobox({
   models,
   selectedModelId,
   onSelect,
+  onEnterAdvance,
   placeholder = 'Buscar modelo ou digitar nome...',
   required = false,
   disabled = false,
@@ -98,17 +100,28 @@ export function ModelCombobox({
     setHighlightedIndex(0);
   }, [filteredModels]);
 
-  const handleSelectModel = (model: ItemModel) => {
+  const handleSelectModel = (model: ItemModel, shouldAdvance = false) => {
     onSelect(model.id);
     setSearchQuery(getModelDisplayName(model));
     setIsOpen(false);
-    inputRef.current?.blur();
+    if (shouldAdvance && onEnterAdvance) {
+      requestAnimationFrame(() => onEnterAdvance(inputRef.current));
+    } else {
+      inputRef.current?.blur();
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (disabled) return;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return;
 
     if (!isOpen) {
+      if (e.key === 'Enter' && selectedModel && onEnterAdvance) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEnterAdvance(inputRef.current);
+        return;
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
         setIsOpen(true);
         e.preventDefault();
@@ -127,8 +140,12 @@ export function ModelCombobox({
         break;
       case 'Enter':
         e.preventDefault();
+        e.stopPropagation();
         if (filteredModels[highlightedIndex]) {
-          handleSelectModel(filteredModels[highlightedIndex]);
+          handleSelectModel(filteredModels[highlightedIndex], true);
+        } else if (selectedModel && onEnterAdvance) {
+          setIsOpen(false);
+          onEnterAdvance(inputRef.current);
         }
         break;
       case 'Escape':

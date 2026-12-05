@@ -6,6 +6,8 @@
 
 import type { ScreenFilterDefaults } from '@/lib/screen-filters';
 export type { ScreenFilterDefaults } from '@/lib/screen-filters';
+import type { UserAccessibilityPreferences } from '@/lib/accessibility';
+export type { UserAccessibilityPreferences } from '@/lib/accessibility';
 
 export type UserRole = 'SUPER_ADMIN' | 'ADMINISTRADOR' | 'ATENDENTE' | 'TECNICO';
 
@@ -201,6 +203,9 @@ export interface Profile {
 
   // Personalização dos filtros padrão de tela (Visão Geral, Entradas, Relatórios)
   screen_filter_preferences?: ScreenFilterDefaults | null;
+
+  // Preferências individuais de acessibilidade (zoom / tamanho de fonte e alto destaque)
+  accessibility_preferences?: UserAccessibilityPreferences | null;
 
   created_at: string;
   company?: Company;

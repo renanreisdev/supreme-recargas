@@ -9,6 +9,7 @@ interface CustomerComboboxProps {
   customers: Customer[];
   selectedCustomerId: string;
   onSelect: (customerId: string) => void;
+  onEnterAdvance?: (currentInput: HTMLInputElement | null) => void;
   onQuickRegister?: () => void;
   placeholder?: string;
   required?: boolean;
@@ -20,6 +21,7 @@ export function CustomerCombobox({
   customers,
   selectedCustomerId,
   onSelect,
+  onEnterAdvance,
   onQuickRegister,
   placeholder = 'Buscar cliente por nome, telefone, CPF/CNPJ ou código...',
   required = false,
@@ -89,19 +91,30 @@ export function CustomerCombobox({
     setHighlightedIndex(0);
   }, [filteredCustomers]);
 
-  const handleSelectCustomer = (customer: Customer) => {
+  const handleSelectCustomer = (customer: Customer, shouldAdvance = false) => {
     onSelect(customer.id);
     const docTag = customer.document ? ` • ${customer.document}` : '';
     const phoneTag = customer.phone ? ` • Tel: ${customer.phone}` : '';
     setSearchQuery(`${customer.name}${phoneTag}${docTag}`);
     setIsOpen(false);
-    inputRef.current?.blur();
+    if (shouldAdvance && onEnterAdvance) {
+      requestAnimationFrame(() => onEnterAdvance(inputRef.current));
+    } else {
+      inputRef.current?.blur();
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (disabled) return;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) return;
 
     if (!isOpen) {
+      if (e.key === 'Enter' && selectedCustomer && onEnterAdvance) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEnterAdvance(inputRef.current);
+        return;
+      }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
         setIsOpen(true);
         e.preventDefault();
@@ -120,8 +133,12 @@ export function CustomerCombobox({
         break;
       case 'Enter':
         e.preventDefault();
+        e.stopPropagation();
         if (filteredCustomers[highlightedIndex]) {
-          handleSelectCustomer(filteredCustomers[highlightedIndex]);
+          handleSelectCustomer(filteredCustomers[highlightedIndex], true);
+        } else if (selectedCustomer && onEnterAdvance) {
+          setIsOpen(false);
+          onEnterAdvance(inputRef.current);
         }
         break;
       case 'Escape':

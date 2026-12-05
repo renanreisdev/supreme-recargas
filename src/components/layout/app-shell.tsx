@@ -11,6 +11,7 @@ import { BottomNav } from './bottom-nav';
 import { MustChangePasswordModal } from '@/components/auth/MustChangePasswordModal';
 import { PresetCatalogWizard } from '@/components/presets/PresetCatalogWizard';
 import { BrandIcon } from '@/components/ui/brand-logo';
+import { applyAccessibilityToDocument, resetAccessibilityOnDocument } from '@/lib/accessibility';
 import { Zap, Crown, Megaphone, X, ArrowLeft, Lock, Sparkles } from 'lucide-react';
 
 const ROUTE_MODULE_MAP: Array<{ prefix: string; moduleKey: string }> = [
@@ -94,6 +95,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       router.replace('/login');
     }
   }, [isLoading, isAuthenticated, isPublicPage, router]);
+
+  // Apply per-user accessibility zoom & legibility settings
+  useEffect(() => {
+    if (isAuthenticated && !isPublicPage && currentCompany?.id && currentUser?.id) {
+      applyAccessibilityToDocument(
+        AppStore.getUserAccessibilityPreferences(currentCompany.id, currentUser.id)
+      );
+    } else {
+      resetAccessibilityOnDocument();
+    }
+  }, [isAuthenticated, isPublicPage, currentCompany?.id, currentUser?.id]);
 
   // Trigger Flexible Catalog Presets Wizard on Administrator's 1st access for clean stores
   useEffect(() => {

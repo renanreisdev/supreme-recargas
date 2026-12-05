@@ -46,11 +46,31 @@
   @apply bg-white dark:bg-[#111827] border border-slate-200/80 dark:border-slate-800/80 rounded-2xl transition-all duration-150 hover:border-emerald-500/50 dark:hover:border-emerald-500/40 hover:shadow-md cursor-pointer;
 }
 
+/* High Legibility Accessibility Mode (per-user toggle) */
+html.a11y-high-legibility .text-slate-400 {
+  color: #475569 !important;
+}
+html.a11y-high-legibility .text-slate-500 {
+  color: #334155 !important;
+  font-weight: 600 !important;
+}
+html.a11y-high-legibility.dark .text-slate-400,
+html.a11y-high-legibility.dark .text-slate-500 {
+  color: #e2e8f0 !important;
+  font-weight: 600 !important;
+}
+html.a11y-high-legibility .font-mono {
+  letter-spacing: 0.02em;
+}
+
 /* ==========================================================================
    PRINT STYLES (REPORTS, DOCUMENTS & THERMAL RECEIPTS)
    ========================================================================== */
 @media print {
-  /* 1. Base Document Print Setup */
+  /* 1. Base Document Print Setup (always lock print font scale to 100%) */
+  html {
+    font-size: 16px !important;
+  }
   html, body {
     height: auto !important;
     min-height: 100% !important;

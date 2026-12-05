@@ -1244,37 +1244,40 @@ export default function TechnicianWorkbenchPage() {
                         }`}
                       >
                         {/* OS Header & Identifier */}
-                        <div className="flex items-start justify-between gap-1">
+                        <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-1.5 overflow-hidden">
                             {canEditTech && (
                               <GripVertical className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-emerald-500 shrink-0 mt-0.5 transition-colors" />
                             )}
                             <div className="overflow-hidden">
-                              <span className="text-[10px] font-mono font-bold text-slate-400 flex items-center gap-1.5">
+                              <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                                 <span>OS #{item.order_number || '2026-000000'}</span>
                                 {isNewlyArrived && (
-                                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white font-sans text-[9px] font-bold">
+                                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white font-sans text-[10px] font-bold">
                                     Nova
                                   </span>
                                 )}
                               </span>
-                              <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 transition-colors truncate" title={displayModelName}>
+                              <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 transition-colors truncate" title={displayModelName}>
                                 {displayModelName}
                               </div>
                             </div>
                           </div>
                           {item.internal_identifier && (
-                            <Badge className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[10px] uppercase shrink-0">
-                              {item.internal_identifier}
+                            <Badge
+                              title={`Número de Série / Identificador: ${item.internal_identifier}`}
+                              className="bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700 font-mono text-xs font-extrabold uppercase shrink-0 px-2 py-0.5"
+                            >
+                              #{item.internal_identifier}
                             </Badge>
                           )}
                         </div>
 
                         {/* Customer */}
                         {item.customer_name && (
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1">
-                            <User className="w-3 h-3 text-slate-400" />
-                            <span className="truncate">{item.customer_name}</span>
+                          <div className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                            <User className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span className="truncate" title={item.customer_name}>{item.customer_name}</span>
                           </div>
                         )}
 
@@ -1444,22 +1447,35 @@ export default function TechnicianWorkbenchPage() {
         return (
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-xl overflow-hidden shadow-2xl animate-in zoom-in-95 my-8">
-              <div className="p-4 md:p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/40">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono font-bold text-slate-400">OS #{selectedItem.order_number}</span>
+              <div className="p-4 md:p-5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 bg-slate-50 dark:bg-slate-800/40">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
+                      OS #{selectedItem.order_number}
+                    </span>
+                    <Badge className="bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-mono text-xs font-extrabold px-2 py-0.5">
+                      {itemCat?.identifier_label || 'Nº de Série'}: {selectedItem.internal_identifier || 'Sem Nº de Série'}
+                    </Badge>
                     {isReadOnlyMode && (
-                      <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[9px] gap-1">
+                      <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] gap-1">
                         <Eye className="w-3 h-3" />
                         Modo Visualização
                       </Badge>
                     )}
                   </div>
-                  <h3 className="font-black text-slate-900 dark:text-slate-100 text-base" title={modalModelName}>
+                  <h3 className="font-black text-slate-900 dark:text-slate-100 text-base sm:text-lg truncate" title={modalModelName}>
                     {modalModelName}
                   </h3>
+                  {(selectedItem.customer_name || liveParentOrder?.customer?.name) && (
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
+                      <User className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="truncate">
+                        Cliente: {selectedItem.customer_name || liveParentOrder?.customer?.name}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <button onClick={() => setSelectedItem(null)} className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                <button onClick={() => setSelectedItem(null)} className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0">
                   <X className="w-5 h-5" />
                 </button>
               </div>

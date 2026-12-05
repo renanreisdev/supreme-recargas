@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { 
   PlusCircle, 
@@ -29,7 +29,8 @@ import {
   Laptop,
   Smartphone,
   CheckSquare,
-  Gift
+  Gift,
+  Keyboard
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -60,6 +61,11 @@ import {
   isValidBrazilPhone,
   validateCpfCnpjOptional
 } from '@/lib/customer-validation';
+import {
+  focusNextFormField,
+  getNavigableFormFields,
+  resolveNewOrderGlobalShortcut
+} from '@/lib/form-keyboard-nav';
 import { CategoryCombobox } from '@/components/CategoryCombobox';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { toast } from '@/lib/toast';
@@ -127,6 +133,11 @@ export default function NovaEntradaPage() {
 
   // Global Dialog Modal (Replaces standard browser alerts)
   const [dialogModal, setDialogModal] = useState<DialogModalProps | null>(null);
+
+  // Keyboard-first navigation refs
+  const orderFormRef = useRef<HTMLFormElement | null>(null);
+  const pendingFocusItemIdRef = useRef<string | null>(null);
+  const addItemShortcutRef = useRef<() => void>(() => {});
 
   const loadData = () => {
     const custs = AppStore.getCustomers(currentCompany.id);
@@ -250,11 +261,15 @@ export default function NovaEntradaPage() {
   const selectedCustomer = customers.find(c => c.id === selectedCustomerId);
 
   // Add Item Line
-  const handleAddItem = () => {
-    const nextId = (items.length + 1).toString();
+  const handleAddItem = (focusNewItem = false) => {
+    const nextId = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const defaultCat = categories[0] || { id: 'cat-default', name: 'Geral', identifier_label: 'Nº de Série' };
     const compatibleServices = allServices.filter(s => !s.category_ids || s.category_ids.length === 0 || s.category_ids.includes(defaultCat.id));
     const initialChecklist = (defaultCat?.checklist_items || []).map(item => ({ item, checked: false }));
+
+    if (focusNewItem) {
+      pendingFocusItemIdRef.current = nextId;
+    }
 
     setItems([
       ...items,
@@ -284,6 +299,78 @@ export default function NovaEntradaPage() {
     if (items.length <= 1) return;
     setItems(items.filter(i => i.id !== id));
   };
+
+  addItemShortcutRef.current = () => handleAddItem(true);
+
+  const advanceFromElement = (currentEl: HTMLElement | null) => {
+    if (!orderFormRef.current) return;
+    const status = focusNextFormField(orderFormRef.current, currentEl);
+    if (status === 'LAST_FIELD') {
+      orderFormRef.current.requestSubmit();
+    }
+  };
+
+  const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
+    if (showQuickCustomerModal || dialogModal || createdOrder) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      orderFormRef.current?.requestSubmit();
+      return;
+    }
+
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const target = e.target as HTMLElement | null;
+      if (!target || !orderFormRef.current) return;
+      const tag = target.tagName.toUpperCase();
+      if (tag === 'BUTTON' || tag === 'A') return;
+      if (target instanceof HTMLInputElement) {
+        const t = (target.type || 'text').toLowerCase();
+        if (t === 'checkbox' || t === 'radio' || t === 'submit' || t === 'button') return;
+      }
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+        e.preventDefault();
+        advanceFromElement(target);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const targetId = pendingFocusItemIdRef.current;
+    if (!targetId || !orderFormRef.current) return;
+    pendingFocusItemIdRef.current = null;
+    requestAnimationFrame(() => {
+      if (!orderFormRef.current) return;
+      const card = orderFormRef.current.querySelector<HTMLElement>(`[data-order-item-card="${targetId}"]`);
+      if (!card) return;
+      const fields = getNavigableFormFields(orderFormRef.current);
+      const firstInCard = fields.find(el => card.contains(el));
+      firstInCard?.focus();
+    });
+  }, [items]);
+
+  useEffect(() => {
+    if (createdOrder || showQuickCustomerModal || dialogModal) return;
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      const action = resolveNewOrderGlobalShortcut({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey
+      });
+      if (!action) return;
+      if (action === 'ADD_ITEM') {
+        e.preventDefault();
+        addItemShortcutRef.current();
+        toast.info('Novo item adicionado (Ctrl+I)');
+      } else if (action === 'SUBMIT') {
+        e.preventDefault();
+        orderFormRef.current?.requestSubmit();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [createdOrder, showQuickCustomerModal, dialogModal]);
 
   // Change Item Category
   const handleChangeCategory = (itemId: string, newCatId: string) => {
@@ -688,7 +775,19 @@ export default function NovaEntradaPage() {
         </Link>
       </div>
 
-      <form onSubmit={handleSubmitOrder} className="space-y-6">
+      <form ref={orderFormRef} onSubmit={handleSubmitOrder} onKeyDown={handleFormKeyDown} className="space-y-6">
+        {/* Keyboard Navigation Hint Bar */}
+        <div className="px-3.5 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <Keyboard className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>Navegação rápida pelo teclado:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">Enter</kbd> próximo campo (ou emite no último)</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">Ctrl+I</kbd> novo item</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">Ctrl+Enter</kbd> emitir e imprimir</span>
+          </div>
+        </div>
         {/* Customer Selection Card */}
         <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 relative z-30">
           <CardHeader className="p-4 md:p-5 bg-slate-50/50 dark:bg-slate-950/40 border-b border-slate-100 dark:border-slate-800/80">
@@ -728,6 +827,7 @@ export default function NovaEntradaPage() {
                   customers={customers}
                   selectedCustomerId={selectedCustomerId}
                   onSelect={setSelectedCustomerId}
+                  onEnterAdvance={advanceFromElement}
                   onQuickRegister={() => setShowQuickCustomerModal(true)}
                   placeholder="Digite o nome, telefone ou CPF do cliente..."
                   required
@@ -791,13 +891,17 @@ export default function NovaEntradaPage() {
 
             <Button
               type="button"
-              onClick={handleAddItem}
+              onClick={() => handleAddItem(true)}
               variant="outline"
               size="sm"
               className="h-8 text-xs font-bold rounded-xl text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 gap-1.5"
+              title="Adicionar novo item (Atalho: Ctrl + I)"
             >
               <PlusCircle className="w-3.5 h-3.5" />
               <span>+ Adicionar Outro Item / Aparelho</span>
+              <kbd className="hidden sm:inline px-1.5 py-0.2 rounded bg-emerald-100/80 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-mono text-[9px] font-bold">
+                Ctrl+I
+              </kbd>
             </Button>
           </div>
 
@@ -812,7 +916,7 @@ export default function NovaEntradaPage() {
             const itemTotal = calculateItemTotal(item);
 
             return (
-              <Card key={item.id} className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 relative z-20">
+              <Card key={item.id} data-order-item-card={item.id} className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 relative z-20">
                 <div className="p-4 bg-slate-50/70 dark:bg-slate-950/50 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Badge className="bg-slate-900 text-white font-mono text-[11px] px-2 py-0.5">
@@ -853,6 +957,7 @@ export default function NovaEntradaPage() {
                         categories={categories}
                         selectedCategoryId={item.category_id}
                         onSelect={catId => handleChangeCategory(item.id, catId)}
+                        onEnterAdvance={advanceFromElement}
                         placeholder="Selecione ou busque a categoria..."
                         required
                       />
@@ -886,6 +991,7 @@ export default function NovaEntradaPage() {
                             };
                           }));
                         }}
+                        onEnterAdvance={advanceFromElement}
                         placeholder="Selecione ou busque o modelo..."
                         displayMode={settings.item_description_display_mode || 'BASIC'}
                         required
@@ -1238,9 +1344,13 @@ export default function NovaEntradaPage() {
               <Button
                 type="submit"
                 className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl px-6 h-10 text-xs md:text-sm shadow-lg shadow-emerald-600/20 gap-2"
+                title="Emitir Ordem de Serviço & Imprimir (Atalho: Ctrl + Enter)"
               >
                 <Check className="w-4 h-4" />
                 <span>Emitir Ordem de Serviço & Imprimir</span>
+                <kbd className="hidden sm:inline px-1.5 py-0.2 rounded bg-white/20 text-white font-mono text-[10px]">
+                  Ctrl+Enter
+                </kbd>
               </Button>
             </div>
           </CardContent>
