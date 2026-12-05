@@ -38,6 +38,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { sanitizeSingleSpaceInput } from '@/lib/utils';
+import { useEscapeKey } from '@/lib/use-escape-key';
 import {
   DEFAULT_CARTRIDGE_VERDICTS,
   DEFAULT_WORKBENCH_VERDICTS,
@@ -265,6 +266,30 @@ export default function TechnicianWorkbenchPage() {
   useEffect(() => {
     alertSettingsRef.current = alertSettings;
   }, [alertSettings]);
+
+  const hasOpenKanbanOverlay = Boolean(
+    dialogModal?.isOpen ||
+    lightboxPhotoUrl ||
+    showStateFormModal ||
+    showWorkflowModal ||
+    showAlertPopover ||
+    selectedItem
+  );
+  useEscapeKey(hasOpenKanbanOverlay, () => {
+    if (dialogModal?.isOpen) {
+      setDialogModal(null);
+    } else if (lightboxPhotoUrl) {
+      setLightboxPhotoUrl(null);
+    } else if (showStateFormModal) {
+      setShowStateFormModal(false);
+    } else if (showWorkflowModal) {
+      setShowWorkflowModal(false);
+    } else if (showAlertPopover) {
+      setShowAlertPopover(false);
+    } else if (selectedItem) {
+      setSelectedItem(null);
+    }
+  });
 
   const loadData = (isInitialSeed = false) => {
     const allItems = AppStore.getCartridges(currentCompany.id);

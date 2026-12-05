@@ -4,6 +4,7 @@ import React from 'react';
 import { AlertCircle, CheckCircle2, Info, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useEscapeKey } from '@/lib/use-escape-key';
 
 export interface DialogModalProps {
   isOpen: boolean;
@@ -30,6 +31,11 @@ export function DialogModal({
   onConfirm,
   onCancel
 }: DialogModalProps) {
+  useEscapeKey(isOpen, () => {
+    if (onCancel) onCancel();
+    else if (onConfirm) onConfirm();
+  });
+
   if (!isOpen) return null;
 
   return (

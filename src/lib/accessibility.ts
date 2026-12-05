@@ -33,6 +33,7 @@ export function applyAccessibilityToDocument(prefs: UserAccessibilityPreferences
   const normalized = normalizeAccessibilityPrefs(prefs);
   const root = document.documentElement;
   root.style.fontSize = normalized.fontScale === 100 ? '' : `${(16 * normalized.fontScale) / 100}px`;
+  root.style.setProperty('--a11y-scale', String(normalized.fontScale / 100));
   if (normalized.highLegibility) {
     root.classList.add('a11y-high-legibility');
   } else {
@@ -44,5 +45,6 @@ export function resetAccessibilityOnDocument(): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.style.fontSize = '';
+  root.style.removeProperty('--a11y-scale');
   root.classList.remove('a11y-high-legibility');
 }

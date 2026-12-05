@@ -941,8 +941,18 @@ export function PresetCatalogWizard({
                   value={searchQuery}
                   onChange={e => setSearchQuery(sanitizeSingleSpaceInput(e.target.value))}
                   placeholder="Filtrar itens nesta aba..."
-                  className="pl-8 h-8 text-xs"
+                  className="pl-8 pr-7 h-8 text-xs"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Limpar filtro"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
               <Button
                 type="button"

@@ -24,6 +24,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { CashRegisterSession, PaymentMethod } from '@/types';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
+import { useEscapeKey } from '@/lib/use-escape-key';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -200,6 +201,21 @@ export default function CaixaPage() {
   const [closeNotes, setCloseNotes] = useState('');
 
   const [selectedHistoryRegister, setSelectedHistoryRegister] = useState<CashRegisterSession | null>(null);
+
+  useEscapeKey(
+    Boolean(selectedHistoryRegister || showCloseModal || showMovementModal || showOpenModal),
+    () => {
+      if (selectedHistoryRegister) {
+        setSelectedHistoryRegister(null);
+      } else if (showCloseModal) {
+        setShowCloseModal(false);
+      } else if (showMovementModal) {
+        setShowMovementModal(false);
+      } else if (showOpenModal) {
+        setShowOpenModal(false);
+      }
+    }
+  );
 
   const canOperate = hasPermission('cash_register_operate');
   const canSangria = hasPermission('cash_register_sangria');

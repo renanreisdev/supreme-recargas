@@ -1257,8 +1257,18 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
                 placeholder="Buscar empresa, CNPJ, cidade, e-mail..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(sanitizeSingleSpaceInput(e.target.value))}
-                className="pl-9 text-xs h-9"
+                className="pl-9 pr-8 text-xs h-9"
               />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">

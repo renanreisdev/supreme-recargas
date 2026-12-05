@@ -30,7 +30,8 @@ import {
   Smartphone,
   CheckSquare,
   Gift,
-  Keyboard
+  Keyboard,
+  Copy
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -141,6 +142,7 @@ export default function NovaEntradaPage() {
   const quickCustPhoneInputRef = useRef<HTMLInputElement | null>(null);
   const pendingFocusItemIdRef = useRef<string | null>(null);
   const addItemShortcutRef = useRef<() => void>(() => {});
+  const appliedUrlCustomerRef = useRef(false);
 
   const loadData = () => {
     const custs = AppStore.getCustomers(currentCompany.id);
@@ -192,6 +194,31 @@ export default function NovaEntradaPage() {
     window.addEventListener('supreme_store_updated', handleUpdate);
     return () => window.removeEventListener('supreme_store_updated', handleUpdate);
   }, [currentCompany.id]);
+
+  useEffect(() => {
+    if (appliedUrlCustomerRef.current || typeof window === 'undefined' || customers.length === 0) return;
+    const urlCustomerId = new URLSearchParams(window.location.search).get('customerId');
+    appliedUrlCustomerRef.current = true;
+    if (urlCustomerId && customers.some(c => c.id === urlCustomerId)) {
+      setSelectedCustomerId(urlCustomerId);
+    }
+  }, [customers]);
+
+  const hasUnsavedEntry =
+    !createdOrder &&
+    (Boolean(selectedCustomerId) ||
+      Boolean(generalNotes.trim()) ||
+      items.some(it => Boolean(it.model_id || it.internal_identifier.trim() || it.reported_issue.trim())));
+
+  useEffect(() => {
+    if (!hasUnsavedEntry) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedEntry]);
 
   useEffect(() => {
     if (!createdOrder) return;
@@ -301,6 +328,28 @@ export default function NovaEntradaPage() {
   const handleRemoveItem = (id: string) => {
     if (items.length <= 1) return;
     setItems(items.filter(i => i.id !== id));
+  };
+
+  const handleDuplicateItem = (itemId: string) => {
+    const idx = items.findIndex(it => it.id === itemId);
+    if (idx === -1) return;
+    const source = items[idx];
+    const nextId = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    pendingFocusItemIdRef.current = nextId;
+    const { input_weight_grams: _ignoredWeight, ...clonedCustomFields } = source.custom_field_values || {};
+    const duplicated: ServiceOrderItemInput = {
+      ...source,
+      id: nextId,
+      internal_identifier: '',
+      input_weight_grams: undefined,
+      custom_field_values: clonedCustomFields,
+      checklist: (source.checklist || []).map(chk => ({ ...chk, checked: false })),
+      services: (source.services || []).map(srv => ({ ...srv }))
+    };
+    const nextItems = [...items];
+    nextItems.splice(idx + 1, 0, duplicated);
+    setItems(nextItems);
+    toast.info(`Item #${idx + 1} duplicado — informe o identificador do novo item.`);
   };
 
   addItemShortcutRef.current = () => handleAddItem(true);
@@ -1040,10 +1089,19 @@ export default function NovaEntradaPage() {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 sm:gap-3">
                     <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
                       Subtotal: {formatCurrency(itemTotal)}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateItem(item.id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors"
+                      title="Duplicar este item mantendo modelo e serviços"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Duplicar</span>
+                    </button>
                     {items.length > 1 && (
                       <button
                         type="button"

@@ -92,6 +92,20 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
   const companyLimits = currentCompany && !isGlobalSuperAdmin ? AppStore.getEffectiveLimits(currentCompany.id) : null;
   const companySettings = currentCompany && !isGlobalSuperAdmin ? AppStore.getSettings(currentCompany.id) : null;
 
+  let workbenchInProgressCount = 0;
+  let readyOrdersCount = 0;
+  if (currentCompany && !isGlobalSuperAdmin) {
+    const wfStates = AppStore.getWorkflowStates(currentCompany.id);
+    const tenantItems = AppStore.getCartridges(currentCompany.id);
+    const tenantOrders = AppStore.getServiceOrders(currentCompany.id);
+    workbenchInProgressCount = tenantItems.filter(
+      it =>
+        !AppStore.isItemStatusCompleted(currentCompany.id, it.status, wfStates) &&
+        !AppStore.isItemStatusCancelled(currentCompany.id, it.status, wfStates)
+    ).length;
+    readyOrdersCount = tenantOrders.filter(o => o.status === 'PRONTA').length;
+  }
+
   const handleOpenAccountModal = (tab: 'timeout' | 'password' = 'timeout') => {
     setAccountTab(tab);
     setMyTimeout(currentUser?.inactivity_timeout_minutes ?? 0);
@@ -249,13 +263,15 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
           title: 'Bancada Técnica (Kanban)',
           href: '/bancada',
           icon: Wrench,
-          show: hasPermission('technical_workbench') && AppStore.isModuleEnabledForTenant(currentCompany.id, 'bancada_kanban')
+          badge: workbenchInProgressCount > 0 ? String(workbenchInProgressCount) : undefined,
+          show: (hasPermission('technical_workbench') || hasPermission('workbench_view')) && AppStore.isModuleEnabledForTenant(currentCompany.id, 'bancada_kanban')
         },
         {
           title: 'Entradas & Histórico',
           href: '/entradas',
           icon: ClipboardList,
-          show: hasPermission('view_entries') && AppStore.isModuleEnabledForTenant(currentCompany.id, 'balcao_os')
+          badge: readyOrdersCount > 0 ? `${readyOrdersCount} pronta${readyOrdersCount > 1 ? 's' : ''}` : undefined,
+          show: (hasPermission('view_entries') || hasPermission('orders_view')) && AppStore.isModuleEnabledForTenant(currentCompany.id, 'balcao_os')
         }
       ]
     },

@@ -41,7 +41,7 @@ export function BottomNav({ onToggleMenu }: BottomNavProps) {
       </Link>
 
       {/* Bancada */}
-      {hasPermission('technical_workbench') && (
+      {(hasPermission('technical_workbench') || hasPermission('workbench_view')) && (
         <Link
           href="/bancada"
           className={cn(
@@ -55,7 +55,7 @@ export function BottomNav({ onToggleMenu }: BottomNavProps) {
       )}
 
       {/* Nova Entrada (Center Action Highlight) */}
-      {hasPermission('create_entry') && (
+      {(hasPermission('create_entry') || hasPermission('orders_create')) && (
         <Link
           href="/entradas/nova"
           className="flex flex-col items-center justify-center -mt-4"
@@ -73,7 +73,7 @@ export function BottomNav({ onToggleMenu }: BottomNavProps) {
       )}
 
       {/* Entradas */}
-      {hasPermission('view_entries') && (
+      {(hasPermission('view_entries') || hasPermission('orders_view')) && (
         <Link
           href="/entradas"
           className={cn(

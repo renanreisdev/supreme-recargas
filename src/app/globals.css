@@ -63,6 +63,17 @@ html.a11y-high-legibility .font-mono {
   letter-spacing: 0.02em;
 }
 
+/* Scale fixed small px utility classes proportionally with user A+ zoom */
+[class*="text-[9px]"] {
+  font-size: calc(9px * var(--a11y-scale, 1)) !important;
+}
+[class*="text-[10px]"] {
+  font-size: calc(10px * var(--a11y-scale, 1)) !important;
+}
+[class*="text-[11px]"] {
+  font-size: calc(11px * var(--a11y-scale, 1)) !important;
+}
+
 /* ==========================================================================
    PRINT STYLES (REPORTS, DOCUMENTS & THERMAL RECEIPTS)
    ========================================================================== */
@@ -70,6 +81,7 @@ html.a11y-high-legibility .font-mono {
   /* 1. Base Document Print Setup (always lock print font scale to 100%) */
   html {
     font-size: 16px !important;
+    --a11y-scale: 1 !important;
   }
   html, body {
     height: auto !important;

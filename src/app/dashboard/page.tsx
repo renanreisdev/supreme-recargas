@@ -144,8 +144,11 @@ export default function DashboardPage() {
   const readyPickup = dateFilteredItems.filter(it => isItemCompleted(it.status) && !isItemDelivered(it.status)).length;
   const inProgress = dateFilteredItems.filter(it => !isItemCompleted(it.status) && !isItemCancelled(it.status)).length;
 
-  const totalRevenue = orders.reduce((acc, curr) => acc + (curr.total_amount || 0), 0);
-  const paidRevenue = orders.reduce((acc, curr) => acc + (curr.paid_amount || 0), 0);
+  const dateFilteredOrders = orders.filter(
+    o => o.status !== 'CANCELADA' && matchesDateRange(o.opened_at || o.created_at, startDate, endDate)
+  );
+  const totalRevenue = dateFilteredOrders.reduce((acc, curr) => acc + (curr.total_amount || 0), 0);
+  const paidRevenue = dateFilteredOrders.reduce((acc, curr) => acc + (curr.paid_amount || 0), 0);
   const pendingRevenue = Math.max(0, totalRevenue - paidRevenue);
 
   // Filtered items list
@@ -242,7 +245,9 @@ export default function DashboardPage() {
           <div className="mt-2 text-2xl font-black text-blue-600 dark:text-blue-400">
             {formatCurrency(paidRevenue)}
           </div>
-          <span className="text-[11px] text-slate-500">Total pago / recebido</span>
+          <span className="text-[11px] text-slate-500">
+            {datePreset === 'TODOS' ? 'Total pago / recebido' : 'Recebido no período'}
+          </span>
         </Card>
 
         <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 shadow-sm p-4">
@@ -255,7 +260,9 @@ export default function DashboardPage() {
           <div className="mt-2 text-2xl font-black text-slate-900 dark:text-white">
             {formatCurrency(pendingRevenue)}
           </div>
-          <span className="text-[11px] text-purple-600 dark:text-purple-400 font-semibold">A receber na baixa</span>
+          <span className="text-[11px] text-purple-600 dark:text-purple-400 font-semibold">
+            {datePreset === 'TODOS' ? 'A receber na baixa' : 'Pendente no período'}
+          </span>
         </Card>
       </div>
 

@@ -17,7 +17,8 @@ import {
   Calendar,
   StickyNote,
   BookmarkCheck,
-  Eye
+  Eye,
+  Edit3
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -45,8 +46,11 @@ import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { DeliveryCheckoutModal } from '@/components/entradas/DeliveryCheckoutModal';
 import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
+import { EditOrderModal } from '@/components/entradas/EditOrderModal';
 import { ReopenOrderModal } from '@/components/entradas/ReopenOrderModal';
 import { DeleteOrderModal } from '@/components/entradas/DeleteOrderModal';
+import { PaginationBar } from '@/components/ui/pagination-bar';
+import { paginateItems } from '@/lib/pagination';
 
 type EntriesDatePreset = ShortDatePreset | 'CUSTOM';
 
@@ -73,8 +77,11 @@ function EntriesListContent() {
   // Modal selection states
   const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
   const [selectedOrderForDelivery, setSelectedOrderForDelivery] = useState<ServiceOrder | null>(null);
+  const [orderToEdit, setOrderToEdit] = useState<ServiceOrder | null>(null);
   const [orderToReopen, setOrderToReopen] = useState<ServiceOrder | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<ServiceOrder | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // Notification and Dialog Modals
   const [actionAlert, setActionAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -250,18 +257,21 @@ function EntriesListContent() {
     setEndDate(range.endDate);
   };
 
-  // Filter Orders
-  const filteredOrders = orders.filter(o => {
-    if (!matchesEntriesStatusFilter(o.status, statusFilter)) {
-      return false;
-    }
+  // Filter Orders & Tab Counts
+  const dateAndSearchOrders = orders.filter(
+    o => matchesDateRange(o.opened_at || o.created_at, startDate, endDate) && matchesServiceOrderSearch(o, searchTerm)
+  );
+  const countAll = dateAndSearchOrders.length;
+  const countProcessing = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, 'PROCESSING')).length;
+  const countReady = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, 'READY')).length;
+  const countDelivered = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, 'DELIVERED')).length;
 
-    if (!matchesDateRange(o.opened_at || o.created_at, startDate, endDate)) {
-      return false;
-    }
+  const filteredOrders = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, statusFilter));
+  const paginatedOrders = paginateItems(filteredOrders, currentPage, pageSize);
 
-    return matchesServiceOrderSearch(o, searchTerm);
-  });
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, startDate, endDate, searchTerm]);
 
   return (
     <div className="space-y-6 pb-20">
@@ -302,7 +312,7 @@ function EntriesListContent() {
 
       {/* Filter Tabs & Search */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/60 p-1 rounded-xl border border-slate-200 dark:border-slate-800 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/60 p-1 rounded-xl border border-slate-200 dark:border-slate-800 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => {
@@ -313,7 +323,7 @@ function EntriesListContent() {
               statusFilter === 'ALL' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            Todas ({orders.length})
+            Todas ({countAll})
           </button>
           <button
             type="button"
@@ -325,7 +335,7 @@ function EntriesListContent() {
               statusFilter === 'PROCESSING' ? 'bg-white dark:bg-slate-900 text-amber-600 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            Em Andamento
+            Em Andamento ({countProcessing})
           </button>
           <button
             type="button"
@@ -337,7 +347,7 @@ function EntriesListContent() {
               statusFilter === 'READY' ? 'bg-white dark:bg-slate-900 text-emerald-600 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            Prontas p/ Retirada
+            Prontas p/ Retirada ({countReady})
           </button>
           <button
             type="button"
@@ -349,7 +359,7 @@ function EntriesListContent() {
               statusFilter === 'DELIVERED' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            Entregues
+            Entregues ({countDelivered})
           </button>
         </div>
 
@@ -475,9 +485,113 @@ function EntriesListContent() {
         </div>
       </Card>
 
-      {/* Orders List Table */}
+      {/* Orders List Table (Desktop) & Cards (Mobile) */}
       <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/70">
+          {filteredOrders.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400 dark:text-slate-600">
+              Nenhuma ordem de serviço encontrada.
+            </div>
+          ) : (
+            paginatedOrders.pageItems.map(order => {
+              const statusConfig = getStatusBadgeConfig(order.status);
+              const isDelivered = order.status === 'ENTREGUE';
+              const finConfig = getPaymentStatusBadge(order.financial_status);
+              return (
+                <div key={order.id} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderForDetails(order)}
+                        className="font-mono font-bold text-emerald-600 dark:text-emerald-400 hover:underline text-left"
+                      >
+                        #{order.order_number}
+                      </button>
+                      <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                        {order.customer?.name || 'Cliente'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {formatDateTime(order.opened_at)}
+                        {order.assigned_technician_name ? ` • Téc: ${order.assigned_technician_name}` : ''}
+                      </div>
+                    </div>
+                    <span className="font-black text-sm text-slate-900 dark:text-white shrink-0">
+                      {formatCurrency(order.total_amount)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300">
+                    {order.items?.map((it, idx) => (
+                      <div key={idx} className="truncate">
+                        <span className="font-semibold text-slate-900 dark:text-white">{it.model?.name || 'Item'}</span>
+                        <span className="font-mono text-slate-400 ml-1">({it.internal_identifier})</span>
+                      </div>
+                    ))}
+                    {order.notes?.trim() && (
+                      <div className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-amber-900 dark:text-amber-200">
+                        <span className="font-bold">Obs.:</span> {order.notes.trim()}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge className={`${statusConfig.className} text-[10px] font-bold`}>{statusConfig.label}</Badge>
+                    <Badge className={`${finConfig.className} text-[10px]`}>{finConfig.label}</Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSelectedOrderForDetails(order)}
+                      className="text-xs h-8 rounded-xl px-2.5 gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Analisar</span>
+                    </Button>
+                    {!isDelivered && order.status !== 'CANCELADA' && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setOrderToEdit(order)}
+                          className="text-xs h-8 rounded-xl px-2.5 gap-1"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Editar</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => setSelectedOrderForDelivery(order)}
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-8 rounded-xl px-2.5 gap-1"
+                        >
+                          <PackageCheck className="w-3.5 h-3.5" />
+                          <span>Baixa / Entrega</span>
+                        </Button>
+                      </>
+                    )}
+                    {isDelivered && canReopenEntry && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setOrderToReopen(order)}
+                        className="text-amber-600 border-amber-300 text-xs h-8 rounded-xl px-2.5 gap-1"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Reabrir</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40 text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
@@ -499,7 +613,7 @@ function EntriesListContent() {
                   </td>
                 </tr>
               ) : (
-                filteredOrders.map(order => {
+                paginatedOrders.pageItems.map(order => {
                   const statusConfig = getStatusBadgeConfig(order.status);
                   const isDelivered = order.status === 'ENTREGUE';
                   const finConfig = getPaymentStatusBadge(order.financial_status);
@@ -606,6 +720,18 @@ function EntriesListContent() {
                           <Eye className="w-3.5 h-3.5" />
                         </Button>
 
+                        {!isDelivered && order.status !== 'CANCELADA' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setOrderToEdit(order)}
+                            className="text-xs h-8 rounded-xl px-2 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-600"
+                            title="Editar dados da OS aberta"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </Button>
+                        )}
+
                         {!isDelivered && (
                           <Button
                             size="sm"
@@ -701,7 +827,33 @@ function EntriesListContent() {
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          currentPage={paginatedOrders.currentPage}
+          totalPages={paginatedOrders.totalPages}
+          totalItems={paginatedOrders.totalItems}
+          startIndex={paginatedOrders.startIndex}
+          endIndex={paginatedOrders.endIndex}
+          pageSize={pageSize}
+          pageSizeOptions={[25, 50, 100]}
+          itemLabelPlural="ordens"
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setCurrentPage(1);
+          }}
+        />
       </Card>
+
+      {/* Edit Open Order Modal */}
+      <EditOrderModal
+        isOpen={!!orderToEdit}
+        order={orderToEdit}
+        onClose={() => setOrderToEdit(null)}
+        onSuccess={loadData}
+        tenantId={currentCompany.id}
+        userName={currentUser?.full_name}
+      />
 
       {/* Order Full Analysis Modal */}
       <OrderDetailsModal

@@ -12,12 +12,16 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import { PaginationBar } from '@/components/ui/pagination-bar';
+import { paginateItems } from '@/lib/pagination';
 
 export default function AuditLogsPage() {
   const { currentCompany, currentUser, hasPermission } = useAuth();
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAction, setSelectedAction] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
   const canViewAudit = currentUser?.role === 'SUPER_ADMIN' || 
                        currentUser?.role === 'ADMINISTRADOR' || 
@@ -45,6 +49,12 @@ export default function AuditLogsPage() {
     if (selectedAction && l.action !== selectedAction) return false;
     return true;
   });
+
+  const paginatedLogs = paginateItems(filteredLogs, currentPage, pageSize);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedAction]);
 
   const handleExportCSV = () => {
     let csv = 'DataHora;Usuario;Acao;Recurso;Detalhes\n';
@@ -247,7 +257,7 @@ export default function AuditLogsPage() {
         </div>
 
         <div className="space-y-3 relative before:absolute before:inset-0 before:left-3.5 before:w-0.5 before:bg-slate-200 dark:before:bg-slate-800">
-          {filteredLogs.map((log) => (
+          {paginatedLogs.pageItems.map((log) => (
             <div key={log.id} className="relative pl-8 flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 bg-slate-50/80 dark:bg-slate-900/60 rounded-2xl border border-slate-200/80 dark:border-slate-800 hover:border-emerald-400 transition-colors">
               <div className="absolute left-1.5 top-4 w-4 h-4 rounded-full bg-emerald-600 border-2 border-white dark:border-slate-950 shadow-xs" />
               
@@ -273,6 +283,22 @@ export default function AuditLogsPage() {
             </div>
           )}
         </div>
+
+        <PaginationBar
+          currentPage={paginatedLogs.currentPage}
+          totalPages={paginatedLogs.totalPages}
+          totalItems={paginatedLogs.totalItems}
+          startIndex={paginatedLogs.startIndex}
+          endIndex={paginatedLogs.endIndex}
+          pageSize={pageSize}
+          pageSizeOptions={[25, 50, 100]}
+          itemLabelPlural="registros"
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setCurrentPage(1);
+          }}
+        />
       </div>
     </div>
   );

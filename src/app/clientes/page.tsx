@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { 
   Users, 
   Search, 
@@ -20,17 +21,22 @@ import {
   Download,
   UserX,
   FileSpreadsheet,
-  AlertTriangle
+  AlertTriangle,
+  History
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { Customer } from '@/types';
 import { formatDate, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
+import { useEscapeKey } from '@/lib/use-escape-key';
+import { paginateItems } from '@/lib/pagination';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
+import { PaginationBar } from '@/components/ui/pagination-bar';
+import { CustomerHistoryModal } from '@/components/clientes/CustomerHistoryModal';
 
 import { toast } from '@/lib/toast';
 import {
@@ -51,6 +57,9 @@ export default function CustomersPage() {
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
   const [settings, setSettings] = useState(AppStore.getSettings(currentCompany.id));
   const [dialogModal, setDialogModal] = useState<DialogModalProps | null>(null);
+  const [historyCustomer, setHistoryCustomer] = useState<Customer | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // CSV Import State
   const [showImportModal, setShowImportModal] = useState(false);
@@ -72,6 +81,14 @@ export default function CustomersPage() {
   const canCreate = hasPermission('create_customer');
   const canEdit = hasPermission('edit_customer');
   const isDocRequired = settings.require_customer_document ?? false;
+
+  useEscapeKey(Boolean(!dialogModal?.isOpen && (showImportModal || showModal)), () => {
+    if (showImportModal) {
+      setShowImportModal(false);
+    } else if (showModal) {
+      setShowModal(false);
+    }
+  });
 
   const loadData = () => {
     const custs = AppStore.getCustomers(currentCompany.id);
@@ -105,6 +122,12 @@ export default function CustomersPage() {
       c.internal_code.toString().includes(searchTerm)
     );
   });
+
+  const paginatedCustomers = paginateItems(filteredCustomers, currentPage, pageSize);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm]);
 
   const handleOpenCreate = (initialQuery?: string) => {
     const prefill = inferCustomerPrefillFromQuery(initialQuery);
@@ -552,16 +575,107 @@ export default function CustomersPage() {
         </div>
       </div>
 
-      {/* Customers Table */}
+      {/* Customers Table (Desktop) & Cards (Mobile) */}
       <div className="bg-white dark:bg-[#0e1626] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
-        <div className="overflow-x-auto">
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/70">
+          {paginatedCustomers.pageItems.map(cust => (
+            <div key={cust.id} className="p-4 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono text-xs font-bold text-slate-400">#{cust.internal_code}</span>
+                    <span className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">{cust.name}</span>
+                  </div>
+                  {cust.company_name && (
+                    <div className="text-[11px] text-slate-500 mt-0.5">{cust.company_name}</div>
+                  )}
+                </div>
+                {cust.document && (
+                  <span className="text-[11px] font-mono text-slate-500 shrink-0">{cust.document}</span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-bold text-slate-800 dark:text-slate-200">{cust.phone}</span>
+                {cust.phone_is_whatsapp && (
+                  <a
+                    href={`https://wa.me/55${cust.phone.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 rounded-lg text-[10px] font-bold border border-emerald-200 dark:border-emerald-800"
+                  >
+                    <MessageSquare className="w-3 h-3" /> WhatsApp
+                  </a>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {!cust.is_anonymized ? (
+                  <>
+                    <Link href={`/entradas/nova?customerId=${cust.id}`}>
+                      <Button size="sm" className="h-8 text-xs px-2.5 gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl">
+                        <PlusCircle className="w-3.5 h-3.5" />
+                        <span>+ OS</span>
+                      </Button>
+                    </Link>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setHistoryCustomer(cust)}
+                      className="h-8 text-xs px-2.5 gap-1 font-semibold rounded-xl"
+                    >
+                      <History className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Histórico</span>
+                    </Button>
+                    {canEdit && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleOpenEdit(cust)}
+                        className="h-8 text-xs px-2.5 gap-1 font-semibold rounded-xl"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Editar</span>
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <Badge className="bg-slate-100 dark:bg-slate-800 text-slate-500 text-[10px] font-mono">
+                    Anonimizado LGPD
+                  </Badge>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {filteredCustomers.length === 0 && (
+            <div className="p-8 text-center text-xs text-slate-400 space-y-3">
+              <p>Nenhum cliente encontrado com os filtros informados.</p>
+              {canCreate && searchTerm.trim() && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleOpenCreate(searchTerm)}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs gap-1.5 rounded-xl h-9 px-4"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  <span>Cadastrar &quot;{searchTerm.trim()}&quot; Agora</span>
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 font-bold text-slate-500">
                 <th className="p-3.5">Cód</th>
                 <th className="p-3.5">Nome / Razão Social</th>
                 <th className="p-3.5">CPF / CNPJ</th>
-                <th className="p-3.5">Telefones & WhatsApp</th>
+                <th className="p-3.5">Telefones &amp; WhatsApp</th>
                 <th className="p-3.5">E-mail</th>
                 <th className="p-3.5">Cadastrado em</th>
                 <th className="p-3.5">Observações</th>
@@ -569,7 +683,7 @@ export default function CustomersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
-              {filteredCustomers.map(cust => (
+              {paginatedCustomers.pageItems.map(cust => (
                 <tr key={cust.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-900/40 transition-colors">
                   <td className="p-3.5 font-mono text-slate-400 font-bold">#{cust.internal_code}</td>
                   <td className="p-3.5">
@@ -625,6 +739,27 @@ export default function CustomersPage() {
                         </Badge>
                       ) : (
                         <>
+                          <Link href={`/entradas/nova?customerId=${cust.id}`}>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs px-2.5 gap-1 font-semibold text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl"
+                              title="Abrir nova OS já com este cliente selecionado"
+                            >
+                              <PlusCircle className="w-3.5 h-3.5" />
+                              <span>+ OS</span>
+                            </Button>
+                          </Link>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setHistoryCustomer(cust)}
+                            className="h-8 text-xs px-2.5 gap-1 font-semibold text-slate-700 dark:text-slate-300 hover:text-blue-600 hover:border-blue-400 border-slate-200 dark:border-slate-700 rounded-xl"
+                            title="Ver histórico de OS deste cliente"
+                          >
+                            <History className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Histórico</span>
+                          </Button>
                           {canEdit && (
                             <Button
                               size="sm"
@@ -679,7 +814,32 @@ export default function CustomersPage() {
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          currentPage={paginatedCustomers.currentPage}
+          totalPages={paginatedCustomers.totalPages}
+          totalItems={paginatedCustomers.totalItems}
+          startIndex={paginatedCustomers.startIndex}
+          endIndex={paginatedCustomers.endIndex}
+          pageSize={pageSize}
+          pageSizeOptions={[25, 50, 100]}
+          itemLabelPlural="clientes"
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setCurrentPage(1);
+          }}
+        />
       </div>
+
+      {/* Customer History Modal */}
+      <CustomerHistoryModal
+        isOpen={!!historyCustomer}
+        customer={historyCustomer}
+        onClose={() => setHistoryCustomer(null)}
+        company={currentCompany}
+        settings={settings}
+      />
 
       {/* Customer Create & Edit Modal */}
       {showModal && (

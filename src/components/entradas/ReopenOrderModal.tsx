@@ -7,6 +7,7 @@ import { AppStore } from '@/lib/store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/lib/toast';
+import { useEscapeKey } from '@/lib/use-escape-key';
 
 export interface ReopenOrderModalProps {
   order: ServiceOrder | null;
@@ -30,6 +31,8 @@ export function ReopenOrderModal({
       setReopenReason('Cliente solicitou reteste/retrabalho na bancada');
     }
   }, [isOpen]);
+
+  useEscapeKey(isOpen, onClose);
 
   if (!isOpen || !order) return null;
 

@@ -7,6 +7,7 @@ import { AppStore } from '@/lib/store';
 import { formatCurrency } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
+import { useEscapeKey } from '@/lib/use-escape-key';
 
 export interface DeleteOrderModalProps {
   order: ServiceOrder | null;
@@ -30,6 +31,8 @@ export function DeleteOrderModal({
       setDeleteReason('');
     }
   }, [isOpen, order?.id]);
+
+  useEscapeKey(isOpen, onClose);
 
   if (!isOpen || !order) return null;
 

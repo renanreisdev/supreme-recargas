@@ -26,6 +26,7 @@ import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
 import { toast } from '@/lib/toast';
+import { useEscapeKey } from '@/lib/use-escape-key';
 
 export interface DeliveryCheckoutModalProps {
   order: ServiceOrder | null;
@@ -83,6 +84,16 @@ export function DeliveryCheckoutModal({
 
   // Dialog Modal for warnings and confirmations
   const [dialogModal, setDialogModal] = useState<DialogModalProps | null>(null);
+
+  useEscapeKey(isOpen, () => {
+    if (dialogModal?.isOpen) {
+      setDialogModal(null);
+    } else if (showZeroValueModal) {
+      setShowZeroValueModal(false);
+    } else {
+      onClose();
+    }
+  });
 
   useEffect(() => {
     if (order && isOpen) {

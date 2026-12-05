@@ -19,7 +19,9 @@ import {
   RotateCcw,
   Tag,
   BookmarkCheck,
-  Eye
+  Eye,
+  Download,
+  X
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -32,7 +34,8 @@ import {
   getPaymentStatusBadge,
   getResultBadgeConfig,
   getStatusBadgeConfig,
-  matchesDateRange
+  matchesDateRange,
+  sanitizeSingleSpaceInput
 } from '@/lib/utils';
 import {
   computeDateRangeFromPreset,
@@ -45,6 +48,10 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
+import { CustomerCombobox } from '@/components/CustomerCombobox';
+import { PaginationBar } from '@/components/ui/pagination-bar';
+import { paginateItems } from '@/lib/pagination';
+import { buildReportsCsv } from '@/lib/reports-export';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 
@@ -76,6 +83,8 @@ export default function ReportsPage() {
   );
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const hasManualFilterChangeRef = useRef(false);
 
   const loadData = () => {
@@ -149,18 +158,46 @@ export default function ReportsPage() {
         return false;
       }
 
-      if (searchTerm) {
-        const term = searchTerm.toLowerCase();
-        const matches = 
+      if (searchTerm.trim()) {
+        const term = searchTerm.trim().toLowerCase();
+        const matches =
           o.order_number.toLowerCase().includes(term) ||
           (o.customer?.name && o.customer.name.toLowerCase().includes(term)) ||
-          (o.customer?.phone && o.customer.phone.includes(term));
+          (o.customer?.phone && o.customer.phone.includes(searchTerm.trim())) ||
+          Boolean(
+            o.items?.some(
+              it =>
+                (it.internal_identifier && it.internal_identifier.toLowerCase().includes(term)) ||
+                (it.model?.name && it.model.name.toLowerCase().includes(term))
+            )
+          );
         if (!matches) return false;
       }
 
       return true;
     });
   }, [orders, startDate, endDate, selectedCustomerId, selectedPaymentStatus, selectedOperationalStatus, searchTerm]);
+
+  const paginatedOrders = useMemo(() => {
+    return paginateItems(filteredOrders, currentPage, pageSize);
+  }, [filteredOrders, currentPage, pageSize]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [startDate, endDate, selectedCustomerId, selectedPaymentStatus, selectedOperationalStatus, searchTerm]);
+
+  const handleExportCsv = () => {
+    const csv = buildReportsCsv(filteredOrders);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', `relatorio-os-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   // Financial Metrics
   const totalRevenue = filteredOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
@@ -228,15 +265,29 @@ export default function ReportsPage() {
           </p>
         </div>
 
-        <Button
-          onClick={() => window.print()}
-          variant="outline"
-          size="sm"
-          className="text-xs h-9 gap-1.5 rounded-xl no-print"
-        >
-          <Printer className="w-4 h-4" />
-          <span>Imprimir Relatório</span>
-        </Button>
+        <div className="flex items-center gap-2 no-print">
+          <Button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredOrders.length === 0}
+            variant="outline"
+            size="sm"
+            className="text-xs h-9 gap-1.5 rounded-xl border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+          >
+            <Download className="w-4 h-4" />
+            <span>Exportar CSV</span>
+          </Button>
+
+          <Button
+            onClick={() => window.print()}
+            variant="outline"
+            size="sm"
+            className="text-xs h-9 gap-1.5 rounded-xl"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Imprimir Relatório</span>
+          </Button>
+        </div>
       </div>
 
       {/* Filter Card */}
@@ -293,21 +344,38 @@ export default function ReportsPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="sm:col-span-2 lg:col-span-2">
+            <span className="text-[11px] text-slate-500 block mb-1 font-medium">Buscar OS, Cliente, Serial ou Modelo:</span>
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Input
+                placeholder="Digite nº da OS, cliente ou serial..."
+                value={searchTerm}
+                onChange={e => setSearchTerm(sanitizeSingleSpaceInput(e.target.value))}
+                className="pl-9 pr-8 h-10 text-xs rounded-xl"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-2">
             <span className="text-[11px] text-slate-500 block mb-1 font-medium">Filtrar por Cliente:</span>
-            <Select
-              value={selectedCustomerId}
-              onChange={e => setSelectedCustomerId(e.target.value)}
-              className="h-10 text-xs rounded-xl"
-            >
-              <option value="">Todos os Clientes</option>
-              {customers.map(c => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
+            <CustomerCombobox
+              customers={customers}
+              selectedCustomerId={selectedCustomerId}
+              onSelect={setSelectedCustomerId}
+              placeholder="Todos os clientes..."
+            />
           </div>
 
           <div>
@@ -461,9 +529,72 @@ export default function ReportsPage() {
         </Card>
       )}
 
-      {/* Orders Table */}
+      {/* Orders Table (Desktop) & Cards (Mobile) */}
       <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/70">
+          {filteredOrders.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              Nenhum registro encontrado no período selecionado.
+            </div>
+          ) : (
+            paginatedOrders.pageItems.map(order => {
+              const rem = Math.max(0, order.total_amount - (order.paid_amount || 0));
+              const opStatus = getStatusBadgeConfig(order.status);
+              const finStatus = getPaymentStatusBadge(order.financial_status);
+              return (
+                <div key={order.id} className="p-4 space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderForDetails(order)}
+                        className="font-mono font-bold text-emerald-600 hover:underline text-left"
+                      >
+                        #{order.order_number}
+                      </button>
+                      <div className="font-bold text-slate-900 dark:text-white truncate">{order.customer?.name}</div>
+                      <div className="text-[11px] text-slate-400">{formatDate(order.opened_at)} • {order.items?.length || 0} item(ns)</div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSelectedOrderForDetails(order)}
+                      className="h-8 text-xs rounded-xl px-2.5 gap-1 shrink-0"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Analisar</span>
+                    </Button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge className={`${opStatus.className} text-[10px]`}>{opStatus.label}</Badge>
+                    <Badge className={`${finStatus.className} text-[10px]`}>{finStatus.label}</Badge>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] bg-slate-50 dark:bg-slate-950/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800">
+                    <div>
+                      <span className="text-slate-400 block">Total</span>
+                      <span className="font-bold text-slate-900 dark:text-white">{formatCurrency(order.total_amount)}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">Pago</span>
+                      <span className="font-bold text-emerald-600">{formatCurrency(order.paid_amount || 0)}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">Saldo</span>
+                      <span className="font-bold text-amber-600">{formatCurrency(rem)}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
@@ -487,7 +618,7 @@ export default function ReportsPage() {
                   </td>
                 </tr>
               ) : (
-                filteredOrders.map(order => {
+                paginatedOrders.pageItems.map(order => {
                   const rem = Math.max(0, order.total_amount - (order.paid_amount || 0));
                   const opStatus = getStatusBadgeConfig(order.status);
                   return (
@@ -558,6 +689,22 @@ export default function ReportsPage() {
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          currentPage={paginatedOrders.currentPage}
+          totalPages={paginatedOrders.totalPages}
+          totalItems={paginatedOrders.totalItems}
+          startIndex={paginatedOrders.startIndex}
+          endIndex={paginatedOrders.endIndex}
+          pageSize={pageSize}
+          pageSizeOptions={[25, 50, 100]}
+          itemLabelPlural="ordens"
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setCurrentPage(1);
+          }}
+        />
       </Card>
 
       <OrderDetailsModal

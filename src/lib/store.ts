@@ -6298,6 +6298,138 @@ export class AppStore {
     }
   }
 
+  static updateServiceOrderDetails(
+    orderId: string,
+    updates: {
+      customer_id?: string;
+      assigned_technician_id?: string;
+      assigned_technician_name?: string;
+      notes?: string;
+      internal_notes?: string;
+    },
+    performedByName?: string
+  ): ServiceOrder {
+    const data = this.getStoreData();
+    const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === orderId);
+    if (orderIdx === -1) throw new Error('Ordem de Serviço não encontrada.');
+
+    const old = data.serviceOrders[orderIdx] as ServiceOrder;
+    if (old.status === 'ENTREGUE' || old.status === 'CANCELADA') {
+      throw new Error('Não é possível editar uma Ordem de Serviço já entregue ou cancelada.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const diffs: string[] = [];
+
+    let nextCustomerId = old.customer_id;
+    let nextCustomerObj = old.customer;
+    if (updates.customer_id && updates.customer_id !== old.customer_id) {
+      const matchedCustomer = (data.customers || []).find((c: Customer) => c.id === updates.customer_id);
+      if (!matchedCustomer) throw new Error('Cliente selecionado não encontrado.');
+      nextCustomerId = matchedCustomer.id;
+      nextCustomerObj = matchedCustomer;
+      diffs.push(`Cliente de "${old.customer?.name || 'N/A'}" para "${matchedCustomer.name}"`);
+    }
+
+    let nextTechId = old.assigned_technician_id;
+    let nextTechName = old.assigned_technician_name;
+    let techChanged = false;
+    if (updates.assigned_technician_id !== undefined) {
+      const normalizedTechId = updates.assigned_technician_id || undefined;
+      let normalizedTechName = updates.assigned_technician_name || undefined;
+      if (normalizedTechId && !normalizedTechName) {
+        const techProfile = (data.profiles || []).find((p: Profile) => p.id === normalizedTechId);
+        normalizedTechName = techProfile?.full_name;
+      }
+      if (!normalizedTechId) {
+        normalizedTechName = undefined;
+      }
+      if (normalizedTechId !== old.assigned_technician_id) {
+        techChanged = true;
+        diffs.push(`Técnico de "${old.assigned_technician_name || 'Sem técnico'}" para "${normalizedTechName || 'Sem técnico'}"`);
+      }
+      nextTechId = normalizedTechId;
+      nextTechName = normalizedTechName;
+    }
+
+    const nextNotes =
+      updates.notes !== undefined ? normalizeSingleSpaceText(updates.notes) || undefined : old.notes;
+    if (updates.notes !== undefined && (nextNotes || '') !== (old.notes || '')) {
+      diffs.push('Observação da comanda atualizada');
+    }
+
+    const nextInternalNotes =
+      updates.internal_notes !== undefined
+        ? normalizeSingleSpaceText(updates.internal_notes) || undefined
+        : old.internal_notes;
+    if (updates.internal_notes !== undefined && (nextInternalNotes || '') !== (old.internal_notes || '')) {
+      diffs.push('Nota interna atualizada');
+    }
+
+    const wfStates: WorkflowState[] = data.workflowStates || [];
+    const updatedItems = (old.items || []).map(it => {
+      const isFinishedItem =
+        this.isItemStatusCompleted(old.tenant_id, it.status, wfStates) ||
+        this.isItemStatusCancelled(old.tenant_id, it.status, wfStates) ||
+        (it.status || '').trim().toUpperCase() === 'ENTREGUE';
+      return {
+        ...it,
+        ...(nextCustomerObj ? { customer_name: nextCustomerObj.name, customer: nextCustomerObj } : {}),
+        ...(techChanged && !isFinishedItem
+          ? {
+              assigned_technician_id: nextTechId,
+              assigned_technician_name: nextTechName
+            }
+          : {}),
+        order_notes: nextNotes,
+        updated_at: nowIso
+      };
+    });
+
+    const updatedOrder: ServiceOrder = {
+      ...old,
+      customer_id: nextCustomerId,
+      customer: nextCustomerObj,
+      assigned_technician_id: nextTechId,
+      assigned_technician_name: nextTechName,
+      notes: nextNotes,
+      internal_notes: nextInternalNotes,
+      items: updatedItems,
+      updated_at: nowIso
+    };
+
+    data.serviceOrders[orderIdx] = updatedOrder;
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_orders',
+      action: 'UPDATE',
+      payload: {
+        customer_id: updatedOrder.customer_id,
+        notes: updatedOrder.notes || null,
+        internal_notes: updatedOrder.internal_notes || null,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: orderId,
+      tenant_id: old.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: old.tenant_id,
+      user_name: performedByName || 'Atendente',
+      action: 'EDICAO_ORDEM_SERVICO',
+      resource: 'service_orders',
+      resource_id: orderId,
+      details:
+        diffs.length > 0
+          ? `Editada OS #${old.order_number}: ${diffs.join('; ')}`
+          : `Atualizada OS #${old.order_number}`
+    });
+
+    return updatedOrder;
+  }
+
   static deleteServiceOrder(orderId: string, performedByName?: string, reason?: string): boolean {
     const data = this.getStoreData();
     const order = (data.serviceOrders || []).find((o: ServiceOrder) => o.id === orderId);
