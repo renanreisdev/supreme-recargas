@@ -1655,6 +1655,11 @@ export class AppStore {
       if (!Array.isArray(parsed.auditLogs)) parsed.auditLogs = [];
       if (!Array.isArray(parsed.cashRegisters)) parsed.cashRegisters = [];
       if (!parsed.settings) parsed.settings = MOCK_COMPANY_SETTINGS;
+      if (!parsed.settingsByTenant || typeof parsed.settingsByTenant !== 'object') {
+        parsed.settingsByTenant = parsed.settings?.tenant_id
+          ? { [parsed.settings.tenant_id]: parsed.settings }
+          : {};
+      }
       if (!parsed.platformSettings) parsed.platformSettings = DEFAULT_PLATFORM_SETTINGS;
       if (!parsed.company) parsed.company = MOCK_COMPANY_SUPREME;
 
@@ -6811,11 +6816,27 @@ export class AppStore {
   // --------------------------------------------------------------------------
   // SETTINGS, AUDIT & PLATFORM STATS
   // --------------------------------------------------------------------------
+  private static readTenantSettingsFromData(data: any, tenantId: string): CompanySettings | null {
+    const mapped = data?.settingsByTenant?.[tenantId];
+    if (mapped && typeof mapped === 'object') {
+      return mapped as CompanySettings;
+    }
+    if (data?.settings && data.settings.tenant_id === tenantId) {
+      return data.settings as CompanySettings;
+    }
+    return null;
+  }
+
   static getSettings(tenantId: string): CompanySettings {
     const data = this.getStoreData();
-    const s = data.settings || MOCK_COMPANY_SETTINGS;
+    const s =
+      this.readTenantSettingsFromData(data, tenantId) || {
+        ...MOCK_COMPANY_SETTINGS,
+        tenant_id: tenantId
+      };
     return {
       ...s,
+      tenant_id: s.tenant_id || tenantId,
       cash_register_mode: s.cash_register_mode || 'SHARED',
       cash_register_policy: s.cash_register_policy || 'AUTO_OPEN',
       default_cash_register_float: s.default_cash_register_float ?? 0,
@@ -6833,7 +6854,11 @@ export class AppStore {
 
   static updateSettings(tenantId: string, updates: Partial<CompanySettings>, performedByName?: string): CompanySettings {
     const data = this.getStoreData();
-    const old = data.settings || MOCK_COMPANY_SETTINGS;
+    const old =
+      this.readTenantSettingsFromData(data, tenantId) || {
+        ...MOCK_COMPANY_SETTINGS,
+        tenant_id: tenantId
+      };
     const updated: CompanySettings = { ...old, ...updates, tenant_id: tenantId };
 
     // Keep legacy top-level flags in sync with per-copy configs when legacy keys are updated directly
@@ -6882,6 +6907,10 @@ export class AppStore {
     }
 
     data.settings = updated;
+    data.settingsByTenant = {
+      ...(data.settingsByTenant || {}),
+      [tenantId]: updated
+    };
     this.saveStoreData(data);
 
     this.enqueueOrExecuteMutation({
@@ -7822,10 +7851,11 @@ export class AppStore {
           }
 
           if (remoteUser.tenant_id) {
-            const [{ data: remoteCompany }, { data: remotePlans }, { data: remoteSub }] = await Promise.all([
+            const [{ data: remoteCompany }, { data: remotePlans }, { data: remoteSub }, { data: remoteSettings }] = await Promise.all([
               supabase.from('companies').select('*').eq('id', remoteUser.tenant_id).maybeSingle(),
               supabase.from('plans').select('*').order('monthly_price', { ascending: true }),
-              supabase.from('subscriptions').select('*').eq('tenant_id', remoteUser.tenant_id).maybeSingle()
+              supabase.from('subscriptions').select('*').eq('tenant_id', remoteUser.tenant_id).maybeSingle(),
+              supabase.from('company_settings').select('*').eq('tenant_id', remoteUser.tenant_id).maybeSingle()
             ]);
 
             if (remoteCompany) {
@@ -7850,6 +7880,14 @@ export class AppStore {
               } else {
                 data.subscriptions.push(remoteSub as Subscription);
               }
+            }
+
+            if (remoteSettings) {
+              data.settings = remoteSettings as CompanySettings;
+              data.settingsByTenant = {
+                ...(data.settingsByTenant || {}),
+                [remoteUser.tenant_id]: remoteSettings as CompanySettings
+              };
             }
           }
 
@@ -7951,6 +7989,35 @@ export class AppStore {
 
   static getLastRealtimeTenantId(): string | null {
     return this.lastRealtimeTenantId;
+  }
+
+  static resolveActiveTenantId(): string | null {
+    if (typeof window === 'undefined') {
+      return this.lastRealtimeTenantId || null;
+    }
+
+    try {
+      const impersonated = window.sessionStorage?.getItem('supreme_impersonated_tenant_v1');
+      if (impersonated && impersonated.trim()) {
+        return impersonated.trim();
+      }
+    } catch {}
+
+    if (this.lastRealtimeTenantId && this.lastRealtimeTenantId.trim()) {
+      return this.lastRealtimeTenantId.trim();
+    }
+
+    try {
+      const rawAuth = window.localStorage?.getItem('supreme_auth_user_v1');
+      if (rawAuth) {
+        const parsed = JSON.parse(rawAuth);
+        if (parsed && parsed.role !== 'SUPER_ADMIN' && typeof parsed.tenant_id === 'string' && parsed.tenant_id.trim()) {
+          return parsed.tenant_id.trim();
+        }
+      }
+    } catch {}
+
+    return null;
   }
 
   private static scheduleRealtimeSync(tenantId: string) {
@@ -8163,7 +8230,8 @@ export class AppStore {
         .maybeSingle();
 
       // 4. Target tenant
-      const targetTenant = tenantId || (companiesData && companiesData[0]?.id) || MOCK_COMPANY_SUPREME.id;
+      const activeTenant = this.resolveActiveTenantId();
+      const targetTenant = tenantId || activeTenant || (companiesData && companiesData[0]?.id) || MOCK_COMPANY_SUPREME.id;
 
       // 5. Fetch Settings
       const { data: settingsData } = await supabase
@@ -8342,6 +8410,12 @@ export class AppStore {
       const pendingModelIds = new Set(
         pendingQueue.filter(q => q.table === 'item_models').map(q => q.payload?.id || q.matchValue).filter(Boolean)
       );
+      const pendingSettingsTenants = new Set(
+        pendingQueue
+          .filter(q => q.table === 'company_settings')
+          .map(q => q.tenant_id || q.payload?.tenant_id)
+          .filter(Boolean)
+      );
 
       const current = this.getStoreData();
       if (companiesData && companiesData.length > 0) current.companies = companiesData;
@@ -8349,7 +8423,16 @@ export class AppStore {
       if (plansData && plansData.length > 0) current.plans = plansData.map(p => this.normalizePlan(p));
       if (subsData && subsData.length > 0) current.subscriptions = subsData;
       if (platformSettingsData) current.platformSettings = { ...DEFAULT_PLATFORM_SETTINGS, ...platformSettingsData };
-      if (settingsData && settingsData.length > 0) current.settings = settingsData[0];
+      if (settingsData && settingsData.length > 0 && !pendingSettingsTenants.has(targetTenant)) {
+        const syncedSettings = settingsData[0] as CompanySettings;
+        current.settingsByTenant = {
+          ...(current.settingsByTenant || {}),
+          [targetTenant]: syncedSettings
+        };
+        if (!activeTenant || activeTenant === targetTenant || !current.settings?.tenant_id || current.settings.tenant_id === targetTenant) {
+          current.settings = syncedSettings;
+        }
+      }
       if (permGroupsData && permGroupsData.length > 0) current.permissionGroups = permGroupsData;
 
       // Merge customers preserving locally created offline ones & pending local updates
@@ -8984,8 +9067,13 @@ export class AppStore {
     if (data.company && data.company.id === tenantId) {
       data.company = { ...data.company, ...companyUpdates };
     }
-    if (data.settings && data.settings.tenant_id === tenantId && selection.segments && selection.segments.length > 0) {
-      data.settings.active_templates = selection.segments;
+    if (selection.segments && selection.segments.length > 0) {
+      if (data.settings && data.settings.tenant_id === tenantId) {
+        data.settings.active_templates = selection.segments;
+      }
+      if (data.settingsByTenant?.[tenantId]) {
+        data.settingsByTenant[tenantId].active_templates = selection.segments;
+      }
     }
     this.saveStoreData(data);
 
@@ -9051,8 +9139,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     AppStore.notifySyncStatus();
     AppStore.flushOfflineQueue().then(() => {
-      const current = (AppStore as any).getStoreData();
-      const tenant = current?.company?.id || current?.companies?.[0]?.id;
+      const tenant = AppStore.resolveActiveTenantId();
       if (tenant) AppStore.syncFromSupabase(tenant);
     });
   });
@@ -9068,11 +9155,7 @@ if (typeof window !== 'undefined') {
         (typeof navigator === 'undefined' || navigator.onLine !== false) &&
         Date.now() - AppStore.getLastSyncedAt() > 30000
       ) {
-        const current = (AppStore as any).getStoreData();
-        const tenant =
-          AppStore.getLastRealtimeTenantId() ||
-          current?.company?.id ||
-          current?.companies?.[0]?.id;
+        const tenant = AppStore.resolveActiveTenantId();
         if (tenant) {
           AppStore.syncFromSupabase(tenant);
         }
