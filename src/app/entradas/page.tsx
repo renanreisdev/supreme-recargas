@@ -24,6 +24,7 @@ import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
+import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
 import { ServiceOrder, CompanySettings } from '@/types';
 import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, matchesDateRange, sanitizeSingleSpaceInput } from '@/lib/utils';
 import {
@@ -213,35 +214,23 @@ function EntriesListContent() {
   }
 
   const handleSendWhatsAppOrder = (order: ServiceOrder) => {
-    const rawPhone = order.customer?.phone || '';
-    const cleanPhone = rawPhone.replace(/\D/g, '');
-    if (!cleanPhone) {
-      return;
-    }
-    const waNumber = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://agilos.supremeapps.com.br';
-    const trackingUrl = `${origin}/acompanhar/${order.tracking_token || order.id}`;
-    const custName = order.customer?.name || 'Cliente';
-
     const isDelivered = order.status === 'ENTREGUE';
     const isCompleted = order.status === 'PRONTA';
+    const templateKey = isDelivered
+      ? 'order_delivered'
+      : isCompleted
+        ? 'order_ready'
+        : 'order_in_progress';
 
-    let message = '';
-    if (isDelivered) {
-      message = `Olá, *${custName}*!\n\nConfirmamos a entrega da sua OS *#${order.order_number}* na *${currentCompany.trade_name}*.\n\n` +
-        `Agradecemos a confiança e preferência! Caso precise de suprimentos ou novos serviços, estamos à disposição.`;
-    } else if (isCompleted) {
-      message = `Olá, *${custName}*!\n\nSua Ordem de Serviço *#${order.order_number}* está *PRONTA PARA RETIRADA* na *${currentCompany.trade_name}*!\n\n` +
-        `💰 *Valor Total:* ${formatCurrency(order.total_amount)}\n` +
-        `🔍 *Acompanhe pelo link:*\n${trackingUrl}\n\n` +
-        `Aguardamos você para a retirada!`;
-    } else {
-      message = `Olá, *${custName}*!\n\nAtualização sobre sua Ordem de Serviço *#${order.order_number}* na *${currentCompany.trade_name}*.\n\n` +
-        `🔍 *Acompanhe o andamento em tempo real:*\n${trackingUrl}\n\n` +
-        `Qualquer dúvida, estamos à disposição!`;
-    }
-
-    window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`, '_blank');
+    const message = buildWhatsAppOrderMessage({
+      tenantId: currentCompany.id,
+      companyName: currentCompany.trade_name,
+      order,
+      templateKey
+    });
+    const waUrl = buildWhatsAppWebUrl(order.customer?.phone, message);
+    if (!waUrl) return;
+    window.open(waUrl, '_blank');
   };
 
   const applyDatePreset = (preset: EntriesDatePreset) => {

@@ -1111,7 +1111,7 @@ function CompanySettingsContent() {
               }`}
             >
               <MessageCircle className="w-4 h-4" />
-              <span>WhatsApp API</span>
+              <span>WhatsApp &amp; Mensagens</span>
             </button>
 
             <button

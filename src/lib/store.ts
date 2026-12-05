@@ -6883,7 +6883,8 @@ export class AppStore {
       lan_hub_token: s.lan_hub_token || '',
       lan_hub_port: s.lan_hub_port ?? 4321,
       lan_hub_auto_fallback: s.lan_hub_auto_fallback ?? true,
-      default_screen_filters: s.default_screen_filters ? normalizeScreenFilterDefaults(s.default_screen_filters) : undefined
+      default_screen_filters: s.default_screen_filters ? normalizeScreenFilterDefaults(s.default_screen_filters) : undefined,
+      whatsapp_message_templates: s.whatsapp_message_templates ?? undefined
     };
   }
 
@@ -7014,6 +7015,7 @@ export class AppStore {
         lan_hub_port: updated.lan_hub_port ?? 4321,
         lan_hub_auto_fallback: updated.lan_hub_auto_fallback ?? true,
         default_screen_filters: updated.default_screen_filters ? normalizeScreenFilterDefaults(updated.default_screen_filters) : null,
+        whatsapp_message_templates: updated.whatsapp_message_templates ?? null,
         updated_at: new Date().toISOString()
       },
       onConflict: 'tenant_id',
@@ -7050,6 +7052,9 @@ export class AppStore {
     }
     if (updates.receipt_footer_note !== undefined && updates.receipt_footer_note !== old.receipt_footer_note) {
       diffs.push(`Mensagem de rodapé do recibo atualizada`);
+    }
+    if (updates.whatsapp_message_templates !== undefined) {
+      diffs.push(`Mensagens padrão do WhatsApp personalizadas`);
     }
     if (updates.print_entry_copies !== undefined && updates.print_entry_copies !== old.print_entry_copies) {
       diffs.push(`Vias de impressão na entrada: ${updates.print_entry_copies} via(s)`);

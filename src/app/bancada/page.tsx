@@ -119,6 +119,7 @@ import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
 import { ItemModelSwapPanel } from '@/components/ItemModelSwapPanel';
 import { dispatchWhatsAppOfficialOrderNotification } from '@/lib/whatsapp-official';
+import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
 import { toast } from '@/lib/toast';
 
 const COLOR_MAP: Record<string, { bg: string; border: string; text: string; headerBg: string; badge: string }> = {
@@ -863,34 +864,32 @@ export default function TechnicianWorkbenchPage() {
     const allOrders = AppStore.getServiceOrders(currentCompany.id);
     const order = allOrders.find(o => o.id === item.service_order_id);
     const phone = order?.customer?.phone || item.customer?.phone || '';
-    const cleanPhone = phone.replace(/\D/g, '');
-    if (!cleanPhone) {
-      toast.warning('Este item não possui telefone do cliente para envio.');
-      return;
-    }
-    const waNumber = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
-    const custName = item.customer_name || order?.customer?.name || 'Cliente';
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://agilos.supremeapps.com.br';
-    const trackingUrl = order ? `${origin}/acompanhar/${order.tracking_token || order.id}` : '';
-    const modelName = item.model?.name || item.internal_identifier;
 
     const qr: ItemQualityReview | undefined = item.custom_field_values?.quality_review || item.quality_review;
     const hasPendingPhotoReview = Boolean(qr?.request_approval && qr?.decision === 'PENDING' && (qr?.photos?.length || 0) > 0);
     const isReady = AppStore.isItemStatusCompleted(currentCompany.id, item.status, workflowStates) && (item.status || '').toUpperCase() !== 'ENTREGUE';
 
-    const message = hasPendingPhotoReview
-      ? `Olá, *${custName}*!\n\nEnviamos uma *foto de teste de qualidade* do seu item *${modelName}* (OS *#${item.order_number}*) na *${currentCompany.trade_name}*.\n\n` +
-        (trackingUrl ? `📸 *Veja a foto e confirme pelo link:*\n${trackingUrl}\n\n` : '') +
-        `Você pode aceitar ou recusar diretamente pela página de acompanhamento!`
+    const templateKey = hasPendingPhotoReview
+      ? 'quality_review'
       : isReady
-        ? `Olá, *${custName}*!\n\nSeu item *${modelName}* (OS *#${item.order_number}*) está *PRONTO PARA RETIRADA* na *${currentCompany.trade_name}*!\n\n` +
-          (trackingUrl ? `🔍 *Ver laudo e comprovante:*\n${trackingUrl}\n\n` : '') +
-          `Aguardamos você para a retirada!`
-        : `Olá, *${custName}*!\n\nAtualização sobre seu item *${modelName}* (OS *#${item.order_number}*) na *${currentCompany.trade_name}*: o status atual é *${item.status}*.\n\n` +
-          (trackingUrl ? `🔍 *Acompanhe pelo link:*\n${trackingUrl}\n\n` : '') +
-          `Qualquer dúvida, estamos à disposição!`;
+        ? 'order_ready'
+        : 'order_in_progress';
 
-    window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`, '_blank');
+    const message = buildWhatsAppOrderMessage({
+      tenantId: currentCompany.id,
+      companyName: currentCompany.trade_name,
+      order,
+      item,
+      templateKey,
+      statusLabel: item.status
+    });
+    const waUrl = buildWhatsAppWebUrl(phone, message);
+    if (!waUrl) {
+      toast.warning('Este item não possui telefone do cliente para envio.');
+      return;
+    }
+
+    window.open(waUrl, '_blank');
   };
 
   // ==========================================

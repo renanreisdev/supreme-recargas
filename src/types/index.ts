@@ -945,6 +945,24 @@ export interface CompanySettings {
 
   // Filtros padrão da empresa ao abrir as telas (Visão Geral, Entradas, Relatórios):
   default_screen_filters?: ScreenFilterDefaults | null;
+
+  // Mensagens padrão personalizáveis para envio via WhatsApp Web/Manual (wa.me):
+  whatsapp_message_templates?: WhatsAppMessageTemplates | null;
+}
+
+export type WhatsAppMessageTemplateKey =
+  | 'order_opened'
+  | 'order_in_progress'
+  | 'quality_review'
+  | 'order_ready'
+  | 'order_delivered';
+
+export interface WhatsAppMessageTemplates {
+  order_opened?: string;
+  order_in_progress?: string;
+  quality_review?: string;
+  order_ready?: string;
+  order_delivered?: string;
 }
 
 export type ServiceChangeDisplayMode = 'REPLACE' | 'KEEP_CANCELLED';

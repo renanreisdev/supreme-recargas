@@ -16,11 +16,16 @@ import {
   ChevronDown,
   ChevronUp,
   Save,
-  ShieldCheck
+  ShieldCheck,
+  RotateCcw,
+  MessageSquare,
+  Eye
 } from 'lucide-react';
 import {
   Company,
   WhatsAppMessageLog,
+  WhatsAppMessageTemplateKey,
+  WhatsAppMessageTemplates,
   WhatsAppOfficialConfigView
 } from '@/types';
 import { AppStore } from '@/lib/store';
@@ -30,6 +35,13 @@ import {
   saveWhatsAppOfficialConfig,
   testWhatsAppOfficialConnection
 } from '@/lib/whatsapp-official';
+import {
+  DEFAULT_WHATSAPP_MESSAGE_TEMPLATES,
+  WHATSAPP_MESSAGE_TEMPLATE_META,
+  convertTemplateToMetaPositional,
+  renderWhatsAppMessageTemplate,
+  resolveWhatsAppMessageTemplates
+} from '@/lib/whatsapp-messages';
 import { formatDateTime } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -68,6 +80,15 @@ const STATUS_BADGE: Record<string, { label: string; className: string }> = {
 export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps) {
   const isModuleEnabled = AppStore.isModuleEnabledForTenant(currentCompany.id, 'whatsapp_api');
   const currentPlan = AppStore.getEffectiveLimits(currentCompany.id).plan;
+
+  const [subTab, setSubTab] = useState<'mensagens' | 'api'>(isModuleEnabled ? 'api' : 'mensagens');
+
+  // Customizable manual / WhatsApp Web messages state (available on ALL plans)
+  const [messageTemplates, setMessageTemplates] = useState<Record<WhatsAppMessageTemplateKey, string>>(() =>
+    resolveWhatsAppMessageTemplates(AppStore.getSettings(currentCompany.id).whatsapp_message_templates)
+  );
+  const [isSavingMessages, setIsSavingMessages] = useState(false);
+  const textareaRefs = React.useRef<Partial<Record<WhatsAppMessageTemplateKey, HTMLTextAreaElement | null>>>({});
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -132,45 +153,86 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
   };
 
   useEffect(() => {
+    const companySettings = AppStore.getSettings(currentCompany.id);
+    setMessageTemplates(resolveWhatsAppMessageTemplates(companySettings.whatsapp_message_templates));
+  }, [currentCompany.id]);
+
+  useEffect(() => {
     if (isModuleEnabled) {
       void loadConfigAndLogs();
     } else {
       setIsLoading(false);
+      setSubTab(prev => (prev === 'api' && !isModuleEnabled ? 'mensagens' : prev));
     }
   }, [currentCompany.id, isModuleEnabled]);
 
-  if (!isModuleEnabled) {
-    return (
-      <Card className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-white dark:bg-[#0e1626] p-6 sm:p-8 shadow-sm">
-        <div className="max-w-2xl mx-auto text-center space-y-4">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-            <Lock className="w-7 h-7" />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-              Módulo opcional — Não incluído no {currentPlan?.name || 'plano atual'}
-            </p>
-            <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-              API Oficial do WhatsApp (Meta Cloud API)
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Esta loja continua utilizando normalmente o envio manual gratuito em 1 clique pelo WhatsApp Web/App.
-              Para liberar disparos automáticos pela API Oficial da Meta (abertura de OS, OS pronta e aprovação por foto), ative o módulo no plano da empresa.
-            </p>
-          </div>
-          <div className="pt-2">
-            <Link
-              href="/empresa?tab=assinatura"
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>Ver Planos &amp; Assinatura</span>
-            </Link>
-          </div>
-        </div>
-      </Card>
-    );
-  }
+  const handleSaveMessageTemplates = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setIsSavingMessages(true);
+    try {
+      const payload: WhatsAppMessageTemplates = {
+        order_opened: messageTemplates.order_opened.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_opened,
+        order_in_progress:
+          messageTemplates.order_in_progress.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_in_progress,
+        quality_review:
+          messageTemplates.quality_review.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.quality_review,
+        order_ready: messageTemplates.order_ready.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_ready,
+        order_delivered:
+          messageTemplates.order_delivered.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_delivered
+      };
+      AppStore.updateSettings(currentCompany.id, {
+        whatsapp_message_templates: payload
+      });
+      setMessageTemplates(resolveWhatsAppMessageTemplates(payload));
+      toast.success('Mensagens padrão do WhatsApp salvas para esta empresa!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao salvar mensagens padrão.');
+    } finally {
+      setIsSavingMessages(false);
+    }
+  };
+
+  const handleRestoreAllDefaultMessages = () => {
+    const defaults = { ...DEFAULT_WHATSAPP_MESSAGE_TEMPLATES };
+    setMessageTemplates(defaults);
+    AppStore.updateSettings(currentCompany.id, {
+      whatsapp_message_templates: defaults
+    });
+    toast.success('Todas as mensagens foram restauradas para o padrão do sistema!');
+  };
+
+  const handleInsertVariable = (key: WhatsAppMessageTemplateKey, token: string) => {
+    const tokenText = `{{${token}}}`;
+    const el = textareaRefs.current[key];
+    const current = messageTemplates[key] || '';
+    if (!el) {
+      setMessageTemplates(prev => ({ ...prev, [key]: `${current}${tokenText}` }));
+      return;
+    }
+    const start = el.selectionStart ?? current.length;
+    const end = el.selectionEnd ?? current.length;
+    const updated = `${current.slice(0, start)}${tokenText}${current.slice(end)}`;
+    setMessageTemplates(prev => ({ ...prev, [key]: updated }));
+    setTimeout(() => {
+      el.focus();
+      const nextPos = start + tokenText.length;
+      el.setSelectionRange(nextPos, nextPos);
+    }, 0);
+  };
+
+  const renderWhatsAppBubblePreview = (rawText: string) => {
+    const parts = rawText.split(/(\*[^*\n]+\*)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+        return (
+          <strong key={idx} className="font-bold text-slate-900 dark:text-white">
+            {part.slice(1, -1)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -249,6 +311,250 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
 
   return (
     <div className="space-y-5">
+      {/* Top Sub-Tab Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-2 rounded-2xl bg-white dark:bg-[#0e1626] border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSubTab('mensagens')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              subTab === 'mensagens'
+                ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/20'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <MessageSquare className="w-4 h-4" />
+            <span>Mensagens Padrão (WhatsApp Web &amp; Manual)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('api')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              subTab === 'api'
+                ? 'bg-slate-900 dark:bg-emerald-700 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>API Oficial (Meta Cloud)</span>
+            {!isModuleEnabled && (
+              <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] border-0">
+                PRO
+              </Badge>
+            )}
+          </button>
+        </div>
+
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 px-2">
+          {subTab === 'mensagens'
+            ? 'Disponível em todos os planos • Aplicado nos botões de envio manual'
+            : 'Disparo automático via Cloud API oficial da Meta'}
+        </span>
+      </div>
+
+      {subTab === 'mensagens' ? (
+        <form onSubmit={handleSaveMessageTemplates} className="space-y-5">
+          <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0e1626] shadow-sm">
+            <CardHeader className="p-5 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                    <MessageSquare className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <CardTitle className="text-base font-extrabold text-slate-900 dark:text-white">
+                      Personalizar Mensagens Padrão do WhatsApp
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Edite os textos usados quando a equipe envia avisos pelo WhatsApp Web/App (Nova Entrada, Bancada, Entradas e Detalhes da OS). Use *texto* para negrito e clique nas variáveis para inserir no cursor.
+                    </CardDescription>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRestoreAllDefaultMessages}
+                  className="h-9 text-xs font-bold rounded-xl gap-1.5 shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restaurar Todos os Padrões</span>
+                </Button>
+              </div>
+            </CardHeader>
+
+            <CardContent className="p-5 space-y-6">
+              {WHATSAPP_MESSAGE_TEMPLATE_META.map(meta => {
+                const currentValue = messageTemplates[meta.key] ?? DEFAULT_WHATSAPP_MESSAGE_TEMPLATES[meta.key];
+                const sampleVars: Record<string, string> = {};
+                meta.variables.forEach(v => {
+                  sampleVars[v.token] = v.sample;
+                });
+                const previewText = renderWhatsAppMessageTemplate(currentValue, sampleVars);
+
+                return (
+                  <div
+                    key={meta.key}
+                    className="p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 space-y-3.5"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                            {meta.title}
+                          </h4>
+                          <Badge className="bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-0 text-[10px] font-bold">
+                            {meta.whereUsed}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {meta.subtitle}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {meta.metaOrderedTokens && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              handleCopy(
+                                convertTemplateToMetaPositional(currentValue, meta.metaOrderedTokens!),
+                                `Texto p/ template Meta (${meta.title})`
+                              )
+                            }
+                            className="h-8 text-[11px] font-bold rounded-xl gap-1.5"
+                            title="Converte variáveis nomeadas para {{1}}, {{2}}... para cadastrar na Meta Business"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copiar p/ Template Meta ({'{{1}}, {{2}}...'})</span>
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setMessageTemplates(prev => ({
+                              ...prev,
+                              [meta.key]: DEFAULT_WHATSAPP_MESSAGE_TEMPLATES[meta.key]
+                            }))
+                          }
+                          className="h-8 text-[11px] font-bold rounded-xl gap-1 text-slate-600 dark:text-slate-300"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Restaurar padrão</span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Variable Insertion Chips */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10.5px] font-bold uppercase tracking-wide text-slate-400 mr-1">
+                        Inserir variável:
+                      </span>
+                      {meta.variables.map(v => (
+                        <button
+                          key={v.token}
+                          type="button"
+                          onClick={() => handleInsertVariable(meta.key, v.token)}
+                          title={`${v.label} (ex: ${v.sample})`}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                        >
+                          +{`{{${v.token}}}`} <span className="font-sans font-normal text-slate-400">({v.label})</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Editor & Live Preview Grid */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                          <span>Texto da mensagem</span>
+                          <span className="font-mono">{currentValue.length} caracteres</span>
+                        </div>
+                        <textarea
+                          ref={el => {
+                            textareaRefs.current[meta.key] = el;
+                          }}
+                          rows={6}
+                          value={currentValue}
+                          onChange={e =>
+                            setMessageTemplates(prev => ({
+                              ...prev,
+                              [meta.key]: e.target.value
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-xs text-slate-800 dark:text-slate-100 leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                          <Eye className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Prévia no WhatsApp (dados de exemplo)</span>
+                        </div>
+                        <div className="min-h-[136px] rounded-2xl p-3.5 bg-[#e5ddd5] dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+                          <div className="bg-[#dcf8c6] dark:bg-emerald-950/70 border border-emerald-200/70 dark:border-emerald-800/60 rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-xs text-slate-800 dark:text-slate-100 whitespace-pre-wrap leading-relaxed shadow-sm">
+                            {renderWhatsAppBubblePreview(previewText)}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 text-right mt-1.5 font-medium">
+                            Prévia visual com negrito *...*
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              <div className="flex justify-end pt-2">
+                <Button
+                  type="submit"
+                  disabled={isSavingMessages}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl px-5 h-10 text-xs gap-2"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSavingMessages ? 'Salvando...' : 'Salvar Mensagens Padrão'}</span>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </form>
+      ) : !isModuleEnabled ? (
+        <Card className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-white dark:bg-[#0e1626] p-6 sm:p-8 shadow-sm">
+          <div className="max-w-2xl mx-auto text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Módulo opcional — Não incluído no {currentPlan?.name || 'plano atual'}
+              </p>
+              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                API Oficial do WhatsApp (Meta Cloud API)
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                Esta loja continua utilizando normalmente o envio manual gratuito em 1 clique pelo WhatsApp Web/App com mensagens personalizadas na aba ao lado.
+                Para liberar disparos automáticos pela API Oficial da Meta (abertura de OS, OS pronta e aprovação por foto), ative o módulo no plano da empresa.
+              </p>
+            </div>
+            <div className="pt-2">
+              <Link
+                href="/empresa?tab=assinatura"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Ver Planos &amp; Assinatura</span>
+              </Link>
+            </div>
+          </div>
+        </Card>
+      ) : (
+      <>
       {loadError && (
         <div className="p-3.5 rounded-2xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -711,6 +1017,8 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
           </table>
         </div>
       </Card>
+      </>
+      )}
     </div>
   );
 }

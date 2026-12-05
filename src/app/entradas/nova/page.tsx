@@ -75,6 +75,7 @@ import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
 import { CategoryCombobox } from '@/components/CategoryCombobox';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { dispatchWhatsAppOfficialOrderNotification } from '@/lib/whatsapp-official';
+import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
 import { toast } from '@/lib/toast';
 
 interface ServiceItemServiceInput {
@@ -1833,25 +1834,18 @@ export default function NovaEntradaPage() {
                 <Button
                   type="button"
                   onClick={() => {
-                    const rawPhone = createdOrder.customer?.phone || '';
-                    const cleanPhone = rawPhone.replace(/\D/g, '');
-                    if (!cleanPhone) {
+                    const message = buildWhatsAppOrderMessage({
+                      tenantId: currentCompany.id,
+                      companyName: currentCompany.trade_name,
+                      order: createdOrder,
+                      templateKey: 'order_opened'
+                    });
+                    const waUrl = buildWhatsAppWebUrl(createdOrder.customer?.phone, message);
+                    if (!waUrl) {
                       toast.warning('O cliente não possui telefone válido para envio.');
                       return;
                     }
-                    const waNumber = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
-                    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://agilos.supremeapps.com.br';
-                    const trackingUrl = `${origin}/acompanhar/${createdOrder.tracking_token || createdOrder.id}`;
-                    const itemsList = (createdOrder.items || []).map(it => `• ${it.model?.name || 'Item'} (${it.internal_identifier})`).join('\n');
-                    const message = 
-                      `Olá, *${createdOrder.customer?.name}*!\n\n` +
-                      `Seu atendimento foi aberto com sucesso na *${currentCompany.trade_name}*.\n` +
-                      `📋 *OS:* #${createdOrder.order_number}\n\n` +
-                      `*Itens recebidos:*\n${itemsList}\n\n` +
-                      `💰 *Valor:* ${formatCurrency(createdOrder.total_amount)}\n\n` +
-                      `🔍 *Acompanhe em tempo real pelo link:*\n${trackingUrl}\n\n` +
-                      `Obrigado pela preferência!`;
-                    window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`, '_blank');
+                    window.open(waUrl, '_blank');
                   }}
                   className="w-full bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold rounded-xl text-xs h-10 gap-2 shadow-md shadow-emerald-950/20"
                 >

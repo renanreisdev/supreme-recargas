@@ -128,18 +128,42 @@ function getEdgeAuthContext(): {
   anonKey: string;
   userId: string;
   sessionToken: string;
-} | null {
-  if (typeof window === 'undefined') return null;
+} | { error: string } {
+  if (typeof window === 'undefined') {
+    return { error: 'Contexto de navegador indisponível.' };
+  }
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!supabaseUrl || !anonKey) return null;
+  if (!supabaseUrl || !anonKey) {
+    return { error: 'Configuração Supabase (NEXT_PUBLIC_SUPABASE_URL) indisponível.' };
+  }
 
   try {
-    const rawUser = window.localStorage.getItem('supreme_auth_user_v1');
-    const sessionToken = window.localStorage.getItem('supreme_auth_session_v1') || '';
-    if (!rawUser || !sessionToken) return null;
+    const rawUser =
+      window.localStorage.getItem('supreme_auth_user') ||
+      window.localStorage.getItem('supreme_auth_user_v1');
+    if (!rawUser) {
+      return { error: 'Sessão local inválida ou expirada. Faça login novamente para gerenciar a API Oficial do WhatsApp.' };
+    }
     const parsedUser = JSON.parse(rawUser);
-    if (!parsedUser?.id) return null;
+    if (!parsedUser?.id) {
+      return { error: 'Sessão local inválida ou expirada. Faça login novamente para gerenciar a API Oficial do WhatsApp.' };
+    }
+
+    const storeToken = AppStore.getAllProfiles().find(p => p.id === String(parsedUser.id))?.active_session_token;
+
+    const sessionToken = (
+      window.localStorage.getItem('supreme_session_token') ||
+      window.localStorage.getItem('supreme_auth_session_v1') ||
+      parsedUser?.active_session_token ||
+      storeToken ||
+      ''
+    ).trim();
+
+    if (!sessionToken) {
+      return { error: 'Sessão local inválida ou expirada. Faça login novamente para gerenciar a API Oficial do WhatsApp.' };
+    }
+
     return {
       endpointUrl: `${supabaseUrl}/functions/v1/whatsapp-official`,
       anonKey,
@@ -147,14 +171,14 @@ function getEdgeAuthContext(): {
       sessionToken
     };
   } catch {
-    return null;
+    return { error: 'Sessão local inválida ou expirada. Faça login novamente para gerenciar a API Oficial do WhatsApp.' };
   }
 }
 
 async function callWhatsAppEdgeFunction<T = any>(payload: Record<string, unknown>): Promise<T> {
   const ctx = getEdgeAuthContext();
-  if (!ctx) {
-    throw new Error('Sessão local ou configuração Supabase indisponível.');
+  if ('error' in ctx) {
+    throw new Error(ctx.error);
   }
 
   const resp = await fetch(ctx.endpointUrl, {

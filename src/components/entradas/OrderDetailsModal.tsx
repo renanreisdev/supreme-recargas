@@ -34,6 +34,7 @@ import {
   dispatchWhatsAppOfficialOrderNotification,
   fetchWhatsAppOfficialConfig
 } from '@/lib/whatsapp-official';
+import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
 import { toast } from '@/lib/toast';
 import { buildDeliveryOrderBreakdown } from '@/lib/delivery-summary';
 import {
@@ -303,12 +304,33 @@ export function OrderDetailsModal({
                 </Link>
               )}
 
-              {order.customer?.phone && onSendWhatsApp && (
+              {order.customer?.phone && (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => onSendWhatsApp(order)}
+                  onClick={() => {
+                    if (onSendWhatsApp) {
+                      onSendWhatsApp(order);
+                      return;
+                    }
+                    const templateKey =
+                      order.status === 'ENTREGUE'
+                        ? 'order_delivered'
+                        : order.status === 'PRONTA'
+                          ? 'order_ready'
+                          : 'order_in_progress';
+                    const message = buildWhatsAppOrderMessage({
+                      tenantId: order.tenant_id,
+                      companyName: company?.trade_name || 'Agil OS',
+                      order,
+                      templateKey
+                    });
+                    const waUrl = buildWhatsAppWebUrl(order.customer?.phone, message);
+                    if (waUrl) {
+                      window.open(waUrl, '_blank');
+                    }
+                  }}
                   className="text-xs font-semibold h-8 rounded-xl px-2.5 gap-1.5 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
                 >
                   <MessageCircle className="w-3.5 h-3.5" />
