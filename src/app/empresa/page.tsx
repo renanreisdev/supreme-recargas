@@ -44,7 +44,8 @@ import {
   Wallet,
   Wifi,
   Filter,
-  Calendar
+  Calendar,
+  MessageCircle
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import Link from 'next/link';
@@ -76,6 +77,7 @@ import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { PresetCatalogWizard } from '@/components/presets/PresetCatalogWizard';
 import { SyncSettingsTab } from '@/components/empresa/SyncSettingsTab';
+import { WhatsAppSettingsTab } from '@/components/empresa/WhatsAppSettingsTab';
 import { DirectPrintSettingsCard } from '@/components/empresa/DirectPrintSettingsCard';
 import { ReceiptLayoutEditor } from '@/components/empresa/ReceiptLayoutEditor';
 import { ReceiptCopyRenderer, buildDemoReceiptOrder } from '@/components/impressao/ReceiptCopyRenderer';
@@ -136,14 +138,14 @@ function CompanySettingsContent() {
 
   const { currentCompany, currentUser, hasPermission, refreshUser } = useAuth();
   
-  // Navigation Tabs (Separated: regras vs impressao vs sincronizacao vs assinatura vs precadastros)
-  const [activeTab, setActiveTab] = useState<'equipe' | 'grupos' | 'empresa' | 'regras' | 'impressao' | 'sincronizacao' | 'assinatura' | 'precadastros'>(
-    ['equipe', 'grupos', 'empresa', 'regras', 'impressao', 'sincronizacao', 'assinatura', 'precadastros'].includes(initialTab) ? initialTab : 'equipe'
+  // Navigation Tabs (Separated: regras vs impressao vs sincronizacao vs whatsapp vs assinatura vs precadastros)
+  const [activeTab, setActiveTab] = useState<'equipe' | 'grupos' | 'empresa' | 'regras' | 'impressao' | 'sincronizacao' | 'whatsapp' | 'assinatura' | 'precadastros'>(
+    ['equipe', 'grupos', 'empresa', 'regras', 'impressao', 'sincronizacao', 'whatsapp', 'assinatura', 'precadastros'].includes(initialTab) ? initialTab : 'equipe'
   );
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
-    if (paramTab && ['equipe', 'grupos', 'empresa', 'regras', 'impressao', 'sincronizacao', 'assinatura', 'precadastros'].includes(paramTab)) {
+    if (paramTab && ['equipe', 'grupos', 'empresa', 'regras', 'impressao', 'sincronizacao', 'whatsapp', 'assinatura', 'precadastros'].includes(paramTab)) {
       setActiveTab(paramTab as any);
     }
   }, [searchParams]);
@@ -1097,6 +1099,19 @@ function CompanySettingsContent() {
             >
               <Wifi className="w-4 h-4" />
               <span>Sincronização & Rede Local</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('whatsapp')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
+                activeTab === 'whatsapp'
+                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp API</span>
             </button>
 
             <button
@@ -3519,6 +3534,11 @@ function CompanySettingsContent() {
           performedByName={currentUser?.full_name || 'Administrador'}
           onSettingsUpdated={(updated) => setSettings(updated)}
         />
+      )}
+
+      {/* TAB 9: API OFICIAL DO WHATSAPP (META CLOUD API) */}
+      {activeTab === 'whatsapp' && hasPermission('manage_company') && (
+        <WhatsAppSettingsTab currentCompany={currentCompany} />
       )}
 
       {/* MODAL: ADICIONAR NOVO USUÁRIO */}

@@ -18,6 +18,7 @@ import {
 import { ServiceOrder, PaymentMethod, Profile, Company } from '@/types';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
+import { dispatchWhatsAppOfficialOrderNotification } from '@/lib/whatsapp-official';
 import { formatCurrency, getStatusBadgeConfig } from '@/lib/utils';
 import { buildDeliveryOrderBreakdown, extractShortVerdictLabel } from '@/lib/delivery-summary';
 import { Button } from '@/components/ui/button';
@@ -309,12 +310,20 @@ export function DeliveryCheckoutModal({
       onSuccess();
       onClose();
 
+      const resolvedCompany =
+        company ||
+        AppStore.getCompany(currentOrder.tenant_id) ||
+        ({ id: currentOrder.tenant_id, trade_name: 'Agil OS', corporate_name: 'Agil OS', cnpj: '', phone: '', email: '', is_active: true, created_at: '', updated_at: '' } as Company);
+
+      void dispatchWhatsAppOfficialOrderNotification({
+        tenantId: currentOrder.tenant_id,
+        companyName: resolvedCompany.trade_name || 'Agil OS',
+        order: deliveredOrder,
+        eventType: 'ORDER_DELIVERED'
+      });
+
       if (autoPrintOnDelivery && printDeliveryCopies !== 0) {
         const latestSettings = AppStore.getSettings(currentOrder.tenant_id);
-        const resolvedCompany =
-          company ||
-          AppStore.getCompany(currentOrder.tenant_id) ||
-          ({ id: currentOrder.tenant_id, trade_name: 'Agil OS', corporate_name: 'Agil OS', cnpj: '', phone: '', email: '', is_active: true, created_at: '', updated_at: '' } as Company);
         const copies = (printDeliveryCopies === 2 ? 2 : 1) as 1 | 2;
         void dispatchOrderPrint(deliveredOrder, resolvedCompany, latestSettings, {
           docType: 'delivery',

@@ -227,6 +227,7 @@ export interface Customer {
   secondary_phone?: string;
   secondary_phone_is_whatsapp?: boolean;
   whatsapp?: string;
+  whatsapp_opt_in?: boolean;
   email?: string;
   company_name?: string;
   address?: string;
@@ -950,6 +951,57 @@ export type ServiceChangeDisplayMode = 'REPLACE' | 'KEEP_CANCELLED';
 
 export type PrintDispatchMode = 'BROWSER' | 'HUB_DIRECT';
 export type DirectPrinterMode = 'ESC_POS_NETWORK' | 'ESC_POS_WINDOWS' | 'WINDOWS_GDI';
+
+export type WhatsAppEventType =
+  | 'ORDER_OPENED'
+  | 'ORDER_READY'
+  | 'QUALITY_REVIEW'
+  | 'ORDER_DELIVERED'
+  | 'TEST';
+
+export type WhatsAppMessageStatus = 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+
+export interface WhatsAppOfficialConfigView {
+  tenant_id: string;
+  enabled: boolean;
+  phone_number_id: string;
+  waba_id: string;
+  has_access_token: boolean;
+  access_token_masked: string;
+  webhook_verify_token: string;
+  webhook_url: string;
+  api_version: string;
+  trigger_on_open: boolean;
+  trigger_on_ready: boolean;
+  trigger_on_quality_review: boolean;
+  trigger_on_delivered: boolean;
+  template_order_opened: string;
+  template_order_ready: string;
+  template_quality_review: string;
+  template_order_delivered: string;
+  template_language: string;
+  verified_phone_display?: string;
+  verified_business_name?: string;
+  last_tested_at?: string;
+  updated_at?: string;
+}
+
+export interface WhatsAppMessageLog {
+  id: string;
+  tenant_id: string;
+  service_order_id?: string | null;
+  order_number?: string | null;
+  customer_name?: string | null;
+  recipient_phone: string;
+  event_type: WhatsAppEventType | string;
+  template_name: string;
+  status: WhatsAppMessageStatus | string;
+  meta_message_id?: string | null;
+  error_message?: string | null;
+  triggered_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
 
 export interface HubPrinterInfo {
   name: string;

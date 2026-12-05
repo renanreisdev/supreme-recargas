@@ -118,6 +118,7 @@ import { Select } from '@/components/ui/select';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
 import { ItemModelSwapPanel } from '@/components/ItemModelSwapPanel';
+import { dispatchWhatsAppOfficialOrderNotification } from '@/lib/whatsapp-official';
 import { toast } from '@/lib/toast';
 
 const COLOR_MAP: Record<string, { bg: string; border: string; text: string; headerBg: string; badge: string }> = {
@@ -738,6 +739,7 @@ export default function TechnicianWorkbenchPage() {
       const inNum = inputWeight ? parseFloat(inputWeight) : undefined;
       const outNum = outputWeight ? parseFloat(outputWeight) : undefined;
       const assignedTechProfile = technicians.find(t => t.id === modalAssignedTechId);
+      const prevOrderStatus = AppStore.getServiceOrderById(selectedItem.service_order_id)?.status;
       const updatedQualityReview = buildUpdatedQualityReview(
         selectedItem.custom_field_values?.quality_review || selectedItem.quality_review
       );
@@ -757,6 +759,25 @@ export default function TechnicianWorkbenchPage() {
         },
         checklist: checklistState
       }, currentUser.full_name);
+
+      const refreshedOrder = AppStore.getServiceOrderById(selectedItem.service_order_id);
+      if (refreshedOrder) {
+        if (prevOrderStatus !== 'PRONTA' && refreshedOrder.status === 'PRONTA') {
+          void dispatchWhatsAppOfficialOrderNotification({
+            tenantId: currentCompany.id,
+            companyName: currentCompany.trade_name || 'Agil OS',
+            order: refreshedOrder,
+            eventType: 'ORDER_READY'
+          });
+        } else if (requestQualityApproval && qualityPhotos.length > 0) {
+          void dispatchWhatsAppOfficialOrderNotification({
+            tenantId: currentCompany.id,
+            companyName: currentCompany.trade_name || 'Agil OS',
+            order: refreshedOrder,
+            eventType: 'QUALITY_REVIEW'
+          });
+        }
+      }
 
       const catForToast = categories.find(c => c.id === selectedItem.category_id || c.id === selectedItem.model?.category_id);
       const isWaiveToast = shouldWaiveChargeForVerdict(catForToast?.technical_verdicts, resultCode);
@@ -801,6 +822,7 @@ export default function TechnicianWorkbenchPage() {
           ? DEFAULT_CARTRIDGE_VERDICTS
           : DEFAULT_WORKBENCH_VERDICTS;
 
+      const prevOrderStatus = AppStore.getServiceOrderById(selectedItem.service_order_id)?.status;
       const successVerdict = verdicts[0]?.label || '100% OK / Concluído';
       const updatedQualityReview = buildUpdatedQualityReview(
         selectedItem.custom_field_values?.quality_review || selectedItem.quality_review
@@ -819,6 +841,16 @@ export default function TechnicianWorkbenchPage() {
         },
         checklist: checklistState
       }, currentUser.full_name);
+
+      const refreshedOrder = AppStore.getServiceOrderById(selectedItem.service_order_id);
+      if (refreshedOrder && prevOrderStatus !== 'PRONTA' && refreshedOrder.status === 'PRONTA') {
+        void dispatchWhatsAppOfficialOrderNotification({
+          tenantId: currentCompany.id,
+          companyName: currentCompany.trade_name || 'Agil OS',
+          order: refreshedOrder,
+          eventType: 'ORDER_READY'
+        });
+      }
 
       toast.success(`Item (${selectedItem.internal_identifier}) aprovado e marcado como Pronto!`);
       setSelectedItem(null);
@@ -938,6 +970,7 @@ export default function TechnicianWorkbenchPage() {
     if (!targetState) return;
 
     try {
+      const prevOrderStatus = AppStore.getServiceOrderById(item.service_order_id)?.status;
       AppStore.updateOrderItemStatus(
         itemId,
         {
@@ -949,6 +982,15 @@ export default function TechnicianWorkbenchPage() {
         },
         currentUser?.full_name || 'Técnico'
       );
+      const refreshedOrder = AppStore.getServiceOrderById(item.service_order_id);
+      if (refreshedOrder && prevOrderStatus !== 'PRONTA' && refreshedOrder.status === 'PRONTA') {
+        void dispatchWhatsAppOfficialOrderNotification({
+          tenantId: currentCompany.id,
+          companyName: currentCompany.trade_name || 'Agil OS',
+          order: refreshedOrder,
+          eventType: 'ORDER_READY'
+        });
+      }
       loadData();
     } catch (err: any) {
       setDialogModal({

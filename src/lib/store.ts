@@ -1019,6 +1019,13 @@ export const SYSTEM_MODULES: SystemModuleDef[] = [
     keywords: ['cadastro rápido de clientes', 'gestão de clientes', 'notificação whatsapp']
   },
   {
+    key: 'whatsapp_api',
+    label: 'API Oficial do WhatsApp (Meta Cloud)',
+    description: 'Disparos automáticos pela API oficial da Meta (abertura, OS pronta, aprovação de fotos) com controle de entrega e custo zero de plataforma.',
+    category: 'Atendimento & Balcão',
+    keywords: ['api oficial', 'whatsapp cloud', 'whatsapp api']
+  },
+  {
     key: 'catalogo_modelos',
     label: 'Catálogo de Modelos, Marcas & Serviços',
     description: 'Tabela padronizada de equipamentos, insumos, marcas e preços sugeridos.',
@@ -3504,6 +3511,7 @@ export class AppStore {
       phone: formattedPhone,
       secondary_phone: formattedSecondary || undefined,
       document: formattedDoc || undefined,
+      whatsapp_opt_in: customer.whatsapp_opt_in !== false,
       id: generateUUID(),
       internal_code: maxCode + 1,
       created_at: new Date().toISOString()
@@ -3526,7 +3534,8 @@ export class AppStore {
         notes: newCustomer.notes || null,
         phone_is_whatsapp: newCustomer.phone_is_whatsapp || false,
         secondary_phone: newCustomer.secondary_phone || null,
-        secondary_phone_is_whatsapp: newCustomer.secondary_phone_is_whatsapp || false
+        secondary_phone_is_whatsapp: newCustomer.secondary_phone_is_whatsapp || false,
+        whatsapp_opt_in: newCustomer.whatsapp_opt_in !== false
       },
       tenant_id: newCustomer.tenant_id
     });
@@ -3603,6 +3612,9 @@ export class AppStore {
     if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);
     if (updates.phone !== undefined && updates.phone !== old.phone) diffs.push(`Telefone de "${old.phone || '(vazio)'}" para "${updates.phone}"`);
     if (updates.secondary_phone !== undefined && updates.secondary_phone !== old.secondary_phone) diffs.push(`Tel. Secundário de "${old.secondary_phone || '(vazio)'}" para "${updates.secondary_phone || '(vazio)'}"`);
+    if (updates.whatsapp_opt_in !== undefined && Boolean(updates.whatsapp_opt_in) !== Boolean(old.whatsapp_opt_in ?? true)) {
+      diffs.push(`Avisos automáticos WhatsApp: ${updates.whatsapp_opt_in ? 'Ativado' : 'Desativado'}`);
+    }
     if (updates.whatsapp !== undefined && updates.whatsapp !== old.whatsapp) diffs.push(`WhatsApp de "${old.whatsapp || '(vazio)'}" para "${updates.whatsapp || '(vazio)'}"`);
     if (updates.document !== undefined && updates.document !== old.document) diffs.push(`Documento/CPF/CNPJ de "${old.document || '(vazio)'}" para "${updates.document || '(vazio)'}"`);
     if (updates.email !== undefined && updates.email !== old.email) diffs.push(`E-mail de "${old.email || '(vazio)'}" para "${updates.email || '(vazio)'}"`);

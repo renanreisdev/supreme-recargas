@@ -77,6 +77,7 @@ export default function CustomersPage() {
   const [email, setEmail] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [notes, setNotes] = useState('');
+  const [whatsappOptIn, setWhatsappOptIn] = useState(true);
 
   const canCreate = hasPermission('create_customer');
   const canEdit = hasPermission('edit_customer');
@@ -141,6 +142,7 @@ export default function CustomersPage() {
     setEmail('');
     setCompanyName('');
     setNotes('');
+    setWhatsappOptIn(true);
     setShowModal(true);
   };
 
@@ -167,6 +169,7 @@ export default function CustomersPage() {
     setEmail(customer.email || '');
     setCompanyName(customer.company_name || '');
     setNotes(customer.notes || '');
+    setWhatsappOptIn(customer.whatsapp_opt_in !== false);
     setShowModal(true);
   };
 
@@ -432,7 +435,8 @@ export default function CustomersPage() {
           document: documentClean,
           email: email.trim(),
           company_name: companyName.trim(),
-          notes: notes.trim()
+          notes: notes.trim(),
+          whatsapp_opt_in: whatsappOptIn
         }, currentUser?.full_name || 'Atendente');
 
         toast.success(`Dados do cliente "${name.trim()}" atualizados com sucesso!`);
@@ -461,7 +465,8 @@ export default function CustomersPage() {
           document: documentClean,
           email: email.trim(),
           company_name: companyName.trim(),
-          notes: notes.trim()
+          notes: notes.trim(),
+          whatsapp_opt_in: whatsappOptIn
         }, currentUser?.full_name || 'Atendente');
 
         toast.success(`Cliente "${name.trim()}" cadastrado com sucesso!`);
@@ -994,6 +999,23 @@ export default function CustomersPage() {
                   placeholder="Informações adicionais, endereço ou restrições do cliente..."
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={whatsappOptIn}
+                  onChange={e => setWhatsappOptIn(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
+                />
+                <span className="text-xs leading-snug">
+                  <strong className="block text-slate-900 dark:text-slate-100">
+                    Receber avisos automáticos pelo WhatsApp (API Oficial)
+                  </strong>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Desmarque caso este cliente prefira não receber notificações automáticas de andamento de OS.
+                  </span>
+                </span>
+              </label>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                 <Button type="button" variant="outline" onClick={() => setShowModal(false)} className="rounded-xl h-10 px-4 text-xs">

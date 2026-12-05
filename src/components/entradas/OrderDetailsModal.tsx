@@ -24,10 +24,17 @@ import {
 import {
   Company,
   CompanySettings,
-  ServiceOrder
+  ServiceOrder,
+  WhatsAppMessageLog,
+  WhatsAppOfficialConfigView
 } from '@/types';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
+import {
+  dispatchWhatsAppOfficialOrderNotification,
+  fetchWhatsAppOfficialConfig
+} from '@/lib/whatsapp-official';
+import { toast } from '@/lib/toast';
 import { buildDeliveryOrderBreakdown } from '@/lib/delivery-summary';
 import {
   buildOrderTimeline,
@@ -95,6 +102,32 @@ export function OrderDetailsModal({
   onSendWhatsApp
 }: OrderDetailsModalProps) {
   const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; caption?: string } | null>(null);
+  const [waConfig, setWaConfig] = useState<WhatsAppOfficialConfigView | null>(null);
+  const [waLogs, setWaLogs] = useState<WhatsAppMessageLog[]>([]);
+  const [isSendingWaApi, setIsSendingWaApi] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !order) {
+      setWaConfig(null);
+      setWaLogs([]);
+      return;
+    }
+    if (!AppStore.isModuleEnabledForTenant(order.tenant_id, 'whatsapp_api')) {
+      return;
+    }
+    let cancelled = false;
+    fetchWhatsAppOfficialConfig(order.tenant_id, order.id)
+      .then(res => {
+        if (!cancelled) {
+          setWaConfig(res.config);
+          setWaLogs(res.logs);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, order?.id, order?.tenant_id]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -754,6 +787,87 @@ export function OrderDetailsModal({
                   </div>
                 )}
               </div>
+
+              {/* Official WhatsApp API Dispatch History */}
+              {(waConfig?.enabled || waLogs.length > 0) && (
+                <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-2.5 shadow-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-extrabold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                      <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Disparos WhatsApp API Oficial ({waLogs.length})</span>
+                    </h3>
+                    {waConfig?.enabled && order.customer?.phone && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isSendingWaApi}
+                        onClick={async () => {
+                          setIsSendingWaApi(true);
+                          try {
+                            const evType =
+                              order.status === 'ENTREGUE'
+                                ? 'ORDER_DELIVERED'
+                                : order.status === 'PRONTA'
+                                  ? 'ORDER_READY'
+                                  : 'ORDER_OPENED';
+                            const res = await dispatchWhatsAppOfficialOrderNotification({
+                              tenantId: order.tenant_id,
+                              companyName: company?.trade_name || 'Agil OS',
+                              order,
+                              eventType: evType,
+                              forceManual: true,
+                              throwOnError: true
+                            });
+                            if (res.ok) {
+                              toast.success('Notificação oficial enviada pelo WhatsApp API!');
+                            } else {
+                              toast.error(res.error || res.reason || 'Não foi possível enviar via API.');
+                            }
+                            const refreshed = await fetchWhatsAppOfficialConfig(order.tenant_id, order.id);
+                            setWaLogs(refreshed.logs);
+                          } catch (err: any) {
+                            toast.error(err?.message || 'Erro ao enviar pela API Oficial.');
+                          } finally {
+                            setIsSendingWaApi(false);
+                          }
+                        }}
+                        className="h-7 px-2 text-[10px] font-bold rounded-lg border-emerald-300 text-emerald-800 dark:border-emerald-800 dark:text-emerald-200"
+                      >
+                        {isSendingWaApi ? 'Enviando...' : 'Disparar API Agora'}
+                      </Button>
+                    )}
+                  </div>
+
+                  {waLogs.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">Nenhum envio automático registrado nesta OS.</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {waLogs.map(log => (
+                        <div
+                          key={log.id}
+                          className="p-2 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-emerald-200/60 dark:border-slate-800 text-[11px] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-800 dark:text-slate-100">{log.event_type}</span>
+                            <span className="text-[10px] text-slate-400 ml-1.5 font-mono">
+                              {formatDateTime(log.created_at)}
+                            </span>
+                            {log.error_message && (
+                              <div className="text-[10px] text-rose-600 dark:text-rose-400 truncate">
+                                {log.error_message}
+                              </div>
+                            )}
+                          </div>
+                          <Badge className="text-[9.5px] font-bold shrink-0">
+                            {log.status}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>

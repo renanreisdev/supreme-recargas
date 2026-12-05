@@ -74,6 +74,7 @@ import {
 import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
 import { CategoryCombobox } from '@/components/CategoryCombobox';
 import { dispatchOrderPrint } from '@/lib/direct-print';
+import { dispatchWhatsAppOfficialOrderNotification } from '@/lib/whatsapp-official';
 import { toast } from '@/lib/toast';
 
 interface ServiceItemServiceInput {
@@ -886,6 +887,13 @@ export default function NovaEntradaPage() {
           trigger: 'auto'
         });
       }
+
+      void dispatchWhatsAppOfficialOrderNotification({
+        tenantId: currentCompany.id,
+        companyName: currentCompany.trade_name || 'Agil OS',
+        order: created,
+        eventType: 'ORDER_OPENED'
+      });
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao gerar ordem de serviço.');
       setDialogModal({
