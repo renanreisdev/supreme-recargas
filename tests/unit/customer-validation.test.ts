@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AppStore, MOCK_COMPANY_SUPREME } from '@/lib/store';
 import {
+  findCustomerDuplicateConflict,
   formatCpfCnpjMask,
   formatPhoneMask,
   isValidBrazilPhone,
@@ -203,5 +204,45 @@ describe('Máscaras e Unicidade de Cadastro de Clientes (Telefone Principal/Secu
     // CNPJ formatado normalmente quando não duplicado
     const editedSecond = AppStore.updateCustomer(second.id, { document: VALID_CNPJ_1 });
     expect(editedSecond.document).toBe('11.222.333/0001-81');
+  });
+
+  it('5. findCustomerDuplicateConflict retorna existingCustomer nos conflitos de telefone/CPF e undefined quando principal == secundário no formulário', () => {
+    const existing = AppStore.addCustomer({
+      tenant_id: tenantId,
+      name: 'Joana Darc',
+      phone: '(48) 99922-1010',
+      document: VALID_CPF_1
+    });
+    const list = AppStore.getCustomers(tenantId);
+
+    const byPhone = findCustomerDuplicateConflict(list, { phone: '48999221010' });
+    expect(byPhone?.field).toBe('phone');
+    expect(byPhone?.existingCustomer).toMatchObject({
+      id: existing.id,
+      name: 'Joana Darc',
+      phone: '(48) 99922-1010',
+      document: '529.982.247-25'
+    });
+
+    const bySecondaryPhone = findCustomerDuplicateConflict(list, {
+      phone: '(48) 99922-9999',
+      secondary_phone: '(48) 99922-1010'
+    });
+    expect(bySecondaryPhone?.field).toBe('secondary_phone');
+    expect(bySecondaryPhone?.existingCustomer?.id).toBe(existing.id);
+
+    const byDocument = findCustomerDuplicateConflict(list, {
+      phone: '(48) 99922-9999',
+      document: VALID_CPF_1
+    });
+    expect(byDocument?.field).toBe('document');
+    expect(byDocument?.existingCustomer?.id).toBe(existing.id);
+
+    const selfDuplicatePhones = findCustomerDuplicateConflict(list, {
+      phone: '(48) 99955-1234',
+      secondary_phone: '48999551234'
+    });
+    expect(selfDuplicatePhones?.field).toBe('secondary_phone');
+    expect(selfDuplicatePhones?.existingCustomer).toBeUndefined();
   });
 });

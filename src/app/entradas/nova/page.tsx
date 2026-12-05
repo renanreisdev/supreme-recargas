@@ -460,8 +460,108 @@ export default function NovaEntradaPage() {
       })
     : null;
 
+  const resetQuickCustomerForm = () => {
+    setNewCustName('');
+    setNewCustPhone('');
+    setNewCustPhoneIsWhatsapp(true);
+    setNewCustSecondaryPhone('');
+    setNewCustSecondaryPhoneIsWhatsapp(false);
+    setNewCustDoc('');
+  };
+
+  const advanceFocusAfterCustomerSelected = () => {
+    requestAnimationFrame(() => {
+      if (!orderFormRef.current) return;
+      const fields = getNavigableFormFields(orderFormRef.current);
+      if (fields.length > 1) {
+        focusNextFormField(orderFormRef.current, fields[0]);
+      }
+    });
+  };
+
+  const handleUseExistingCustomer = (customer: Customer) => {
+    setSelectedCustomerId(customer.id);
+    setShowQuickCustomerModal(false);
+    resetQuickCustomerForm();
+    toast.success(`Cliente "${customer.name}" selecionado para a OS!`);
+    advanceFocusAfterCustomerSelected();
+  };
+
+  const renderQuickCustomerConflict = (field: 'phone' | 'secondary_phone' | 'document') => {
+    if (quickCustomerConflict?.field !== field) return null;
+    const existing = quickCustomerConflict.existingCustomer;
+
+    if (!existing) {
+      return (
+        <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
+          {quickCustomerConflict.message}
+        </p>
+      );
+    }
+
+    return (
+      <div
+        role="alert"
+        className="mt-2 p-3 rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/35 space-y-2.5 animate-in fade-in-0 duration-150"
+      >
+        <div className="flex items-start gap-2 text-[11px] text-amber-950 dark:text-amber-200 leading-relaxed">
+          <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1 min-w-0">
+            <p className="font-semibold text-rose-700 dark:text-rose-300">
+              {quickCustomerConflict.message}
+            </p>
+            <p className="text-slate-700 dark:text-slate-300">
+              <strong className="text-slate-900 dark:text-white">{existing.name}</strong>
+              {existing.internal_code ? ` • Cód. #${existing.internal_code}` : ''}
+              {existing.phone ? ` • Tel: ${existing.phone}` : ''}
+              {existing.document ? ` • Doc: ${existing.document}` : ''}
+            </p>
+            <p className="font-semibold text-amber-900 dark:text-amber-200">
+              Gostaria de utilizar este cliente na OS?
+            </p>
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => handleUseExistingCustomer(existing)}
+          className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg h-8 px-3 gap-1.5"
+        >
+          <Check className="w-3.5 h-3.5" />
+          <span>Usar este cliente na OS</span>
+        </Button>
+      </div>
+    );
+  };
+
   const handleCreateCustomerInline = (e: React.FormEvent) => {
     e.preventDefault();
+
+    const earlyConflict = findCustomerDuplicateConflict(customers, {
+      phone: newCustPhone,
+      secondary_phone: newCustSecondaryPhone,
+      document: newCustDoc
+    });
+    if (earlyConflict?.existingCustomer) {
+      const existing = earlyConflict.existingCustomer;
+      setDialogModal({
+        isOpen: true,
+        type: 'warning',
+        title: 'Cliente Já Cadastrado',
+        subtitle: `${existing.name}${existing.internal_code ? ` • Cód. #${existing.internal_code}` : ''}`,
+        message: `${earlyConflict.message}\n\nGostaria de utilizar este cliente existente para continuar o cadastro da OS?`,
+        isAlertOnly: false,
+        confirmLabel: 'Usar este cliente',
+        cancelLabel: 'Voltar e corrigir',
+        onConfirm: () => {
+          setDialogModal(null);
+          handleUseExistingCustomer(existing);
+        },
+        onCancel: () => setDialogModal(null)
+      });
+      return;
+    }
+
     if (!newCustName.trim() || !newCustPhone.trim()) return;
 
     if (!isValidBrazilPhone(newCustPhone)) {
@@ -518,17 +618,12 @@ export default function NovaEntradaPage() {
       return;
     }
 
-    const conflict = findCustomerDuplicateConflict(customers, {
-      phone: newCustPhone,
-      secondary_phone: newCustSecondaryPhone,
-      document: newCustDoc
-    });
-    if (conflict) {
+    if (earlyConflict) {
       setDialogModal({
         isOpen: true,
         type: 'warning',
         title: 'Cadastro Duplicado',
-        message: conflict.message,
+        message: earlyConflict.message,
         isAlertOnly: true,
         confirmLabel: 'Entendido',
         onConfirm: () => setDialogModal(null)
@@ -561,10 +656,8 @@ export default function NovaEntradaPage() {
       setSelectedCustomerId(created.id);
       setShowQuickCustomerModal(false);
       toast.success(`Cliente "${created.name}" cadastrado com sucesso!`);
-      setNewCustName('');
-      setNewCustPhone('');
-      setNewCustSecondaryPhone('');
-      setNewCustDoc('');
+      resetQuickCustomerForm();
+      advanceFocusAfterCustomerSelected();
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao cadastrar cliente.');
     }
@@ -1360,7 +1453,7 @@ export default function NovaEntradaPage() {
       {/* Quick Customer Modal */}
       {showQuickCustomerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in-0 duration-150">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-emerald-600" />
@@ -1417,11 +1510,7 @@ export default function NovaEntradaPage() {
                   onChange={e => setNewCustPhone(formatPhoneMask(e.target.value))}
                   className={`h-10 text-xs rounded-xl ${quickCustomerConflict?.field === 'phone' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                 />
-                {quickCustomerConflict?.field === 'phone' && (
-                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
-                    {quickCustomerConflict.message}
-                  </p>
-                )}
+                {renderQuickCustomerConflict('phone')}
               </div>
 
               <div>
@@ -1448,11 +1537,7 @@ export default function NovaEntradaPage() {
                   onChange={e => setNewCustSecondaryPhone(formatPhoneMask(e.target.value))}
                   className={`h-10 text-xs rounded-xl ${quickCustomerConflict?.field === 'secondary_phone' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                 />
-                {quickCustomerConflict?.field === 'secondary_phone' && (
-                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
-                    {quickCustomerConflict.message}
-                  </p>
-                )}
+                {renderQuickCustomerConflict('secondary_phone')}
               </div>
 
               <div>
@@ -1472,11 +1557,7 @@ export default function NovaEntradaPage() {
                   onChange={e => setNewCustDoc(formatCpfCnpjMask(e.target.value))}
                   className={`h-10 text-xs rounded-xl ${quickCustomerConflict?.field === 'document' ? 'border-rose-500 focus:border-rose-500' : ''}`}
                 />
-                {quickCustomerConflict?.field === 'document' && (
-                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
-                    {quickCustomerConflict.message}
-                  </p>
-                )}
+                {renderQuickCustomerConflict('document')}
               </div>
 
               <div className="flex justify-end gap-2 pt-3">
