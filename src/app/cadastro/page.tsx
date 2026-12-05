@@ -24,6 +24,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { BusinessSegment, Plan } from '@/types';
+import { normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -233,7 +234,8 @@ function CadastroForm() {
                     required
                     placeholder="Ex: Alfa Recargas & Impressão"
                     value={tradeName}
-                    onChange={e => setTradeName(e.target.value)}
+                    onChange={e => setTradeName(sanitizeSingleSpaceInput(e.target.value))}
+                    onBlur={() => setTradeName(prev => normalizeSingleSpaceText(prev))}
                     className="text-xs bg-slate-950/80 border-slate-700 text-white placeholder:text-slate-500 focus:border-emerald-500 h-10"
                   />
                 </div>

@@ -5,6 +5,7 @@ import { Search, ChevronDown, Check, X, User, Phone, FileText, UserPlus, Buildin
 import { Customer } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { onlyDigits } from '@/lib/customer-validation';
+import { sanitizeSingleSpaceInput } from '@/lib/utils';
 
 function formatCustomerDisplay(customer: Customer): string {
   const docTag = customer.document ? ` • ${customer.document}` : '';
@@ -206,7 +207,7 @@ export function CustomerCombobox({
           type="text"
           value={searchQuery}
           onChange={(e) => {
-            setSearchQuery(e.target.value);
+            setSearchQuery(sanitizeSingleSpaceInput(e.target.value));
             if (!isOpen) setIsOpen(true);
           }}
           onFocus={handleFocus}

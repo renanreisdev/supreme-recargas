@@ -25,7 +25,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { Customer } from '@/types';
-import { formatDate } from '@/lib/utils';
+import { formatDate, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -492,7 +492,7 @@ export default function CustomersPage() {
             <input
               placeholder="Buscar por nome, fone, CPF/CNPJ ou código..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => setSearchTerm(sanitizeSingleSpaceInput(e.target.value))}
               className="w-full pl-9 pr-8 h-10 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:border-emerald-500 text-slate-900 dark:text-slate-100 font-medium"
             />
             {searchTerm && (
@@ -706,7 +706,14 @@ export default function CustomersPage() {
                   <span>Nome Completo / Razão Social</span>
                   <span className="text-red-500 font-bold ml-1">*</span>
                 </label>
-                <Input required value={name} onChange={e => setName(e.target.value)} placeholder="Nome do cliente" className="h-10 rounded-xl text-xs" />
+                <Input
+                  required
+                  value={name}
+                  onChange={e => setName(sanitizeSingleSpaceInput(e.target.value))}
+                  onBlur={() => setName(prev => normalizeSingleSpaceText(prev))}
+                  placeholder="Nome do cliente"
+                  className="h-10 rounded-xl text-xs"
+                />
               </div>
 
               {/* Telefone Principal & Telefone Secundário com Checkboxes de WhatsApp */}
@@ -803,7 +810,13 @@ export default function CustomersPage() {
                 </div>
                 <div>
                   <label className="text-xs font-bold mb-1.5 block text-slate-700 dark:text-slate-300">Empresa / Nome Fantasia</label>
-                  <Input value={companyName} onChange={e => setCompanyName(e.target.value)} placeholder="Ex: Marmoraria Silva" className="h-10 rounded-xl text-xs" />
+                  <Input
+                    value={companyName}
+                    onChange={e => setCompanyName(sanitizeSingleSpaceInput(e.target.value))}
+                    onBlur={() => setCompanyName(prev => normalizeSingleSpaceText(prev))}
+                    placeholder="Ex: Marmoraria Silva"
+                    className="h-10 rounded-xl text-xs"
+                  />
                 </div>
               </div>
 

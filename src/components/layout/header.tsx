@@ -15,7 +15,7 @@ import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { BrandIcon } from '@/components/ui/brand-logo';
-import { formatCurrency, getRoleBadgeConfig, getStatusBadgeConfig } from '@/lib/utils';
+import { formatCurrency, getRoleBadgeConfig, getStatusBadgeConfig, sanitizeSingleSpaceInput } from '@/lib/utils';
 import {
   GLOBAL_SEARCH_SYNC_EVENT,
   GlobalSearchSyncDetail,
@@ -106,12 +106,13 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
   }, [isOnEntriesPage, searchQuery, currentCompany?.id, storeRevision]);
 
   const handleSearchInputChange = (nextValue: string) => {
-    setSearchQuery(nextValue);
+    const cleanValue = sanitizeSingleSpaceInput(nextValue);
+    setSearchQuery(cleanValue);
     if (isOnEntriesPage) {
-      dispatchGlobalSearchSync(nextValue, 'header');
+      dispatchGlobalSearchSync(cleanValue, 'header');
       if (typeof window !== 'undefined') {
-        const nextUrl = nextValue.trim()
-          ? `/entradas?search=${encodeURIComponent(nextValue.trim())}`
+        const nextUrl = cleanValue.trim()
+          ? `/entradas?search=${encodeURIComponent(cleanValue.trim())}`
           : '/entradas';
         window.history.replaceState(null, '', nextUrl);
       }

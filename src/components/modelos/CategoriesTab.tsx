@@ -32,7 +32,7 @@ import {
   DEFAULT_WORKBENCH_VERDICTS,
   normalizeTechnicalVerdicts
 } from '@/lib/verdicts';
-import { cn } from '@/lib/utils';
+import { cn, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -749,7 +749,8 @@ export function CategoriesTab({
                     </label>
                     <Input
                       value={catName}
-                      onChange={e => setCatName(e.target.value)}
+                      onChange={e => setCatName(sanitizeSingleSpaceInput(e.target.value))}
+                      onBlur={() => setCatName(prev => normalizeSingleSpaceText(prev))}
                       placeholder="Ex: Smartphones, Notebooks, Ferramentas..."
                       className="text-xs"
                       required
@@ -858,7 +859,8 @@ export function CategoriesTab({
                     </label>
                     <Input
                       value={catDesc}
-                      onChange={e => setCatDesc(e.target.value)}
+                      onChange={e => setCatDesc(sanitizeSingleSpaceInput(e.target.value))}
+                      onBlur={() => setCatDesc(prev => normalizeSingleSpaceText(prev))}
                       placeholder="Ex: Manutenção e reparos em geral..."
                       className="text-xs"
                     />

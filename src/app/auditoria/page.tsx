@@ -6,7 +6,7 @@ import { ShieldCheck, ShieldAlert, Clock, User, FileText, Lock, Search, Filter, 
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { AuditLog } from '@/types';
-import { formatDateTime } from '@/lib/utils';
+import { formatDateTime, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -168,7 +168,7 @@ export default function AuditLogsPage() {
               type="text"
               placeholder="Buscar por usuário, ação ou detalhe..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => setSearchTerm(sanitizeSingleSpaceInput(e.target.value))}
               className="w-full pl-9 pr-8 h-10 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:border-emerald-500 text-slate-900 dark:text-slate-100 font-medium"
             />
             {searchTerm && (

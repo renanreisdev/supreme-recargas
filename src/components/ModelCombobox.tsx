@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, ChevronDown, Check, X, Tag, Sparkles } from 'lucide-react';
 import { ItemModel } from '@/types';
 import { Badge } from '@/components/ui/badge';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, sanitizeSingleSpaceInput } from '@/lib/utils';
 
 interface ModelComboboxProps {
   models: ItemModel[];
@@ -189,7 +189,7 @@ export function ModelCombobox({
           type="text"
           value={searchQuery}
           onChange={e => {
-            setSearchQuery(e.target.value);
+            setSearchQuery(sanitizeSingleSpaceInput(e.target.value));
             if (!isOpen) setIsOpen(true);
           }}
           onFocus={() => setIsOpen(true)}

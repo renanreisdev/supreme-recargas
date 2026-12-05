@@ -52,7 +52,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore, SEGMENT_PRESETS, BUSINESS_PRESETS, SYSTEM_MODULES } from '@/lib/store';
-import { formatCurrency, formatDate, getRoleBadgeConfig, cn } from '@/lib/utils';
+import { formatCurrency, formatDate, getRoleBadgeConfig, cn, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -1256,7 +1256,7 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
               <Input
                 placeholder="Buscar empresa, CNPJ, cidade, e-mail..."
                 value={searchTerm}
-                onChange={e => setSearchTerm(e.target.value)}
+                onChange={e => setSearchTerm(sanitizeSingleSpaceInput(e.target.value))}
                 className="pl-9 text-xs h-9"
               />
             </div>

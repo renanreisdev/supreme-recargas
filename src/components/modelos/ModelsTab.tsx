@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { ItemModel, ItemCategory, Brand, Service, Company, Profile } from '@/types';
 import { AppStore } from '@/lib/store';
-import { formatCurrency, cn } from '@/lib/utils';
+import { formatCurrency, cn, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -219,13 +219,13 @@ export function ModelsTab({
 
     const payload: Partial<ItemModel> = {
       tenant_id: currentCompany.id,
-      name: modelName.trim(),
+      name: normalizeSingleSpaceText(modelName),
       brand_id: modelBrandId || undefined,
       brand_name: brandObj?.name || '',
       category_id: modelCategoryId,
       internal_code: modelInternalCode.trim().toUpperCase() || undefined,
       barcode: modelBarcode.trim() || undefined,
-      description: modelDesc.trim() || undefined,
+      description: normalizeSingleSpaceText(modelDesc) || undefined,
       custom_attributes: modelCustomAttributes,
       empty_weight_grams: modelEmptyWeight ? parseFloat(modelEmptyWeight) : undefined,
       full_weight_grams: modelFullWeight ? parseFloat(modelFullWeight) : undefined,
@@ -299,7 +299,7 @@ export function ModelsTab({
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <Input
             value={searchFilter}
-            onChange={e => setSearchFilter(e.target.value)}
+            onChange={e => setSearchFilter(sanitizeSingleSpaceInput(e.target.value))}
             placeholder="Buscar por descrição ou código interno..."
             className="pl-9 pr-8 text-xs"
           />
@@ -531,7 +531,8 @@ export function ModelsTab({
                     </label>
                     <Input
                       value={modelName}
-                      onChange={e => setModelName(e.target.value)}
+                      onChange={e => setModelName(sanitizeSingleSpaceInput(e.target.value))}
+                      onBlur={() => setModelName(prev => normalizeSingleSpaceText(prev))}
                       placeholder="Ex: HP 664, Latitude 3470, iPhone 13 Pro, Furadeira HP1640..."
                       className="text-xs"
                       required
@@ -580,7 +581,8 @@ export function ModelsTab({
                     </div>
                     <Input
                       value={modelDesc}
-                      onChange={e => setModelDesc(e.target.value)}
+                      onChange={e => setModelDesc(sanitizeSingleSpaceInput(e.target.value))}
+                      onBlur={() => setModelDesc(prev => normalizeSingleSpaceText(prev))}
                       placeholder="Ex: HP 664 Tricolor Versão XL (Alta Capacidade) 32ml"
                       className="text-xs"
                     />

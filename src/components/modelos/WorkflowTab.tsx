@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { WorkflowState, KanbanColumnColor, StageType, Company, Profile } from '@/types';
 import { AppStore } from '@/lib/store';
-import { cn } from '@/lib/utils';
+import { cn, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -318,7 +318,8 @@ export function WorkflowTab({
                 </label>
                 <Input
                   value={stateName}
-                  onChange={e => setStateName(e.target.value)}
+                  onChange={e => setStateName(sanitizeSingleSpaceInput(e.target.value))}
+                  onBlur={() => setStateName(prev => normalizeSingleSpaceText(prev))}
                   placeholder="Ex: Em Diagnóstico, Aguardando Peça, Banho Químico..."
                   className="text-xs"
                   required

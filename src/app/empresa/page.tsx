@@ -67,7 +67,7 @@ import {
   SHORT_DATE_PRESET_OPTIONS,
   ShortDatePreset
 } from '@/lib/screen-filters';
-import { formatCurrency, getRoleBadgeConfig, cn, formatDateTime } from '@/lib/utils';
+import { formatCurrency, getRoleBadgeConfig, cn, formatDateTime, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -1433,7 +1433,14 @@ function CompanySettingsContent() {
                     <span>Nome Fantasia</span>
                     <span className="text-red-500 font-bold ml-1">*</span>
                   </label>
-                  <Input required value={tradeName} onChange={e => setTradeName(e.target.value)} placeholder="Ex: Agilis Serviços Técnicos" className="text-xs rounded-xl" />
+                  <Input
+                    required
+                    value={tradeName}
+                    onChange={e => setTradeName(sanitizeSingleSpaceInput(e.target.value))}
+                    onBlur={() => setTradeName(prev => normalizeSingleSpaceText(prev))}
+                    placeholder="Ex: Agilis Serviços Técnicos"
+                    className="text-xs rounded-xl"
+                  />
                 </div>
 
                 <div>
@@ -3507,7 +3514,14 @@ function CompanySettingsContent() {
                   <span>Nome Completo</span>
                   <span className="text-red-500 font-bold ml-1">*</span>
                 </label>
-                <Input required value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Ex: Roberto Técnico" className="text-xs rounded-xl" />
+                <Input
+                  required
+                  value={fullName}
+                  onChange={e => setFullName(sanitizeSingleSpaceInput(e.target.value))}
+                  onBlur={() => setFullName(prev => normalizeSingleSpaceText(prev))}
+                  placeholder="Ex: Roberto Técnico"
+                  className="text-xs rounded-xl"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, ChevronDown, Check, X, Layers, Laptop, Smartphone, Wrench, Printer } from 'lucide-react';
 import { ItemCategory } from '@/types';
+import { sanitizeSingleSpaceInput } from '@/lib/utils';
 
 interface CategoryComboboxProps {
   categories: ItemCategory[];
@@ -188,7 +189,7 @@ export function CategoryCombobox({
           type="text"
           value={searchQuery}
           onChange={e => {
-            setSearchQuery(e.target.value);
+            setSearchQuery(sanitizeSingleSpaceInput(e.target.value));
             if (!isOpen) setIsOpen(true);
           }}
           onFocus={() => setIsOpen(true)}

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Brand, ItemModel, Profile, Company } from '@/types';
 import { AppStore } from '@/lib/store';
+import { normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -251,7 +252,8 @@ export function BrandsTab({
                 </label>
                 <Input
                   value={brandName}
-                  onChange={e => setBrandName(e.target.value)}
+                  onChange={e => setBrandName(sanitizeSingleSpaceInput(e.target.value))}
+                  onBlur={() => setBrandName(prev => normalizeSingleSpaceText(prev))}
                   placeholder="Ex: Apple, HP, Dell, Makita, Bosch..."
                   className="text-xs"
                   required

@@ -35,6 +35,7 @@ import {
   normalizeAccessibilityPrefs,
   applyAccessibilityToDocument
 } from '@/lib/accessibility';
+import { normalizeSingleSpaceText } from '@/lib/utils';
 import { 
   Profile, 
   UserRole, 
@@ -3471,10 +3472,15 @@ export class AppStore {
       docDigits.length === 11 || docDigits.length === 14
         ? formatCpfCnpjMask(docDigits)
         : (customer.document || '').trim();
+    const normalizedName = normalizeSingleSpaceText(customer.name);
+    const normalizedCompanyName =
+      customer.company_name !== undefined ? normalizeSingleSpaceText(customer.company_name) || undefined : undefined;
 
     const maxCode = tenantCustomers.reduce((max: number, c: Customer) => (c.internal_code > max ? c.internal_code : max), 100);
     const newCustomer: Customer = {
       ...customer,
+      name: normalizedName,
+      company_name: normalizedCompanyName,
       phone: formattedPhone,
       secondary_phone: formattedSecondary || undefined,
       document: formattedDoc || undefined,
@@ -3524,6 +3530,12 @@ export class AppStore {
     const old = data.customers[idx];
 
     const normalizedUpdates: Partial<Customer> = { ...updates };
+    if (normalizedUpdates.name !== undefined) {
+      normalizedUpdates.name = normalizeSingleSpaceText(normalizedUpdates.name);
+    }
+    if (normalizedUpdates.company_name !== undefined) {
+      normalizedUpdates.company_name = normalizeSingleSpaceText(normalizedUpdates.company_name) || undefined;
+    }
     if (normalizedUpdates.phone !== undefined && normalizePhoneDigits(normalizedUpdates.phone).length >= 10) {
       normalizedUpdates.phone = formatPhoneMask(normalizedUpdates.phone);
     }
@@ -3669,12 +3681,17 @@ export class AppStore {
 
   static addCategory(category: Omit<ItemCategory, 'id' | 'created_at' | 'updated_at'>, performedByName?: string): ItemCategory {
     const data = this.getStoreData();
+    const normalizedName = normalizeSingleSpaceText(category.name);
+    const normalizedDesc =
+      category.description !== undefined ? normalizeSingleSpaceText(category.description) || undefined : undefined;
     const newCategory: ItemCategory = {
       ...category,
+      name: normalizedName,
+      description: normalizedDesc,
       checklist_visibility: category.checklist_visibility || 'BOTH',
       input_weight_visibility: category.input_weight_visibility || 'BOTH',
       id: generateUUID(),
-      slug: category.slug || category.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
+      slug: category.slug || normalizedName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
       is_active: category.is_active !== false,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -3724,13 +3741,20 @@ export class AppStore {
     const idx = data.categories.findIndex((c: ItemCategory) => c.id === id);
     if (idx === -1) throw new Error('Categoria não encontrada');
     const old = data.categories[idx];
-    const updated = { ...old, ...updates, updated_at: new Date().toISOString() };
+    const normalizedUpdates: Partial<ItemCategory> = { ...updates };
+    if (normalizedUpdates.name !== undefined) {
+      normalizedUpdates.name = normalizeSingleSpaceText(normalizedUpdates.name);
+    }
+    if (normalizedUpdates.description !== undefined) {
+      normalizedUpdates.description = normalizeSingleSpaceText(normalizedUpdates.description) || undefined;
+    }
+    const updated = { ...old, ...normalizedUpdates, updated_at: new Date().toISOString() };
     data.categories[idx] = updated;
     this.saveStoreData(data);
-    this.enqueueOrExecuteMutation({ table: 'item_categories', action: 'UPDATE', payload: updates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+    this.enqueueOrExecuteMutation({ table: 'item_categories', action: 'UPDATE', payload: normalizedUpdates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
 
     const diffs: string[] = [];
-    if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);
+    if (normalizedUpdates.name !== undefined && normalizedUpdates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${normalizedUpdates.name}"`);
     if (updates.inspection_type !== undefined && updates.inspection_type !== old.inspection_type) diffs.push(`Tipo de inspeção de "${old.inspection_type}" para "${updates.inspection_type}"`);
     if (updates.identifier_label !== undefined && updates.identifier_label !== old.identifier_label) diffs.push(`Rótulo do identificador de "${old.identifier_label}" para "${updates.identifier_label}"`);
     if (updates.checklist_visibility !== undefined && updates.checklist_visibility !== (old.checklist_visibility || 'BOTH')) {
@@ -3786,10 +3810,12 @@ export class AppStore {
 
   static addBrand(brand: Omit<Brand, 'id' | 'created_at' | 'updated_at'>, performedByName?: string): Brand {
     const data = this.getStoreData();
+    const normalizedName = normalizeSingleSpaceText(brand.name);
     const newBrand: Brand = {
       ...brand,
+      name: normalizedName,
       id: generateUUID(),
-      slug: brand.slug || brand.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
+      slug: brand.slug || normalizedName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
       is_active: brand.is_active !== false,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -3829,10 +3855,14 @@ export class AppStore {
     const idx = data.brands.findIndex((b: Brand) => b.id === id);
     if (idx === -1) throw new Error('Marca não encontrada');
     const old = data.brands[idx];
-    const updated = { ...old, ...updates, updated_at: new Date().toISOString() };
+    const normalizedUpdates: Partial<Brand> = { ...updates };
+    if (normalizedUpdates.name !== undefined) {
+      normalizedUpdates.name = normalizeSingleSpaceText(normalizedUpdates.name);
+    }
+    const updated = { ...old, ...normalizedUpdates, updated_at: new Date().toISOString() };
     data.brands[idx] = updated;
     this.saveStoreData(data);
-    this.enqueueOrExecuteMutation({ table: 'brands', action: 'UPDATE', payload: updates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+    this.enqueueOrExecuteMutation({ table: 'brands', action: 'UPDATE', payload: normalizedUpdates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
 
     this.logAudit({
       tenant_id: old.tenant_id,
@@ -3927,12 +3957,17 @@ export class AppStore {
   static addModel(model: Omit<ItemModel, 'id' | 'created_at' | 'updated_at'>, performedByName?: string): ItemModel {
     const data = this.getStoreData();
     const assignedCode = model.internal_code?.trim() || this.getNextSku(model.tenant_id) || undefined;
+    const normalizedName = normalizeSingleSpaceText(model.name);
+    const normalizedDesc =
+      model.description !== undefined ? normalizeSingleSpaceText(model.description) || undefined : undefined;
     const mergedAttributes = {
       ...(model.attributes || {}),
       ...(model.custom_attributes || {})
     };
     const newModel: ItemModel = {
       ...model,
+      name: normalizedName,
+      description: normalizedDesc,
       attributes: mergedAttributes,
       custom_attributes: mergedAttributes,
       internal_code: assignedCode,
@@ -3985,17 +4020,24 @@ export class AppStore {
     if (idx === -1) throw new Error('Modelo não encontrado');
     const old = data.models[idx];
     const nowIso = new Date().toISOString();
-    const hasAttrChanges = 'attributes' in updates || 'custom_attributes' in updates || 'barcode' in updates;
+    const normalizedUpdates: Partial<ItemModel> = { ...updates };
+    if (normalizedUpdates.name !== undefined) {
+      normalizedUpdates.name = normalizeSingleSpaceText(normalizedUpdates.name);
+    }
+    if (normalizedUpdates.description !== undefined) {
+      normalizedUpdates.description = normalizeSingleSpaceText(normalizedUpdates.description) || undefined;
+    }
+    const hasAttrChanges = 'attributes' in normalizedUpdates || 'custom_attributes' in normalizedUpdates || 'barcode' in normalizedUpdates;
     const mergedAttributes: Record<string, any> = hasAttrChanges
       ? {
           ...(old.attributes || {}),
           ...(old.custom_attributes || {}),
-          ...(updates.attributes || {}),
-          ...(updates.custom_attributes || {})
+          ...(normalizedUpdates.attributes || {}),
+          ...(normalizedUpdates.custom_attributes || {})
         }
       : { ...(old.attributes || {}) };
-    if ('barcode' in updates) {
-      const cleanBarcode = typeof updates.barcode === 'string' ? updates.barcode.trim() : updates.barcode;
+    if ('barcode' in normalizedUpdates) {
+      const cleanBarcode = typeof normalizedUpdates.barcode === 'string' ? normalizedUpdates.barcode.trim() : normalizedUpdates.barcode;
       if (cleanBarcode) {
         mergedAttributes.barcode = cleanBarcode;
       } else {
@@ -4005,7 +4047,7 @@ export class AppStore {
 
     const updated: ItemModel = {
       ...old,
-      ...updates,
+      ...normalizedUpdates,
       ...(hasAttrChanges ? { attributes: mergedAttributes, custom_attributes: mergedAttributes } : {}),
       updated_at: nowIso
     };
@@ -4013,17 +4055,17 @@ export class AppStore {
     this.saveStoreData(data);
 
     const dbPayload = this.sanitizeItemModelDbPayload({
-      ...updates,
+      ...normalizedUpdates,
       ...(hasAttrChanges ? { attributes: mergedAttributes } : {}),
       updated_at: nowIso
     });
     this.enqueueOrExecuteMutation({ table: 'item_models', action: 'UPDATE', payload: dbPayload, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
 
     const diffs: string[] = [];
-    if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);
-    if (updates.internal_code !== undefined && updates.internal_code !== old.internal_code) diffs.push(`Código de "${old.internal_code || '(vazio)'}" para "${updates.internal_code || '(vazio)'}"`);
-    if (updates.brand_name !== undefined && updates.brand_name !== old.brand_name) diffs.push(`Marca de "${old.brand_name || '(vazio)'}" para "${updates.brand_name || '(vazio)'}"`);
-    if (updates.description !== undefined && updates.description !== old.description) diffs.push(`Descrição atualizada`);
+    if (normalizedUpdates.name !== undefined && normalizedUpdates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${normalizedUpdates.name}"`);
+    if (normalizedUpdates.internal_code !== undefined && normalizedUpdates.internal_code !== old.internal_code) diffs.push(`Código de "${old.internal_code || '(vazio)'}" para "${normalizedUpdates.internal_code || '(vazio)'}"`);
+    if (normalizedUpdates.brand_name !== undefined && normalizedUpdates.brand_name !== old.brand_name) diffs.push(`Marca de "${old.brand_name || '(vazio)'}" para "${normalizedUpdates.brand_name || '(vazio)'}"`);
+    if (normalizedUpdates.description !== undefined && normalizedUpdates.description !== old.description) diffs.push(`Descrição atualizada`);
     if (updates.empty_weight_grams !== undefined && updates.empty_weight_grams !== old.empty_weight_grams) diffs.push(`Peso vazio de ${old.empty_weight_grams ?? '--'}g para ${updates.empty_weight_grams}g`);
     if (updates.full_weight_grams !== undefined && updates.full_weight_grams !== old.full_weight_grams) diffs.push(`Peso cheio de ${old.full_weight_grams ?? '--'}g para ${updates.full_weight_grams}g`);
     if (updates.service_prices) {
@@ -4072,8 +4114,13 @@ export class AppStore {
 
   static addService(service: Omit<Service, 'id' | 'created_at' | 'updated_at'>, performedByName?: string): Service {
     const data = this.getStoreData();
+    const normalizedName = normalizeSingleSpaceText(service.name);
+    const normalizedDesc =
+      service.description !== undefined ? normalizeSingleSpaceText(service.description) || undefined : undefined;
     const newService: Service = {
       ...service,
+      name: normalizedName,
+      description: normalizedDesc,
       allow_courtesy: Boolean(service.allow_courtesy),
       id: generateUUID(),
       created_at: new Date().toISOString(),
@@ -4117,14 +4164,21 @@ export class AppStore {
     const idx = data.services.findIndex((s: Service) => s.id === id);
     if (idx === -1) throw new Error('Serviço não encontrado');
     const old = data.services[idx];
-    const updated = { ...old, ...updates, updated_at: new Date().toISOString() };
+    const normalizedUpdates: Partial<Service> = { ...updates };
+    if (normalizedUpdates.name !== undefined) {
+      normalizedUpdates.name = normalizeSingleSpaceText(normalizedUpdates.name);
+    }
+    if (normalizedUpdates.description !== undefined) {
+      normalizedUpdates.description = normalizeSingleSpaceText(normalizedUpdates.description) || undefined;
+    }
+    const updated = { ...old, ...normalizedUpdates, updated_at: new Date().toISOString() };
     data.services[idx] = updated;
     this.saveStoreData(data);
-    this.enqueueOrExecuteMutation({ table: 'services', action: 'UPDATE', payload: updates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+    this.enqueueOrExecuteMutation({ table: 'services', action: 'UPDATE', payload: normalizedUpdates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
 
     const diffs: string[] = [];
-    if (updates.name !== undefined && updates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${updates.name}"`);
-    if (updates.code !== undefined && updates.code !== old.code) diffs.push(`Código de "${old.code}" para "${updates.code}"`);
+    if (normalizedUpdates.name !== undefined && normalizedUpdates.name !== old.name) diffs.push(`Nome de "${old.name}" para "${normalizedUpdates.name}"`);
+    if (normalizedUpdates.code !== undefined && normalizedUpdates.code !== old.code) diffs.push(`Código de "${old.code}" para "${normalizedUpdates.code}"`);
     if (updates.default_price !== undefined && updates.default_price !== old.default_price) {
       diffs.push(`Preço padrão de R$ ${Number(old.default_price || 0).toFixed(2)} para R$ ${Number(updates.default_price || 0).toFixed(2)}`);
     }

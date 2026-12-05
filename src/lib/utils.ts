@@ -6,6 +6,23 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/**
+ * Sanitizes text input as the user types:
+ * blocks leading spaces and collapses consecutive spaces into a single space,
+ * while preserving a single trailing space so multi-word typing remains natural.
+ */
+export function sanitizeSingleSpaceInput(value: string): string {
+  return (value || '').replace(/^\s+/, '').replace(/\s{2,}/g, ' ');
+}
+
+/**
+ * Normalizes text for blur or persistence:
+ * collapses any internal whitespace runs to a single space and trims ends.
+ */
+export function normalizeSingleSpaceText(value?: string | null): string {
+  return (value || '').replace(/\s+/g, ' ').trim();
+}
+
 export function formatCurrency(value: number): string {
   return new Intl.NumberFormat("pt-BR", {
     style: "currency",

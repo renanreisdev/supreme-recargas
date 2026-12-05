@@ -29,7 +29,7 @@ import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { ServiceOrderItem, ServiceOrder, WorkflowState } from '@/types';
-import { formatCurrency, formatDateTime, getStatusBadgeConfig, matchesDateRange } from '@/lib/utils';
+import { formatCurrency, formatDateTime, getStatusBadgeConfig, matchesDateRange, sanitizeSingleSpaceInput } from '@/lib/utils';
 import {
   computeDateRangeFromPreset,
   DashboardStatusFilter,
@@ -263,7 +263,7 @@ export default function DashboardPage() {
             <Input
               placeholder="Buscar por serial, OS ou cliente..."
               value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
+              onChange={e => setSearchQuery(sanitizeSingleSpaceInput(e.target.value))}
               className="pl-9 pr-8 h-8 text-xs rounded-xl"
             />
             {searchQuery && (

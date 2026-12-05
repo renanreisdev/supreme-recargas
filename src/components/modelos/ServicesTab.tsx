@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Service, ItemCategory, Company, Profile } from '@/types';
 import { AppStore } from '@/lib/store';
-import { formatCurrency, cn } from '@/lib/utils';
+import { formatCurrency, cn, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
@@ -128,11 +128,12 @@ export function ServicesTab({
       return;
     }
 
+    const cleanServiceName = normalizeSingleSpaceText(serviceName);
     const payload: Partial<Service> = {
       tenant_id: currentCompany.id,
-      name: serviceName.trim(),
-      code: (serviceCode || serviceName.toUpperCase().replace(/\s+/g, '_')).trim(),
-      description: serviceDesc.trim() || undefined,
+      name: cleanServiceName,
+      code: (serviceCode || cleanServiceName.toUpperCase().replace(/\s+/g, '_')).trim(),
+      description: normalizeSingleSpaceText(serviceDesc) || undefined,
       default_price: parseFloat(servicePrice) || 0,
       allow_courtesy: serviceAllowCourtesy,
       estimated_time_minutes: parseInt(serviceEstTime, 10) || 30,
@@ -200,7 +201,7 @@ export function ServicesTab({
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <Input
             value={searchFilter}
-            onChange={e => setSearchFilter(e.target.value)}
+            onChange={e => setSearchFilter(sanitizeSingleSpaceInput(e.target.value))}
             placeholder="Buscar por serviço ou código..."
             className="pl-9 pr-8 text-xs"
           />
@@ -341,7 +342,8 @@ export function ServicesTab({
                 </label>
                 <Input
                   value={serviceName}
-                  onChange={e => setServiceName(e.target.value)}
+                  onChange={e => setServiceName(sanitizeSingleSpaceInput(e.target.value))}
+                  onBlur={() => setServiceName(prev => normalizeSingleSpaceText(prev))}
                   placeholder="Ex: Recarga de Tinta, Formatação, Troca de Conector..."
                   className="text-xs"
                   required
@@ -425,7 +427,8 @@ export function ServicesTab({
                 </label>
                 <Input
                   value={serviceDesc}
-                  onChange={e => setServiceDesc(e.target.value)}
+                  onChange={e => setServiceDesc(sanitizeSingleSpaceInput(e.target.value))}
+                  onBlur={() => setServiceDesc(prev => normalizeSingleSpaceText(prev))}
                   placeholder="Ex: Injeção pressurizada de tinta, desobstrução ultrassônica..."
                   className="text-xs"
                 />

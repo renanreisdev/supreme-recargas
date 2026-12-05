@@ -1,4 +1,5 @@
 import { Customer } from '@/types';
+import { normalizeSingleSpaceText } from '@/lib/utils';
 
 export function onlyDigits(value?: string | null): string {
   return (value || '').replace(/\D/g, '');
@@ -196,7 +197,7 @@ export function inferCustomerPrefillFromQuery(rawQuery?: string | null): Custome
   if (!trimmed) return empty;
 
   if (/[a-zA-ZÀ-ÿ]/.test(trimmed)) {
-    return { name: trimmed, phone: '', document: '' };
+    return { name: normalizeSingleSpaceText(trimmed), phone: '', document: '' };
   }
 
   const digits = onlyDigits(trimmed);

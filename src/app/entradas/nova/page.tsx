@@ -45,7 +45,7 @@ import {
   CompanySettings,
   Profile
 } from '@/types';
-import { formatCurrency, cn } from '@/lib/utils';
+import { formatCurrency, cn, normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -1499,7 +1499,8 @@ export default function NovaEntradaPage() {
                   required
                   placeholder="Ex: João da Silva / Empresa LTDA"
                   value={newCustName}
-                  onChange={e => setNewCustName(e.target.value)}
+                  onChange={e => setNewCustName(sanitizeSingleSpaceInput(e.target.value))}
+                  onBlur={() => setNewCustName(prev => normalizeSingleSpaceText(prev))}
                   className="h-10 text-xs rounded-xl"
                 />
               </div>

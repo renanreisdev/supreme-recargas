@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore, BUSINESS_PRESETS } from '@/lib/store';
+import { sanitizeSingleSpaceInput } from '@/lib/utils';
 import {
   BusinessTemplateKey,
   CategoryCustomField,
@@ -938,7 +939,7 @@ export function PresetCatalogWizard({
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <Input
                   value={searchQuery}
-                  onChange={e => setSearchQuery(e.target.value)}
+                  onChange={e => setSearchQuery(sanitizeSingleSpaceInput(e.target.value))}
                   placeholder="Filtrar itens nesta aba..."
                   className="pl-8 h-8 text-xs"
                 />

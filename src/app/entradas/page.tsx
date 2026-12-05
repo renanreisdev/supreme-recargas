@@ -23,7 +23,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { ServiceOrder, CompanySettings } from '@/types';
-import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, matchesDateRange } from '@/lib/utils';
+import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, matchesDateRange, sanitizeSingleSpaceInput } from '@/lib/utils';
 import {
   computeDateRangeFromPreset,
   EntriesStatusFilter,
@@ -150,11 +150,12 @@ function EntriesListContent() {
   }, [currentCompany.id, currentUser?.id]);
 
   const handleLocalSearchChange = (nextVal: string) => {
-    setSearchTerm(nextVal);
-    dispatchGlobalSearchSync(nextVal, 'entradas');
+    const cleanVal = sanitizeSingleSpaceInput(nextVal);
+    setSearchTerm(cleanVal);
+    dispatchGlobalSearchSync(cleanVal, 'entradas');
     if (typeof window !== 'undefined') {
-      const nextUrl = nextVal.trim()
-        ? `/entradas?search=${encodeURIComponent(nextVal.trim())}`
+      const nextUrl = cleanVal.trim()
+        ? `/entradas?search=${encodeURIComponent(cleanVal.trim())}`
         : '/entradas';
       window.history.replaceState(null, '', nextUrl);
     }

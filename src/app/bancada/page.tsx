@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
+import { sanitizeSingleSpaceInput } from '@/lib/utils';
 import {
   DEFAULT_CARTRIDGE_VERDICTS,
   DEFAULT_WORKBENCH_VERDICTS,
@@ -1021,7 +1022,7 @@ export default function TechnicianWorkbenchPage() {
             <Input
               placeholder="Buscar por OS, serial ou cliente..."
               value={searchFilter}
-              onChange={e => setSearchFilter(e.target.value)}
+              onChange={e => setSearchFilter(sanitizeSingleSpaceInput(e.target.value))}
               className="pl-9 pr-8 h-10 text-xs rounded-xl"
             />
             {searchFilter && (
