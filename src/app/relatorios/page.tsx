@@ -18,7 +18,8 @@ import {
   Search, 
   RotateCcw,
   Tag,
-  BookmarkCheck
+  BookmarkCheck,
+  Eye
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -43,6 +44,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 
@@ -73,6 +75,7 @@ export default function ReportsPage() {
     Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).relatorios)
   );
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
   const hasManualFilterChangeRef = useRef(false);
 
   const loadData = () => {
@@ -473,12 +476,13 @@ export default function ReportsPage() {
                 <th className="py-3 px-4 text-right">Valor Total</th>
                 <th className="py-3 px-4 text-right">Pago</th>
                 <th className="py-3 px-4 text-right">Saldo</th>
+                <th className="py-3 px-4 text-right">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
               {filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400">
+                  <td colSpan={10} className="py-8 text-center text-slate-400">
                     Nenhum registro encontrado no período selecionado.
                   </td>
                 </tr>
@@ -489,7 +493,14 @@ export default function ReportsPage() {
                   return (
                     <tr key={order.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="py-3.5 px-4 font-mono font-bold text-emerald-600">
-                        {order.order_number}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedOrderForDetails(order)}
+                          className="hover:underline text-left cursor-pointer"
+                          title="Analisar OS completa"
+                        >
+                          {order.order_number}
+                        </button>
                       </td>
                       <td className="py-3.5 px-4 text-slate-500">
                         {formatDate(order.opened_at)}
@@ -527,6 +538,19 @@ export default function ReportsPage() {
                       <td className="py-3.5 px-4 text-right font-bold text-amber-600">
                         {formatCurrency(rem)}
                       </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setSelectedOrderForDetails(order)}
+                          className="h-7 text-xs rounded-lg px-2 gap-1"
+                          title="Analisar OS completa"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>Analisar</span>
+                        </Button>
+                      </td>
                     </tr>
                   );
                 })
@@ -535,6 +559,14 @@ export default function ReportsPage() {
           </table>
         </div>
       </Card>
+
+      <OrderDetailsModal
+        isOpen={!!selectedOrderForDetails}
+        order={selectedOrderForDetails}
+        onClose={() => setSelectedOrderForDetails(null)}
+        company={currentCompany}
+        settings={AppStore.getSettings(currentCompany.id)}
+      />
     </div>
   );
 }

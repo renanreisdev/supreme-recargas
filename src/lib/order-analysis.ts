@@ -1,0 +1,206 @@
+import {
+  AuditLog,
+  Payment,
+  ServiceOrder,
+  ServiceOrderItem
+} from '@/types';
+
+export interface ItemWeightMetrics {
+  inputWeight?: number;
+  outputWeight?: number;
+  deltaGrams?: number;
+}
+
+export type OrderTimelineTone = 'blue' | 'purple' | 'amber' | 'emerald' | 'rose' | 'slate';
+
+export interface OrderTimelineEvent {
+  id: string;
+  timestamp: string;
+  title: string;
+  details?: string;
+  actor?: string;
+  tone: OrderTimelineTone;
+}
+
+function toFiniteNumber(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+/**
+ * Extracts weighing metrics (input, output, delta) from an item's custom fields
+ * or its service field_data fallback.
+ */
+export function extractItemWeightMetrics(item: ServiceOrderItem): ItemWeightMetrics | null {
+  const cfv = item.custom_field_values || {};
+  let inputWeight = toFiniteNumber(cfv.input_weight_grams ?? cfv.input_weight);
+  let outputWeight = toFiniteNumber(cfv.output_weight_grams ?? cfv.output_weight);
+
+  if (inputWeight === undefined || outputWeight === undefined) {
+    const services = Array.isArray(item.services) ? item.services : [];
+    for (const srv of services) {
+      const fd = srv.field_data || {};
+      if (inputWeight === undefined) {
+        inputWeight = toFiniteNumber(fd.input_weight ?? fd.input_weight_grams);
+      }
+      if (outputWeight === undefined) {
+        outputWeight = toFiniteNumber(fd.output_weight ?? fd.output_weight_grams);
+      }
+      if (inputWeight !== undefined && outputWeight !== undefined) break;
+    }
+  }
+
+  if (inputWeight === undefined && outputWeight === undefined) {
+    return null;
+  }
+
+  const deltaGrams =
+    inputWeight !== undefined && outputWeight !== undefined
+      ? Number((outputWeight - inputWeight).toFixed(1))
+      : undefined;
+
+  return {
+    inputWeight,
+    outputWeight,
+    deltaGrams
+  };
+}
+
+/**
+ * Merges payments embedded on the order with tenant-level payments matching order.id,
+ * deduplicating entries and sorting chronologically.
+ */
+export function collectOrderPayments(
+  order: ServiceOrder,
+  tenantPayments: Payment[] = []
+): Payment[] {
+  const seen = new Set<string>();
+  const combined: Payment[] = [];
+
+  const pushUnique = (p: Payment) => {
+    const key =
+      p.id && p.id.trim()
+        ? `id:${p.id.trim()}`
+        : `cmp:${p.payment_method}|${Number(p.amount) || 0}|${p.paid_at || p.created_at || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    combined.push(p);
+  };
+
+  for (const p of order.payments || []) {
+    pushUnique(p);
+  }
+  for (const p of tenantPayments) {
+    if (p.service_order_id === order.id) {
+      pushUnique(p);
+    }
+  }
+
+  return combined.sort((a, b) => {
+    const ta = new Date(a.paid_at || a.created_at || 0).getTime();
+    const tb = new Date(b.paid_at || b.created_at || 0).getTime();
+    return ta - tb;
+  });
+}
+
+function mapActionToTitleAndTone(actionRaw?: string): { title: string; tone: OrderTimelineTone } {
+  const action = (actionRaw || '').trim().toUpperCase();
+  switch (action) {
+    case 'CRIACAO_ORDEM_SERVICO':
+      return { title: 'OS aberta', tone: 'blue' };
+    case 'DIAGNOSTICO_TECNICO':
+      return { title: 'Diagnóstico e bancada', tone: 'amber' };
+    case 'ATRIBUICAO_TECNICO':
+      return { title: 'Técnico atribuído', tone: 'purple' };
+    case 'AJUSTE_SERVICO_OS':
+    case 'SERVICO':
+      return { title: 'Serviços atualizados', tone: 'purple' };
+    case 'ENTREGA_ORDEM_SERVICO':
+      return { title: 'Entregue e baixada', tone: 'emerald' };
+    case 'REABERTURA_ORDEM_SERVICO':
+      return { title: 'OS reaberta', tone: 'rose' };
+    default: {
+      const formatted = action
+        ? action
+            .toLowerCase()
+            .replace(/_/g, ' ')
+            .replace(/\b\w/g, ch => ch.toUpperCase())
+        : 'Atualização da OS';
+      return { title: formatted, tone: 'slate' };
+    }
+  }
+}
+
+/**
+ * Builds the chronological timeline of an order from matching audit logs,
+ * synthesizing opening and delivery milestones when explicit logs are missing.
+ */
+export function buildOrderTimeline(
+  order: ServiceOrder,
+  auditLogs: AuditLog[] = []
+): OrderTimelineEvent[] {
+  const items = Array.isArray(order.items) ? order.items : [];
+  const itemIds = new Set(items.map(it => it.id).filter(Boolean));
+  const orderNumber = (order.order_number || '').trim();
+
+  const matchingLogs = auditLogs.filter(log => {
+    if (log.resource_id && (log.resource_id === order.id || itemIds.has(log.resource_id))) {
+      return true;
+    }
+    if (orderNumber && log.details && log.details.includes(orderNumber)) {
+      return true;
+    }
+    return false;
+  });
+
+  const events: OrderTimelineEvent[] = matchingLogs.map((log, idx) => {
+    const mapped = mapActionToTitleAndTone(log.action);
+    return {
+      id: log.id || `log-${idx}`,
+      timestamp: log.created_at,
+      title: mapped.title,
+      details: log.details,
+      actor: log.user_name,
+      tone: mapped.tone
+    };
+  });
+
+  const hasCreationLog = matchingLogs.some(
+    l => (l.action || '').trim().toUpperCase() === 'CRIACAO_ORDEM_SERVICO'
+  );
+  if (!hasCreationLog && order.opened_at) {
+    events.push({
+      id: `synthetic-open-${order.id}`,
+      timestamp: order.opened_at,
+      title: 'OS aberta',
+      actor: order.opened_by_name,
+      details: `Ordem ${order.order_number} aberta no balcão (${items.length} ${items.length === 1 ? 'item' : 'itens'}).`,
+      tone: 'blue'
+    });
+  }
+
+  const deliveredAt = order.delivery_info?.delivered_at || order.delivered_at;
+  const hasDeliveryLog = matchingLogs.some(
+    l => (l.action || '').trim().toUpperCase() === 'ENTREGA_ORDEM_SERVICO'
+  );
+  if (!hasDeliveryLog && (order.status === 'ENTREGUE' || deliveredAt) && deliveredAt) {
+    const receiver = order.delivery_info?.receiver_name
+      ? `Retirado por: ${order.delivery_info.receiver_name}.`
+      : 'Entrega registrada.';
+    events.push({
+      id: `synthetic-delivery-${order.id}`,
+      timestamp: deliveredAt,
+      title: 'Entregue e baixada',
+      actor: order.delivery_info?.delivered_by_name,
+      details: receiver,
+      tone: 'emerald'
+    });
+  }
+
+  return events.sort((a, b) => {
+    const ta = new Date(a.timestamp || 0).getTime();
+    const tb = new Date(b.timestamp || 0).getTime();
+    return ta - tb;
+  });
+}

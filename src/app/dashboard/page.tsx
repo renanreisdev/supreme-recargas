@@ -23,7 +23,8 @@ import {
   StickyNote,
   BookmarkCheck,
   RotateCcw,
-  X
+  X,
+  Eye
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -40,6 +41,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
 
 export default function DashboardPage() {
   const { currentCompany, currentUser, hasPermission } = useAuth();
@@ -57,7 +59,16 @@ export default function DashboardPage() {
     Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).dashboard)
   );
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
   const hasManualFilterChangeRef = useRef(false);
+
+  const handleOpenOrderDetails = (item: ServiceOrderItem) => {
+    const resolved =
+      AppStore.getServiceOrderById(item.service_order_id || item.order_number || '') ||
+      orders.find(o => o.id === item.service_order_id || (item.order_number && o.order_number === item.order_number)) ||
+      null;
+    if (resolved) setSelectedOrderForDetails(resolved);
+  };
 
   const applyDatePreset = (preset: ShortDatePreset, markManual = true) => {
     if (markManual) hasManualFilterChangeRef.current = true;
@@ -426,7 +437,14 @@ export default function DashboardPage() {
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="py-3.5 px-4 font-mono font-bold text-emerald-600">
-                        {item.order_number}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenOrderDetails(item)}
+                          className="hover:underline text-left cursor-pointer"
+                          title="Analisar OS completa"
+                        >
+                          {item.order_number}
+                        </button>
                       </td>
                       <td className="py-3.5 px-4 font-mono font-bold text-slate-800 dark:text-slate-200">
                         {item.internal_identifier}
@@ -451,12 +469,25 @@ export default function DashboardPage() {
                           {statusConfig.label}
                         </Badge>
                       </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <Link href="/bancada">
-                          <Button size="sm" variant="outline" className="h-7 text-xs rounded-lg px-2">
-                            Ver na Bancada <ChevronRight className="w-3 h-3 ml-1" />
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleOpenOrderDetails(item)}
+                            className="h-7 text-xs rounded-lg px-2 gap-1"
+                            title="Analisar OS completa"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Analisar</span>
                           </Button>
-                        </Link>
+                          <Link href="/bancada">
+                            <Button size="sm" variant="outline" className="h-7 text-xs rounded-lg px-2">
+                              Ver na Bancada <ChevronRight className="w-3 h-3 ml-1" />
+                            </Button>
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -466,6 +497,14 @@ export default function DashboardPage() {
           </table>
         </div>
       </Card>
+
+      <OrderDetailsModal
+        isOpen={!!selectedOrderForDetails}
+        order={selectedOrderForDetails}
+        onClose={() => setSelectedOrderForDetails(null)}
+        company={currentCompany}
+        settings={AppStore.getSettings(currentCompany.id)}
+      />
     </div>
   );
 }

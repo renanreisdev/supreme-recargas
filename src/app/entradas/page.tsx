@@ -16,7 +16,8 @@ import {
   MessageCircle,
   Calendar,
   StickyNote,
-  BookmarkCheck
+  BookmarkCheck,
+  Eye
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -42,6 +43,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { DeliveryCheckoutModal } from '@/components/entradas/DeliveryCheckoutModal';
+import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
 import { ReopenOrderModal } from '@/components/entradas/ReopenOrderModal';
 import { DeleteOrderModal } from '@/components/entradas/DeleteOrderModal';
 
@@ -68,6 +70,7 @@ function EntriesListContent() {
   const hasManualFilterChangeRef = useRef(false);
   
   // Modal selection states
+  const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
   const [selectedOrderForDelivery, setSelectedOrderForDelivery] = useState<ServiceOrder | null>(null);
   const [orderToReopen, setOrderToReopen] = useState<ServiceOrder | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<ServiceOrder | null>(null);
@@ -508,7 +511,14 @@ function EntriesListContent() {
                     <tr key={order.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
                       {/* OS Number & Token */}
                       <td className="py-3.5 px-4 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                        {order.order_number}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedOrderForDetails(order)}
+                          className="hover:underline text-left cursor-pointer"
+                          title="Visualizar / Analisar OS completa"
+                        >
+                          {order.order_number}
+                        </button>
                       </td>
 
                       {/* Customer Info */}
@@ -589,6 +599,16 @@ function EntriesListContent() {
 
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setSelectedOrderForDetails(order)}
+                          className="text-xs h-8 rounded-xl px-2 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-600"
+                          title="Visualizar / Analisar OS completa"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </Button>
+
                         {!isDelivered && (
                           <Button
                             size="sm"
@@ -685,6 +705,19 @@ function EntriesListContent() {
           </table>
         </div>
       </Card>
+
+      {/* Order Full Analysis Modal */}
+      <OrderDetailsModal
+        isOpen={!!selectedOrderForDetails}
+        order={selectedOrderForDetails}
+        onClose={() => setSelectedOrderForDetails(null)}
+        company={currentCompany}
+        settings={settings}
+        canReopen={canReopenEntry}
+        onOpenDelivery={(ord) => setSelectedOrderForDelivery(ord)}
+        onOpenReopen={(ord) => setOrderToReopen(ord)}
+        onSendWhatsApp={(ord) => handleSendWhatsAppOrder(ord)}
+      />
 
       {/* Modular Delivery Checkout Modal */}
       <DeliveryCheckoutModal
