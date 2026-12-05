@@ -23,6 +23,7 @@ import { Zap, Crown, Megaphone, X, ArrowLeft, Lock, Sparkles } from 'lucide-reac
 
 const ROUTE_MODULE_MAP: Array<{ prefix: string; moduleKey: string }> = [
   { prefix: '/entradas', moduleKey: 'balcao_os' },
+  { prefix: '/retiradas', moduleKey: 'balcao_os' },
   { prefix: '/caixa', moduleKey: 'frente_caixa' },
   { prefix: '/bancada', moduleKey: 'bancada_kanban' },
   { prefix: '/clientes', moduleKey: 'clientes_whatsapp' },

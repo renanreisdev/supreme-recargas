@@ -87,8 +87,10 @@ import {
   ItemQualityReview,
   ItemModelChangeRecord,
   ReceiptCopyConfig,
-  SyncOperationMode
+  SyncOperationMode,
+  PickupReminderEntry
 } from '@/types';
+import { normalizePickupReminderConfig } from '@/lib/pickup-reminders';
 import { supabase } from './supabase';
 import { hashPassword, verifyPassword, isPasswordHashed, buildLgpdAnonymizedCustomer } from '@/lib/security';
 import { idbSet } from './offline-db';
@@ -1190,7 +1192,9 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       cash_register_operate: true,
       cash_register_sangria: true,
       cash_register_close: true,
-      cash_register_view_expected: true
+      cash_register_view_expected: true,
+      view_pickup_reminders: true,
+      manage_pickup_reminders: true
     }
   },
   {
@@ -1230,7 +1234,9 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       cash_register_operate: true,
       cash_register_sangria: true,
       cash_register_close: true,
-      cash_register_view_expected: false
+      cash_register_view_expected: false,
+      view_pickup_reminders: true,
+      manage_pickup_reminders: false
     }
   },
   {
@@ -1270,7 +1276,9 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       cash_register_operate: false,
       cash_register_sangria: false,
       cash_register_close: false,
-      cash_register_view_expected: false
+      cash_register_view_expected: false,
+      view_pickup_reminders: false,
+      manage_pickup_reminders: false
     }
   }
 ];
@@ -6847,6 +6855,68 @@ export class AppStore {
     return true;
   }
 
+  static addOrderPickupReminder(
+    tenantId: string,
+    orderId: string,
+    entry: Omit<PickupReminderEntry, 'id' | 'sent_at'> & { id?: string; sent_at?: string }
+  ): PickupReminderEntry | null {
+    const data = this.getStoreData();
+    const orders: ServiceOrder[] = data.serviceOrders || [];
+    const idx = orders.findIndex(o => o.id === orderId && o.tenant_id === tenantId);
+    if (idx === -1) return null;
+
+    const order = orders[idx];
+    const existingReminders = Array.isArray(order.pickup_reminders) ? order.pickup_reminders : [];
+    const created: PickupReminderEntry = {
+      id: entry.id || generateUUID(),
+      sent_at: entry.sent_at || new Date().toISOString(),
+      channel: entry.channel,
+      reminder_number: entry.reminder_number,
+      sent_by: entry.sent_by,
+      status: entry.status,
+      message_preview: entry.message_preview,
+      note: entry.note,
+      meta_message_id: entry.meta_message_id ?? null,
+      snooze_until: entry.snooze_until ?? null
+    };
+
+    const updatedReminders = [created, ...existingReminders];
+    const nowIso = new Date().toISOString();
+    orders[idx] = {
+      ...order,
+      pickup_reminders: updatedReminders,
+      updated_at: nowIso
+    };
+    data.serviceOrders = orders;
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'service_orders',
+      action: 'UPDATE',
+      payload: {
+        pickup_reminders: updatedReminders,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: orderId,
+      tenant_id: tenantId
+    });
+
+    const isNote = created.channel === 'NOTE';
+    this.logAudit({
+      tenant_id: tenantId,
+      user_name: created.sent_by || 'Operador',
+      action: isNote ? 'NOTA_RETIRADA_PENDENTE' : 'AVISO_RETIRADA_PENDENTE',
+      resource: 'service_orders',
+      resource_id: orderId,
+      details: isNote
+        ? `Anotação de retirada pendente na OS #${order.order_number}: ${created.note || '-'}`
+        : `Aviso de retirada #${created.reminder_number || 1} enviado via ${created.channel} na OS #${order.order_number}`
+    });
+
+    return created;
+  }
+
   // --------------------------------------------------------------------------
   // SETTINGS, AUDIT & PLATFORM STATS
   // --------------------------------------------------------------------------
@@ -6884,7 +6954,8 @@ export class AppStore {
       lan_hub_port: s.lan_hub_port ?? 4321,
       lan_hub_auto_fallback: s.lan_hub_auto_fallback ?? true,
       default_screen_filters: s.default_screen_filters ? normalizeScreenFilterDefaults(s.default_screen_filters) : undefined,
-      whatsapp_message_templates: s.whatsapp_message_templates ?? undefined
+      whatsapp_message_templates: s.whatsapp_message_templates ?? undefined,
+      pickup_reminder_config: normalizePickupReminderConfig(s.pickup_reminder_config)
     };
   }
 
@@ -7016,6 +7087,7 @@ export class AppStore {
         lan_hub_auto_fallback: updated.lan_hub_auto_fallback ?? true,
         default_screen_filters: updated.default_screen_filters ? normalizeScreenFilterDefaults(updated.default_screen_filters) : null,
         whatsapp_message_templates: updated.whatsapp_message_templates ?? null,
+        pickup_reminder_config: updated.pickup_reminder_config ? normalizePickupReminderConfig(updated.pickup_reminder_config) : null,
         updated_at: new Date().toISOString()
       },
       onConflict: 'tenant_id',
@@ -7055,6 +7127,12 @@ export class AppStore {
     }
     if (updates.whatsapp_message_templates !== undefined) {
       diffs.push(`Mensagens padrão do WhatsApp personalizadas`);
+    }
+    if (updates.pickup_reminder_config !== undefined) {
+      const cfg = normalizePickupReminderConfig(updates.pickup_reminder_config);
+      diffs.push(
+        `Régua de retiradas pendentes: ${cfg.enabled ? 'Ativada' : 'Desativada'} (${cfg.first_alert_days}d / recorrência ${cfg.recurrence_days}d / crítico +${cfg.critical_days}d / ${cfg.dispatch_mode})`
+      );
     }
     if (updates.print_entry_copies !== undefined && updates.print_entry_copies !== old.print_entry_copies) {
       diffs.push(`Vias de impressão na entrada: ${updates.print_entry_copies} via(s)`);

@@ -51,6 +51,15 @@ export const WHATSAPP_TEMPLATE_GUIDES: WhatsAppTemplateGuide[] = [
     suggestedBody:
       'Olá {{1}}! Confirmamos a entrega da OS #{{2}} na {{3}} em {{4}}. Obrigado pela preferência! Comprovante digital: {{5}}',
     variablesDescription: '{{1}} Nome do cliente • {{2}} Nº OS • {{3}} Nome da loja • {{4}} Data/hora • {{5}} Link de rastreio'
+  },
+  {
+    eventType: 'PICKUP_REMINDER',
+    title: 'Lembrete de Retirada Pendente',
+    defaultTemplateName: 'agilos_lembrete_retirada',
+    category: 'UTILITY',
+    suggestedBody:
+      'Olá {{1}}! Lembrete da {{3}}: sua OS #{{2}} está pronta para retirada há {{4}} dias. Valor total: {{5}}. Acesse os detalhes: {{6}}',
+    variablesDescription: '{{1}} Nome do cliente • {{2}} Nº OS • {{3}} Nome da loja • {{4}} Dias pronta • {{5}} Valor formatado • {{6}} Link de rastreio'
   }
 ];
 
@@ -86,6 +95,7 @@ export function buildWhatsAppTemplateBodyParams(
     totalFormatted?: string;
     trackingUrl?: string;
     deliveredAtFormatted?: string;
+    daysReady?: number;
   }
 ): string[] {
   const customerName = (params.customerName || 'Cliente').trim() || 'Cliente';
@@ -118,6 +128,15 @@ export function buildWhatsAppTemplateBodyParams(
         orderNumber,
         companyName,
         (params.deliveredAtFormatted || new Date().toLocaleString('pt-BR')).trim(),
+        trackingUrl || '-'
+      ];
+    case 'PICKUP_REMINDER':
+      return [
+        customerName,
+        orderNumber,
+        companyName,
+        String(Math.max(0, Math.round(params.daysReady ?? 0))),
+        (params.totalFormatted || 'R$ 0,00').trim(),
         trackingUrl || '-'
       ];
   }
@@ -273,6 +292,7 @@ export async function dispatchWhatsAppOfficialOrderNotification(params: {
   eventType: Exclude<WhatsAppEventType, 'TEST'>;
   forceManual?: boolean;
   throwOnError?: boolean;
+  daysReady?: number;
 }): Promise<{ ok: boolean; skipped?: boolean; reason?: string; error?: string; meta_message_id?: string | null }> {
   try {
     if (!AppStore.isModuleEnabledForTenant(params.tenantId, 'whatsapp_api')) {
@@ -315,7 +335,8 @@ export async function dispatchWhatsAppOfficialOrderNotification(params: {
       trackingUrl,
       deliveredAtFormatted: params.order.delivery_info?.delivered_at
         ? new Date(params.order.delivery_info.delivered_at).toLocaleString('pt-BR')
-        : new Date().toLocaleString('pt-BR')
+        : new Date().toLocaleString('pt-BR'),
+      daysReady: params.daysReady
     });
 
     return await callWhatsAppEdgeFunction({

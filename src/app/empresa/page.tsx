@@ -102,6 +102,7 @@ interface PermissionOption {
 const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'create_entry', label: 'Criar Nova Entrada no Balcão', description: 'Permite receber novos itens/cartuchos e emitir comandas', category: 'Balcão' },
   { key: 'view_entries', label: 'Entradas & Entregas (Listar Comandas)', description: 'Permite acessar a lista geral de comandas e conferência', category: 'Balcão' },
+  { key: 'view_pickup_reminders', label: 'Visualizar Retiradas Pendentes & Avisar Clientes', description: 'Permite acessar o módulo de OS não retiradas, enviar avisos no WhatsApp e registrar anotações de retorno', category: 'Balcão' },
   { key: 'edit_entry', label: 'Editar Dados de OS Aberta', description: 'Permite alterar cliente, técnico responsável, observações e notas internas de uma ordem de serviço ainda aberta', category: 'Balcão' },
   { key: 'register_delivery', label: 'Registrar Baixa Financeira & Entrega', description: 'Permite receber pagamentos e concluir entregas de itens', category: 'Balcão' },
   { key: 'close_uncompleted_entry', label: 'Encerrar Comanda sem Conclusão Técnica (Desistência)', description: 'Permite dar baixa ou finalizar comandas mesmo com itens não finalizados na bancada técnica (desistência ou devolução)', category: 'Balcão' },
@@ -130,6 +131,7 @@ const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'cash_register_view_expected', label: 'Ver Saldo Esperado Antes do Fechamento', description: 'Permite ver o saldo calculado pelo sistema no caixa (quando desmarcado, força fechamento cego)', category: 'Financeiro & Caixa' },
   { key: 'view_audit_logs', label: 'Auditoria de Ações', description: 'Permite consultar o registro histórico de operações de todos os usuários', category: 'Gestão' },
   { key: 'manage_company', label: 'Gerenciar Empresa & Permissões', description: 'Permite alterar dados da empresa e permissões dos usuários', category: 'Gestão' },
+  { key: 'manage_pickup_reminders', label: 'Configurar Régua de OS Não Retiradas', description: 'Permite alterar dias para o 1º alerta, recorrência, prazo crítico e modo de envio (Manual ou API Automática)', category: 'Gestão' },
 ];
 
 function CompanySettingsContent() {

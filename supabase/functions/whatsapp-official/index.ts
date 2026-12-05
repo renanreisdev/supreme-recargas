@@ -61,10 +61,12 @@ function sanitizeConfigForClient(row: any, webhookUrl: string, fallbackTenantId:
     trigger_on_quality_review:
       cfg.trigger_on_quality_review !== undefined ? Boolean(cfg.trigger_on_quality_review) : true,
     trigger_on_delivered: Boolean(cfg.trigger_on_delivered),
+    trigger_on_pickup_reminder: Boolean(cfg.trigger_on_pickup_reminder),
     template_order_opened: cfg.template_order_opened || "agilos_os_aberta",
     template_order_ready: cfg.template_order_ready || "agilos_os_pronta",
     template_quality_review: cfg.template_quality_review || "agilos_aprovacao_qualidade",
     template_order_delivered: cfg.template_order_delivered || "agilos_os_entregue",
+    template_pickup_reminder: cfg.template_pickup_reminder || "agilos_lembrete_retirada",
     template_language: cfg.template_language || "pt_BR",
     verified_phone_display: cfg.verified_phone_display || undefined,
     verified_business_name: cfg.verified_business_name || undefined,
@@ -334,6 +336,10 @@ Deno.serve(async (req: Request) => {
         body?.trigger_on_delivered !== undefined
           ? Boolean(body.trigger_on_delivered)
           : Boolean(existing?.trigger_on_delivered),
+      trigger_on_pickup_reminder:
+        body?.trigger_on_pickup_reminder !== undefined
+          ? Boolean(body.trigger_on_pickup_reminder)
+          : Boolean(existing?.trigger_on_pickup_reminder),
       template_order_opened:
         body?.template_order_opened !== undefined
           ? String(body.template_order_opened || "agilos_os_aberta").trim()
@@ -350,6 +356,10 @@ Deno.serve(async (req: Request) => {
         body?.template_order_delivered !== undefined
           ? String(body.template_order_delivered || "agilos_os_entregue").trim()
           : existing?.template_order_delivered || "agilos_os_entregue",
+      template_pickup_reminder:
+        body?.template_pickup_reminder !== undefined
+          ? String(body.template_pickup_reminder || "agilos_lembrete_retirada").trim()
+          : existing?.template_pickup_reminder || "agilos_lembrete_retirada",
       template_language:
         body?.template_language !== undefined
           ? String(body.template_language || "pt_BR").trim()
@@ -542,7 +552,8 @@ Deno.serve(async (req: Request) => {
       ORDER_OPENED: Boolean(cfg.trigger_on_open),
       ORDER_READY: Boolean(cfg.trigger_on_ready),
       QUALITY_REVIEW: Boolean(cfg.trigger_on_quality_review),
-      ORDER_DELIVERED: Boolean(cfg.trigger_on_delivered)
+      ORDER_DELIVERED: Boolean(cfg.trigger_on_delivered),
+      PICKUP_REMINDER: Boolean(cfg.trigger_on_pickup_reminder)
     };
 
     if (!forceManual && !triggerEnabledMap[eventType]) {
@@ -557,7 +568,8 @@ Deno.serve(async (req: Request) => {
       ORDER_OPENED: cfg.template_order_opened || "agilos_os_aberta",
       ORDER_READY: cfg.template_order_ready || "agilos_os_pronta",
       QUALITY_REVIEW: cfg.template_quality_review || "agilos_aprovacao_qualidade",
-      ORDER_DELIVERED: cfg.template_order_delivered || "agilos_os_entregue"
+      ORDER_DELIVERED: cfg.template_order_delivered || "agilos_os_entregue",
+      PICKUP_REMINDER: cfg.template_pickup_reminder || "agilos_lembrete_retirada"
     };
 
     const templateName =

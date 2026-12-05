@@ -55,7 +55,13 @@ export const DEFAULT_WHATSAPP_MESSAGE_TEMPLATES: Record<WhatsAppMessageTemplateK
     'Confirmamos a entrega da sua OS *#{{os}}* na *{{empresa}}* em {{data_entrega}}.\n' +
     '{{nfce}}\n' +
     '🔍 *Comprovante digital:*\n{{link}}\n\n' +
-    'Agradecemos a confiança e preferência! Caso precise de suprimentos ou novos serviços, estamos à disposição.'
+    'Agradecemos a confiança e preferência! Caso precise de suprimentos ou novos serviços, estamos à disposição.',
+  pickup_reminder:
+    'Olá, *{{cliente}}*!\n\n' +
+    'Lembrete amigável da *{{empresa}}*: sua Ordem de Serviço *#{{os}}* ({{item}}) está pronta para retirada há *{{dias_pronta}} dias*.\n\n' +
+    '💰 *Valor Total:* {{valor}}\n' +
+    '🔍 *Detalhes e comprovante:*\n{{link}}\n\n' +
+    'Aguardamos você! Caso precise combinar outro dia, é só responder por aqui.'
 };
 
 export const WHATSAPP_MESSAGE_TEMPLATE_META: WhatsAppMessageTemplateMeta[] = [
@@ -135,6 +141,24 @@ export const WHATSAPP_MESSAGE_TEMPLATE_META: WhatsAppMessageTemplateMeta[] = [
       { token: 'nfce', label: 'NFC-e (quando informada)', sample: '🧾 *NFC-e:* 000458' },
       { token: 'link', label: 'Link de rastreio', sample: 'https://agilos.supremeapps.com.br/acompanhar/abc123' }
     ]
+  },
+  {
+    key: 'pickup_reminder',
+    title: 'Lembrete de Retirada Pendente (OS Não Retirada)',
+    subtitle: 'Enviada quando o cliente ainda não retirou o equipamento após os dias configurados na régua.',
+    whereUsed: 'Retiradas Pendentes',
+    metaEventType: 'PICKUP_REMINDER',
+    metaOrderedTokens: ['cliente', 'os', 'empresa', 'dias_pronta', 'valor', 'link'],
+    variables: [
+      { token: 'cliente', label: 'Nome do cliente', sample: 'Maria Silva' },
+      { token: 'os', label: 'Número da OS', sample: 'OS-2026-0142' },
+      { token: 'item', label: 'Item / Modelo', sample: 'Toner Brother TN-1060' },
+      { token: 'empresa', label: 'Nome da loja', sample: 'WorkPrint' },
+      { token: 'dias_pronta', label: 'Dias pronta na prateleira', sample: '19' },
+      { token: 'numero_aviso', label: 'Número do aviso atual', sample: '2' },
+      { token: 'valor', label: 'Valor total', sample: 'R$ 180,00' },
+      { token: 'link', label: 'Link de rastreio', sample: 'https://agilos.supremeapps.com.br/acompanhar/abc123' }
+    ]
   }
 ];
 
@@ -161,7 +185,11 @@ export function resolveWhatsAppMessageTemplates(
     order_delivered:
       custom?.order_delivered && custom.order_delivered.trim()
         ? custom.order_delivered
-        : DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_delivered
+        : DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_delivered,
+    pickup_reminder:
+      custom?.pickup_reminder && custom.pickup_reminder.trim()
+        ? custom.pickup_reminder
+        : DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.pickup_reminder
   };
 }
 
@@ -212,6 +240,8 @@ export function buildWhatsAppOrderMessage(params: {
   templateKey: WhatsAppMessageTemplateKey;
   statusLabel?: string;
   origin?: string;
+  daysReady?: number;
+  reminderNumber?: number;
 }): string {
   const settings = AppStore.getSettings(params.tenantId);
   const resolvedTemplates = resolveWhatsAppMessageTemplates(settings.whatsapp_message_templates);
@@ -271,7 +301,9 @@ export function buildWhatsAppOrderMessage(params: {
     valor: totalFormatted,
     link: trackingUrl,
     data_entrega: deliveredAt,
-    nfce: nfceText
+    nfce: nfceText,
+    dias_pronta: String(Math.max(0, Math.round(params.daysReady ?? 0))),
+    numero_aviso: String(Math.max(1, Math.round(params.reminderNumber ?? 1)))
   });
 }
 

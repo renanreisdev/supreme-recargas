@@ -680,6 +680,7 @@ export interface ServiceOrder {
   tracking_token: string;
   notes?: string;
   internal_notes?: string;
+  pickup_reminders?: PickupReminderEntry[];
 
   // Relations & Sub-objects
   items?: ServiceOrderItem[];
@@ -948,6 +949,35 @@ export interface CompanySettings {
 
   // Mensagens padrão personalizáveis para envio via WhatsApp Web/Manual (wa.me):
   whatsapp_message_templates?: WhatsAppMessageTemplates | null;
+
+  // Configuração da régua de avisos para OS não retiradas:
+  pickup_reminder_config?: PickupReminderConfig | null;
+}
+
+export type PickupReminderDispatchMode = 'MANUAL_WHATSAPP_WEB' | 'AUTO_WHATSAPP_API';
+
+export interface PickupReminderConfig {
+  enabled: boolean;
+  first_alert_days: number;
+  recurrence_days: number;
+  max_reminders: number;
+  critical_days: number;
+  dispatch_mode: PickupReminderDispatchMode;
+}
+
+export type PickupReminderChannel = 'WHATSAPP_WEB' | 'WHATSAPP_API' | 'NOTE';
+
+export interface PickupReminderEntry {
+  id: string;
+  sent_at: string;
+  channel: PickupReminderChannel;
+  reminder_number?: number;
+  sent_by: string;
+  status: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | 'NOTE';
+  message_preview?: string;
+  note?: string;
+  meta_message_id?: string | null;
+  snooze_until?: string | null;
 }
 
 export type WhatsAppMessageTemplateKey =
@@ -955,7 +985,8 @@ export type WhatsAppMessageTemplateKey =
   | 'order_in_progress'
   | 'quality_review'
   | 'order_ready'
-  | 'order_delivered';
+  | 'order_delivered'
+  | 'pickup_reminder';
 
 export interface WhatsAppMessageTemplates {
   order_opened?: string;
@@ -963,6 +994,7 @@ export interface WhatsAppMessageTemplates {
   quality_review?: string;
   order_ready?: string;
   order_delivered?: string;
+  pickup_reminder?: string;
 }
 
 export type ServiceChangeDisplayMode = 'REPLACE' | 'KEEP_CANCELLED';
@@ -975,6 +1007,7 @@ export type WhatsAppEventType =
   | 'ORDER_READY'
   | 'QUALITY_REVIEW'
   | 'ORDER_DELIVERED'
+  | 'PICKUP_REMINDER'
   | 'TEST';
 
 export type WhatsAppMessageStatus = 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
@@ -993,10 +1026,12 @@ export interface WhatsAppOfficialConfigView {
   trigger_on_ready: boolean;
   trigger_on_quality_review: boolean;
   trigger_on_delivered: boolean;
+  trigger_on_pickup_reminder?: boolean;
   template_order_opened: string;
   template_order_ready: string;
   template_quality_review: string;
   template_order_delivered: string;
+  template_pickup_reminder?: string;
   template_language: string;
   verified_phone_display?: string;
   verified_business_name?: string;

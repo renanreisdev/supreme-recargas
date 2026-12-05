@@ -32,8 +32,10 @@ import {
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
-  EyeOff
+  EyeOff,
+  BellRing
 } from 'lucide-react';
+import { getPendingPickupOrders } from '@/lib/pickup-reminders';
 import { SidebarMode } from '@/lib/user-ui-preferences';
 import { useAuth, getBrowserDeviceDescription } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -106,6 +108,7 @@ export function Sidebar({
 
   let workbenchInProgressCount = 0;
   let readyOrdersCount = 0;
+  let pickupDueCount = 0;
   if (currentCompany && !isGlobalSuperAdmin) {
     const wfStates = AppStore.getWorkflowStates(currentCompany.id);
     const tenantItems = AppStore.getCartridges(currentCompany.id);
@@ -116,6 +119,9 @@ export function Sidebar({
         !AppStore.isItemStatusCancelled(currentCompany.id, it.status, wfStates)
     ).length;
     readyOrdersCount = tenantOrders.filter(o => o.status === 'PRONTA').length;
+    pickupDueCount = getPendingPickupOrders(tenantOrders, companySettings?.pickup_reminder_config).filter(
+      p => p.evaluation.isDueToday
+    ).length;
   }
 
   const handleOpenAccountModal = (tab: 'timeout' | 'password' = 'timeout') => {
@@ -284,6 +290,13 @@ export function Sidebar({
           icon: ClipboardList,
           badge: readyOrdersCount > 0 ? `${readyOrdersCount} pronta${readyOrdersCount > 1 ? 's' : ''}` : undefined,
           show: (hasPermission('view_entries') || hasPermission('orders_view')) && AppStore.isModuleEnabledForTenant(currentCompany.id, 'balcao_os')
+        },
+        {
+          title: 'Retiradas Pendentes',
+          href: '/retiradas',
+          icon: BellRing,
+          badge: pickupDueCount > 0 ? String(pickupDueCount) : undefined,
+          show: hasPermission('view_pickup_reminders') && AppStore.isModuleEnabledForTenant(currentCompany.id, 'balcao_os')
         }
       ]
     },

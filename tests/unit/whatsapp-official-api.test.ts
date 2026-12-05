@@ -134,7 +134,25 @@ describe('Fase 1: API Oficial do WhatsApp (Meta Cloud) - Módulos, Helpers, Opt-
   });
 
   it('deve montar os parâmetros ordenados dos templates UTILITY da Meta para todos os eventos', () => {
-    expect(WHATSAPP_TEMPLATE_GUIDES).toHaveLength(4);
+    expect(WHATSAPP_TEMPLATE_GUIDES).toHaveLength(5);
+
+    expect(
+      buildWhatsAppTemplateBodyParams('PICKUP_REMINDER', {
+        customerName: 'Ana',
+        orderNumber: 'OS-2026-010',
+        companyName: 'WorkPrint',
+        daysReady: 14,
+        totalFormatted: 'R$ 150,00',
+        trackingUrl: 'https://agilos.supremeapps.com.br/acompanhar/rem'
+      })
+    ).toEqual([
+      'Ana',
+      'OS-2026-010',
+      'WorkPrint',
+      '14',
+      'R$ 150,00',
+      'https://agilos.supremeapps.com.br/acompanhar/rem'
+    ]);
 
     expect(
       buildWhatsAppTemplateBodyParams('ORDER_OPENED', {

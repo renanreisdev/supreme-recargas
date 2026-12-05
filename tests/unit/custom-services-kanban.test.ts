@@ -759,11 +759,11 @@ describe('Custom Services, Kanban & Financial Report Suite', () => {
   });
 
   describe('24. Permission Group Rules Count Validation', () => {
-    it('has all 30 canonical permission rules in admin group (including universal cash register, OS edit, model swap & item service adjustment controls)', () => {
+    it('has all 32 canonical permission rules in admin group (including universal cash register, OS edit, model swap, item service adjustment & pickup reminders controls)', () => {
       const groups = AppStore.getPermissionGroups(tenantId);
       const adminGroup = groups.find(g => g.id === 'default-admin-group');
       const activeAdminKeys = Object.entries(adminGroup?.permissions || {}).filter(([_, v]) => Boolean(v)).map(([k]) => k);
-      expect(activeAdminKeys.length).toBe(30);
+      expect(activeAdminKeys.length).toBe(32);
       expect(activeAdminKeys).toContain('cash_register_operate');
       expect(activeAdminKeys).toContain('cash_register_sangria');
       expect(activeAdminKeys).toContain('cash_register_close');
@@ -771,6 +771,8 @@ describe('Custom Services, Kanban & Financial Report Suite', () => {
       expect(activeAdminKeys).toContain('adjust_item_services');
       expect(activeAdminKeys).toContain('edit_entry');
       expect(activeAdminKeys).toContain('change_item_model');
+      expect(activeAdminKeys).toContain('view_pickup_reminders');
+      expect(activeAdminKeys).toContain('manage_pickup_reminders');
 
       const techGroup = groups.find(g => g.id === 'default-tech-group');
       const activeTechKeys = Object.entries(techGroup?.permissions || {}).filter(([_, v]) => Boolean(v)).map(([k]) => k);

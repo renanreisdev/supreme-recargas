@@ -415,11 +415,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       case 'catalog_manage':
       case 'allow_zero_value_delivery':
       case 'cash_register_view_expected':
+      case 'manage_pickup_reminders':
         return currentUser.role === 'ADMINISTRADOR';
 
       // Attendant & Admin permissions (Balcão de Atendimento)
       case 'create_entry':
       case 'view_entries':
+      case 'view_pickup_reminders':
       case 'register_delivery':
       case 'print_ticket':
       case 'view_customers':

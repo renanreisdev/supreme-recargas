@@ -108,10 +108,12 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
   const [triggerOnReady, setTriggerOnReady] = useState(true);
   const [triggerOnQualityReview, setTriggerOnQualityReview] = useState(true);
   const [triggerOnDelivered, setTriggerOnDelivered] = useState(false);
+  const [triggerOnPickupReminder, setTriggerOnPickupReminder] = useState(false);
   const [templateOrderOpened, setTemplateOrderOpened] = useState('agilos_os_aberta');
   const [templateOrderReady, setTemplateOrderReady] = useState('agilos_os_pronta');
   const [templateQualityReview, setTemplateQualityReview] = useState('agilos_aprovacao_qualidade');
   const [templateOrderDelivered, setTemplateOrderDelivered] = useState('agilos_os_entregue');
+  const [templatePickupReminder, setTemplatePickupReminder] = useState('agilos_lembrete_retirada');
   const [templateLanguage, setTemplateLanguage] = useState('pt_BR');
 
   // Test box & guide
@@ -131,10 +133,12 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
     setTriggerOnReady(cfg.trigger_on_ready);
     setTriggerOnQualityReview(cfg.trigger_on_quality_review);
     setTriggerOnDelivered(cfg.trigger_on_delivered);
+    setTriggerOnPickupReminder(Boolean(cfg.trigger_on_pickup_reminder));
     setTemplateOrderOpened(cfg.template_order_opened || 'agilos_os_aberta');
     setTemplateOrderReady(cfg.template_order_ready || 'agilos_os_pronta');
     setTemplateQualityReview(cfg.template_quality_review || 'agilos_aprovacao_qualidade');
     setTemplateOrderDelivered(cfg.template_order_delivered || 'agilos_os_entregue');
+    setTemplatePickupReminder(cfg.template_pickup_reminder || 'agilos_lembrete_retirada');
     setTemplateLanguage(cfg.template_language || 'pt_BR');
   };
 
@@ -178,7 +182,9 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
           messageTemplates.quality_review.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.quality_review,
         order_ready: messageTemplates.order_ready.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_ready,
         order_delivered:
-          messageTemplates.order_delivered.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_delivered
+          messageTemplates.order_delivered.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.order_delivered,
+        pickup_reminder:
+          messageTemplates.pickup_reminder.trim() || DEFAULT_WHATSAPP_MESSAGE_TEMPLATES.pickup_reminder
       };
       AppStore.updateSettings(currentCompany.id, {
         whatsapp_message_templates: payload
@@ -258,10 +264,12 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
         trigger_on_ready: triggerOnReady,
         trigger_on_quality_review: triggerOnQualityReview,
         trigger_on_delivered: triggerOnDelivered,
+        trigger_on_pickup_reminder: triggerOnPickupReminder,
         template_order_opened: templateOrderOpened.trim() || 'agilos_os_aberta',
         template_order_ready: templateOrderReady.trim() || 'agilos_os_pronta',
         template_quality_review: templateQualityReview.trim() || 'agilos_aprovacao_qualidade',
         template_order_delivered: templateOrderDelivered.trim() || 'agilos_os_entregue',
+        template_pickup_reminder: templatePickupReminder.trim() || 'agilos_lembrete_retirada',
         template_language: templateLanguage
       });
       applyConfigToState(saved);
@@ -836,6 +844,24 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
                         value={templateOrderDelivered}
                         onChange={e => setTemplateOrderDelivered(e.target.value)}
                         placeholder="agilos_os_entregue"
+                        className="h-8 text-xs font-mono rounded-lg"
+                      />
+                    </div>
+
+                    <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2 md:col-span-2">
+                      <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={triggerOnPickupReminder}
+                          onChange={e => setTriggerOnPickupReminder(e.target.checked)}
+                          className="w-4 h-4 rounded text-emerald-600"
+                        />
+                        <span>5. Lembrete de Retirada Pendente (conforme Régua de OS Não Retiradas)</span>
+                      </label>
+                      <Input
+                        value={templatePickupReminder}
+                        onChange={e => setTemplatePickupReminder(e.target.value)}
+                        placeholder="agilos_lembrete_retirada"
                         className="h-8 text-xs font-mono rounded-lg"
                       />
                     </div>
