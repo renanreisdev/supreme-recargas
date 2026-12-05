@@ -35,6 +35,13 @@ import {
   normalizeAccessibilityPrefs,
   applyAccessibilityToDocument
 } from '@/lib/accessibility';
+import {
+  UserUiPreferences,
+  SidebarMode,
+  ShortcutActionId,
+  TableColumnConfig,
+  normalizeUserUiPreferences
+} from '@/lib/user-ui-preferences';
 import { normalizeSingleSpaceText } from '@/lib/utils';
 import { 
   Profile, 
@@ -1543,6 +1550,7 @@ export const MOCK_COMPANY_SETTINGS: CompanySettings = {
   cash_register_policy: 'AUTO_OPEN',
   default_cash_register_float: 0,
   external_payment_mode: false,
+  require_nfce_on_external_delivery: false,
   sync_operation_mode: 'CLOUD_ONLY',
   lan_hub_url: '',
   lan_hub_token: '',
@@ -6153,6 +6161,7 @@ export class AppStore {
       surcharge_label?: string;
       is_zero_value?: boolean;
       external_payment_confirmed?: boolean;
+      nfce_number?: string;
     },
     performedByName?: string,
     performedById?: string
@@ -6165,6 +6174,18 @@ export class AppStore {
     const operatorId = performedById || order.opened_by;
     const operatorName = performedByName || 'Atendente';
     const deliveredAt = new Date().toISOString();
+    const cleanNfce = deliveryData.nfce_number?.trim() || undefined;
+    const tenantSettings = this.getSettings(order.tenant_id);
+
+    if (
+      deliveryData.external_payment_confirmed &&
+      !deliveryData.is_zero_value &&
+      tenantSettings.require_nfce_on_external_delivery &&
+      Number(order.total_amount || 0) > 0 &&
+      !cleanNfce
+    ) {
+      throw new Error('Informe o número da NFC-e para concluir a baixa desta OS.');
+    }
 
     const positivePayments = (!deliveryData.is_zero_value && !deliveryData.external_payment_confirmed && Array.isArray(deliveryData.payments))
       ? deliveryData.payments.filter(p => p.amount > 0)
@@ -6254,6 +6275,7 @@ export class AppStore {
       receiver_name: deliveryData.receiver_name,
       receiver_document: deliveryData.receiver_document,
       receiver_relation: deliveryData.receiver_relation || 'Próprio Cliente',
+      nfce_number: cleanNfce,
       notes: effectiveDeliveryNotes
     };
 
@@ -6339,7 +6361,7 @@ export class AppStore {
       action: 'ENTREGA_ORDEM_SERVICO',
       resource: 'service_orders',
       resource_id: orderId,
-      details: `Entregue OS nº ${order.order_number} para ${deliveryData.receiver_name}. Valor recebido: R$ ${totalPaidInCheckout.toFixed(2)}`
+      details: `Entregue OS nº ${order.order_number} para ${deliveryData.receiver_name}. Valor recebido: R$ ${totalPaidInCheckout.toFixed(2)}${cleanNfce ? ` | NFC-e #${cleanNfce}` : ''}`
     });
 
     return order;
@@ -6841,6 +6863,7 @@ export class AppStore {
       cash_register_policy: s.cash_register_policy || 'AUTO_OPEN',
       default_cash_register_float: s.default_cash_register_float ?? 0,
       external_payment_mode: s.external_payment_mode ?? false,
+      require_nfce_on_external_delivery: s.require_nfce_on_external_delivery ?? false,
       service_change_mode: s.service_change_mode || 'REPLACE',
       waive_verification_if_refilled: s.waive_verification_if_refilled ?? true,
       sync_operation_mode: s.sync_operation_mode || 'CLOUD_ONLY',
@@ -6970,6 +6993,7 @@ export class AppStore {
         cash_register_policy: updated.cash_register_policy || 'AUTO_OPEN',
         default_cash_register_float: updated.default_cash_register_float ?? 0,
         external_payment_mode: updated.external_payment_mode ?? false,
+        require_nfce_on_external_delivery: updated.require_nfce_on_external_delivery ?? false,
         service_change_mode: updated.service_change_mode || 'REPLACE',
         waive_verification_if_refilled: updated.waive_verification_if_refilled ?? true,
         sync_operation_mode: updated.sync_operation_mode || 'CLOUD_ONLY',
@@ -7065,6 +7089,9 @@ export class AppStore {
     }
     if (updates.external_payment_mode !== undefined && updates.external_payment_mode !== old.external_payment_mode) {
       diffs.push(`Modo Somente Operacional (recebimento em outro sistema): ${updates.external_payment_mode ? 'Ativado' : 'Desativado'}`);
+    }
+    if (updates.require_nfce_on_external_delivery !== undefined && Boolean(updates.require_nfce_on_external_delivery) !== Boolean(old.require_nfce_on_external_delivery)) {
+      diffs.push(`Obrigatoriedade de Nº NFC-e na baixa externa: ${updates.require_nfce_on_external_delivery ? 'Obrigatória' : 'Opcional'}`);
     }
     if (updates.service_change_mode !== undefined && updates.service_change_mode !== old.service_change_mode) {
       diffs.push(`Modo de troca de serviços na OS: ${updates.service_change_mode === 'KEEP_CANCELLED' ? 'Manter anterior Cancelado' : 'Substituir diretamente'}`);
@@ -7277,6 +7304,84 @@ export class AppStore {
     }
 
     applyAccessibilityToDocument(nextPrefs);
+    return nextPrefs;
+  }
+
+  private static getLocalUserUiStorageKey(tenantId: string, userId: string): string {
+    return `agilos_user_ui_v1:${tenantId}:${userId}`;
+  }
+
+  static getUserUiPreferences(tenantId: string, userId?: string): UserUiPreferences {
+    if (!userId) return normalizeUserUiPreferences(null);
+    const data = this.getStoreData();
+    const profile = (data.profiles || []).find((p: Profile) => p.id === userId && (!p.tenant_id || p.tenant_id === tenantId));
+    if (profile?.ui_preferences) {
+      return normalizeUserUiPreferences(profile.ui_preferences);
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(this.getLocalUserUiStorageKey(tenantId, userId));
+        if (raw) {
+          return normalizeUserUiPreferences(JSON.parse(raw));
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return normalizeUserUiPreferences(null);
+  }
+
+  static saveUserUiPreferences(
+    tenantId: string,
+    userId: string,
+    patch: {
+      sidebarMode?: SidebarMode;
+      shortcuts?: Partial<Record<ShortcutActionId, string>>;
+      tableColumns?: { entradas?: TableColumnConfig; dashboard?: TableColumnConfig };
+    }
+  ): UserUiPreferences {
+    const current = this.getUserUiPreferences(tenantId, userId);
+    const mergedRaw = {
+      sidebarMode: patch.sidebarMode ?? current.sidebarMode,
+      shortcuts: {
+        ...current.shortcuts,
+        ...(patch.shortcuts || {})
+      },
+      tableColumns: {
+        ...current.tableColumns,
+        ...(patch.tableColumns || {})
+      }
+    };
+    const nextPrefs = normalizeUserUiPreferences(mergedRaw);
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(this.getLocalUserUiStorageKey(tenantId, userId), JSON.stringify(nextPrefs));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const data = this.getStoreData();
+    const idx = (data.profiles || []).findIndex((p: Profile) => p.id === userId);
+    if (idx !== -1) {
+      data.profiles[idx] = {
+        ...data.profiles[idx],
+        ui_preferences: nextPrefs
+      };
+      this.saveStoreData(data);
+      this.enqueueOrExecuteMutation({
+        table: 'profiles',
+        action: 'UPDATE',
+        payload: { ui_preferences: nextPrefs },
+        matchField: 'id',
+        matchValue: userId,
+        tenant_id: tenantId
+      });
+    } else if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('supreme_store_updated', { detail: data }));
+    }
+
     return nextPrefs;
   }
 

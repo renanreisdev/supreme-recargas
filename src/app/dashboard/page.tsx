@@ -42,9 +42,24 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
+import { ColumnCustomizer, ColumnDefinition } from '@/components/ui/ColumnCustomizer';
+import { getOrderedVisibleColumnIds, normalizeTableColumnConfig } from '@/lib/user-ui-preferences';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
+
+const DASHBOARD_TABLE_COLUMNS: ColumnDefinition[] = [
+  { id: 'order_number', label: 'OS', locked: true },
+  { id: 'identifier', label: 'Identificador' },
+  { id: 'model', label: 'Modelo / Equipamento' },
+  { id: 'customer', label: 'Cliente' },
+  { id: 'opened_at', label: 'Abertura' },
+  { id: 'technician', label: 'Técnico' },
+  { id: 'status', label: 'Etapa Atual' },
+  { id: 'actions', label: 'Ação', locked: true }
+];
 
 export default function DashboardPage() {
   const { currentCompany, currentUser, hasPermission } = useAuth();
+  const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
   const [items, setItems] = useState<ServiceOrderItem[]>([]);
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
   const [workflowStates, setWorkflowStates] = useState<WorkflowState[]>([]);
@@ -351,6 +366,29 @@ export default function DashboardPage() {
                   <span>Padrão empresa</span>
                 </Button>
               )}
+              <ColumnCustomizer
+                columns={DASHBOARD_TABLE_COLUMNS}
+                config={uiPrefs.tableColumns.dashboard}
+                onChange={next =>
+                  saveUiPrefs({
+                    tableColumns: {
+                      ...uiPrefs.tableColumns,
+                      dashboard: next
+                    }
+                  })
+                }
+                onReset={() =>
+                  saveUiPrefs({
+                    tableColumns: {
+                      ...uiPrefs.tableColumns,
+                      dashboard: normalizeTableColumnConfig(
+                        null,
+                        DASHBOARD_TABLE_COLUMNS.map(c => c.id)
+                      )
+                    }
+                  })
+                }
+              />
             </div>
           </div>
 
@@ -419,90 +457,140 @@ export default function DashboardPage() {
         </div>
 
         {/* Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                <th className="py-3 px-4">OS</th>
-                <th className="py-3 px-4">Identificador</th>
-                <th className="py-3 px-4">Modelo / Equipamento</th>
-                <th className="py-3 px-4">Cliente</th>
-                <th className="py-3 px-4">Etapa Atual</th>
-                <th className="py-3 px-4 text-right">Ação</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
-              {filteredItems.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-400">
-                    Nenhum item na fila para o filtro selecionado.
-                  </td>
-                </tr>
-              ) : (
-                filteredItems.map(item => {
-                  const statusConfig = getStatusBadgeConfig(item.status);
-                  return (
-                    <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
-                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-600">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenOrderDetails(item)}
-                          className="hover:underline text-left cursor-pointer"
-                          title="Analisar OS completa"
-                        >
-                          {item.order_number}
-                        </button>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-800 dark:text-slate-200">
-                        {item.internal_identifier}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <div className="font-semibold text-slate-900 dark:text-white">{item.model?.name}</div>
-                        {item.order_notes?.trim() && (
-                          <div
-                            title={item.order_notes.trim()}
-                            className="text-[10.5px] text-amber-700 dark:text-amber-300 flex items-center gap-1 mt-0.5 max-w-xs truncate"
-                          >
-                            <StickyNote className="w-3 h-3 shrink-0" />
-                            <span className="truncate">Obs.: {item.order_notes.trim()}</span>
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400">
-                        {item.customer_name}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <Badge className={`${statusConfig.className} text-[10px] font-bold`}>
-                          {statusConfig.label}
-                        </Badge>
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => handleOpenOrderDetails(item)}
-                            className="h-7 text-xs rounded-lg px-2 gap-1"
-                            title="Analisar OS completa"
-                          >
-                            <Eye className="w-3 h-3" />
-                            <span>Analisar</span>
-                          </Button>
-                          <Link href="/bancada">
-                            <Button size="sm" variant="outline" className="h-7 text-xs rounded-lg px-2">
-                              Ver na Bancada <ChevronRight className="w-3 h-3 ml-1" />
-                            </Button>
-                          </Link>
-                        </div>
+        {(() => {
+          const visibleColIds = getOrderedVisibleColumnIds(
+            DASHBOARD_TABLE_COLUMNS.map(c => c.id),
+            uiPrefs.tableColumns.dashboard
+          );
+          const colLabelMap = new Map(DASHBOARD_TABLE_COLUMNS.map(c => [c.id, c.label]));
+
+          return (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    {visibleColIds.map(colId => (
+                      <th
+                        key={colId}
+                        className={`py-3 px-4 whitespace-nowrap ${colId === 'actions' ? 'text-right' : ''}`}
+                      >
+                        {colLabelMap.get(colId)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
+                  {filteredItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={visibleColIds.length} className="py-8 text-center text-slate-400">
+                        Nenhum item na fila para o filtro selecionado.
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                  ) : (
+                    filteredItems.map(item => {
+                      const statusConfig = getStatusBadgeConfig(item.status);
+                      const renderCell = (colId: string) => {
+                        switch (colId) {
+                          case 'order_number':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 font-mono font-bold text-emerald-600 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenOrderDetails(item)}
+                                  className="hover:underline text-left cursor-pointer"
+                                  title="Analisar OS completa"
+                                >
+                                  {item.order_number}
+                                </button>
+                              </td>
+                            );
+                          case 'identifier':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 font-mono font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                                {item.internal_identifier}
+                              </td>
+                            );
+                          case 'model':
+                            return (
+                              <td key={colId} className="py-3.5 px-4">
+                                <div className="font-semibold text-slate-900 dark:text-white">{item.model?.name}</div>
+                                {item.order_notes?.trim() && (
+                                  <div
+                                    title={item.order_notes.trim()}
+                                    className="text-[10.5px] text-amber-700 dark:text-amber-300 flex items-center gap-1 mt-0.5 max-w-xs truncate"
+                                  >
+                                    <StickyNote className="w-3 h-3 shrink-0" />
+                                    <span className="truncate">Obs.: {item.order_notes.trim()}</span>
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          case 'customer':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-slate-600 dark:text-slate-400">
+                                {item.customer_name}
+                              </td>
+                            );
+                          case 'opened_at':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-slate-500 text-[11px] whitespace-nowrap">
+                                {formatDateTime(item.received_at || item.created_at)}
+                              </td>
+                            );
+                          case 'technician':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                {item.assigned_technician_name || <span className="text-slate-400">—</span>}
+                              </td>
+                            );
+                          case 'status':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 whitespace-nowrap">
+                                <Badge className={`${statusConfig.className} text-[10px] font-bold`}>
+                                  {statusConfig.label}
+                                </Badge>
+                              </td>
+                            );
+                          case 'actions':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleOpenOrderDetails(item)}
+                                    className="h-7 text-xs rounded-lg px-2 gap-1"
+                                    title="Analisar OS completa"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    <span>Analisar</span>
+                                  </Button>
+                                  <Link href="/bancada">
+                                    <Button size="sm" variant="outline" className="h-7 text-xs rounded-lg px-2">
+                                      Ver na Bancada <ChevronRight className="w-3 h-3 ml-1" />
+                                    </Button>
+                                  </Link>
+                                </div>
+                              </td>
+                            );
+                          default:
+                            return null;
+                        }
+                      };
+
+                      return (
+                        <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                          {visibleColIds.map(renderCell)}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
       </Card>
 
       <OrderDetailsModal

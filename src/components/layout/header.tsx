@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle, X, ArrowRight, Eye, RotateCcw } from 'lucide-react';
+import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle, X, ArrowRight, Eye, RotateCcw, Keyboard, PanelLeftOpen } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useTheme } from '@/lib/theme-context';
@@ -11,6 +11,9 @@ import {
   FONT_SCALE_PRESETS,
   UserAccessibilityPreferences
 } from '@/lib/accessibility';
+import { SidebarMode, formatShortcutForDisplay } from '@/lib/user-ui-preferences';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
+import { KeyboardShortcutsModal } from '@/components/layout/KeyboardShortcutsModal';
 import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -25,16 +28,24 @@ import {
 
 interface HeaderProps {
   onToggleMobileMenu?: () => void;
+  sidebarMode?: SidebarMode;
+  onChangeSidebarMode?: (mode: SidebarMode) => void;
 }
 
-export function Header({ onToggleMobileMenu }: HeaderProps) {
+export function Header({
+  onToggleMobileMenu,
+  sidebarMode = 'EXPANDED',
+  onChangeSidebarMode
+}: HeaderProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [storeRevision, setStoreRevision] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncState, setSyncState] = useState(() => AppStore.getSyncStatus());
   const [showA11yPopover, setShowA11yPopover] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [a11yPrefs, setA11yPrefs] = useState<UserAccessibilityPreferences>(DEFAULT_ACCESSIBILITY_PREFS);
+  const { uiPrefs } = useUserUiPreferences();
   const searchBoxRef = useRef<HTMLFormElement | null>(null);
   const a11yBoxRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
@@ -177,16 +188,42 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
 
   return (
     <header className="h-16 bg-white/95 dark:bg-[#0c1222]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-3 sm:px-6 flex items-center justify-between sticky top-0 z-20 shadow-xs gap-3 print:hidden transition-colors duration-150">
-      {/* Mobile Hamburger Menu & Logo (Visible only on < lg) */}
-      <div className="flex items-center gap-2 lg:hidden">
+      {/* Mobile Hamburger Menu & Desktop Hidden-Sidebar Trigger */}
+      <div className={sidebarMode === 'HIDDEN' ? 'flex items-center gap-2' : 'flex items-center gap-2 lg:hidden'}>
         <button
           type="button"
           onClick={onToggleMobileMenu}
-          className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shadow-xs"
-          title="Abrir Menu Lateral"
+          className={
+            sidebarMode === 'HIDDEN'
+              ? 'h-9 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700/80 flex items-center gap-2 transition-colors shadow-xs'
+              : 'w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center transition-colors shadow-xs'
+          }
+          title={`Abrir Menu Lateral (Atalho: ${formatShortcutForDisplay(uiPrefs.shortcuts.toggle_sidebar)})`}
         >
-          <Menu className="w-5 h-5" />
+          <Menu className="w-4 h-4 shrink-0" />
+          {sidebarMode === 'HIDDEN' && (
+            <>
+              <span className="text-xs font-bold hidden sm:inline">Menu</span>
+              {uiPrefs.shortcuts.toggle_sidebar && (
+                <kbd className="hidden md:inline-block px-1.5 py-0.2 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold text-slate-500 dark:text-slate-300">
+                  {formatShortcutForDisplay(uiPrefs.shortcuts.toggle_sidebar)}
+                </kbd>
+              )}
+            </>
+          )}
         </button>
+
+        {sidebarMode === 'HIDDEN' && onChangeSidebarMode && (
+          <button
+            type="button"
+            onClick={() => onChangeSidebarMode('COMPACT')}
+            className="hidden lg:inline-flex items-center gap-1 h-9 px-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 hover:border-emerald-500 text-slate-600 dark:text-slate-300 text-xs font-semibold shadow-xs transition-colors"
+            title="Fixar barra compacta de ícones à esquerda"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5 text-emerald-600" />
+            <span className="hidden xl:inline">Barra de Ícones</span>
+          </button>
+        )}
 
         <div className="flex items-center gap-1.5 sm:hidden">
           <BrandIcon className="w-8 h-8" />
@@ -194,7 +231,7 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
       </div>
 
       {/* Global Omnibar Search */}
-      <form ref={searchBoxRef} onSubmit={handleSearch} className="relative flex-1 max-w-[220px] sm:max-w-xs md:max-w-md">
+      <form ref={searchBoxRef} onSubmit={handleSearch} data-ignore-save-shortcut="true" className="relative flex-1 max-w-[220px] sm:max-w-xs md:max-w-md">
         <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
         <input
           type="text"
@@ -288,6 +325,19 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
 
       {/* Header Actions */}
       <div className="flex items-center gap-2 sm:gap-3">
+        {/* Per-User Custom Keyboard Shortcuts Trigger */}
+        {currentUser?.id && currentCompany?.id && (
+          <button
+            type="button"
+            onClick={() => setShowShortcutsModal(true)}
+            className="h-9 px-2.5 rounded-xl border bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700/80 flex items-center gap-1.5 text-xs font-bold transition-all shadow-xs"
+            title="Personalizar atalhos de teclado do meu usuário"
+          >
+            <Keyboard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden xl:inline">Atalhos</span>
+          </button>
+        )}
+
         {/* Per-User Accessibility (Font Zoom & High Legibility) */}
         {currentUser?.id && currentCompany?.id && (
           <div ref={a11yBoxRef} className="relative">
@@ -589,6 +639,11 @@ export function Header({ onToggleMobileMenu }: HeaderProps) {
           </div>
         )}
       </div>
+
+      <KeyboardShortcutsModal
+        isOpen={showShortcutsModal}
+        onClose={() => setShowShortcutsModal(false)}
+      />
     </header>
   );
 }

@@ -29,8 +29,12 @@ import {
   Smartphone,
   Banknote,
   Mail,
-  Lock
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  EyeOff
 } from 'lucide-react';
+import { SidebarMode } from '@/lib/user-ui-preferences';
 import { useAuth, getBrowserDeviceDescription } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { cn, getRoleBadgeConfig } from '@/lib/utils';
@@ -57,12 +61,20 @@ interface NavSection {
 interface SidebarProps {
   mobileOpen?: boolean;
   onMobileClose?: () => void;
+  sidebarMode?: SidebarMode;
+  onChangeSidebarMode?: (mode: SidebarMode) => void;
 }
 
-export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
+export function Sidebar({
+  mobileOpen = false,
+  onMobileClose,
+  sidebarMode = 'EXPANDED',
+  onChangeSidebarMode
+}: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { currentUser, currentCompany, logout, changePassword, updateMyInactivityTimeout, hasPermission, impersonatedTenantId, impersonateCompany } = useAuth();
+  const [hoveredCompactItem, setHoveredCompactItem] = useState<{ title: string; badge?: string; top: number } | null>(null);
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [accountTab, setAccountTab] = useState<'timeout' | 'password'>('timeout');
   const [myTimeout, setMyTimeout] = useState<number>(0);
@@ -323,197 +335,345 @@ export function Sidebar({ mobileOpen = false, onMobileClose }: SidebarProps) {
     }
   ];
 
-  const renderSidebarContent = (isMobile = false) => (
-    <div className="flex flex-col h-full bg-white dark:bg-[#0c1222] text-slate-800 dark:text-slate-100 select-none font-sans border-r border-slate-200/80 dark:border-slate-800/80 transition-colors duration-150">
-      {/* Brand Header */}
-      <div className="p-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/40">
-        <Link href="/dashboard" className="flex items-center gap-3 group">
-          <BrandIcon className="w-10 h-10 shrink-0 transition-transform group-hover:scale-105" />
-          <div>
-            <div className="flex items-center gap-1.5">
-              <h1 className="font-extrabold text-base tracking-tight text-slate-900 dark:text-white">
-                Agil <span className="text-emerald-600 dark:text-emerald-400">OS</span>
-              </h1>
-              <span className="text-[9px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 font-mono">
-                PRO
-              </span>
-            </div>
-            <p className="text-[10px] text-slate-400 font-medium tracking-tight">Gestão Operacional de Assistência</p>
-          </div>
-        </Link>
+  const renderSidebarContent = (isDrawer = false) => {
+    const isCompact = !isDrawer && sidebarMode === 'COMPACT';
 
-        {isMobile && (
-          <button
-            onClick={onMobileClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        )}
-      </div>
-
-      {/* Tenant Indicator Card */}
-      <div className="p-3 border-b border-slate-200/60 dark:border-slate-800/60 bg-slate-50/30 dark:bg-slate-950/20 space-y-2">
-        {isSupportMode && (
-          <button
-            type="button"
-            onClick={() => {
-              impersonateCompany(null);
-              if (isMobile && onMobileClose) onMobileClose();
-              router.push('/super-admin');
-            }}
-            className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[11px] flex items-center justify-center gap-1.5 shadow-sm transition-colors"
-          >
-            <Crown className="w-3.5 h-3.5" />
-            <span>Sair do Modo Suporte</span>
-          </button>
-        )}
-        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shadow-xs">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-sm shadow-emerald-500/50" />
-              <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Unidade Ativa</p>
-            </div>
-            <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate block mt-0.5" title={currentCompany.trade_name}>
-              {currentCompany.trade_name}
-            </span>
-            {companyLimits && (
-              <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 truncate block mt-0.5" title={companyLimits.plan.name}>
-                {companyLimits.plan.name}
-              </span>
+    return (
+      <div className="flex flex-col h-full bg-white dark:bg-[#0c1222] text-slate-800 dark:text-slate-100 select-none font-sans border-r border-slate-200/80 dark:border-slate-800/80 transition-colors duration-150">
+        {/* Brand Header */}
+        <div
+          className={cn(
+            'border-b border-slate-200/80 dark:border-slate-800/80 flex items-center bg-slate-50/50 dark:bg-slate-950/40',
+            isCompact ? 'p-2.5 flex-col gap-2 justify-center' : 'p-4 justify-between gap-2'
+          )}
+        >
+          <Link href="/dashboard" className="flex items-center gap-3 group min-w-0">
+            <BrandIcon className={cn('shrink-0 transition-transform group-hover:scale-105', isCompact ? 'w-9 h-9' : 'w-10 h-10')} />
+            {!isCompact && (
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h1 className="font-extrabold text-base tracking-tight text-slate-900 dark:text-white">
+                    Agil <span className="text-emerald-600 dark:text-emerald-400">OS</span>
+                  </h1>
+                  <span className="text-[9px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 font-mono">
+                    PRO
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-400 font-medium tracking-tight truncate">Gestão Operacional de Assistência</p>
+              </div>
             )}
-          </div>
-          {companyLimits ? (
-            <Badge
-              variant="outline"
-              className={`text-[9px] font-mono px-1.5 py-0.5 shrink-0 ${
-                !companyLimits.canAddUser
-                  ? 'border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300'
-              }`}
-              title={`${companyLimits.usedUsers} de ${companyLimits.maxUsers} usuários ativos no plano`}
-            >
-              {companyLimits.usedUsers}/{companyLimits.maxUsers} usu.
-            </Badge>
-          ) : (
-            <Badge variant="outline" className="text-[9px] font-mono border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 px-1.5 py-0 shrink-0">
-              Multissegmento
-            </Badge>
+          </Link>
+
+          {!isDrawer && onChangeSidebarMode && (
+            <div className={cn('flex items-center gap-1 shrink-0', isCompact && 'w-full justify-center')}>
+              <button
+                type="button"
+                onClick={() => {
+                  setHoveredCompactItem(null);
+                  onChangeSidebarMode(isCompact ? 'EXPANDED' : 'COMPACT');
+                }}
+                className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                title={isCompact ? 'Expandir menu lateral' : 'Minimizar para barra compacta de ícones (68px)'}
+              >
+                {isCompact ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+              </button>
+              {!isCompact && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHoveredCompactItem(null);
+                    onChangeSidebarMode('HIDDEN');
+                  }}
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                  title="Ocultar menu completamente (largura total com botão Menu)"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {isDrawer && (
+            <div className="flex items-center gap-1 shrink-0">
+              {sidebarMode === 'HIDDEN' && onChangeSidebarMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onChangeSidebarMode('COMPACT')}
+                    className="p-1.5 rounded-xl text-slate-500 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors hidden lg:inline-flex"
+                    title="Fixar modo compacto (68px)"
+                  >
+                    <PanelLeftOpen className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeSidebarMode('EXPANDED')}
+                    className="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors hidden lg:inline-flex"
+                    title="Fixar menu expandido"
+                  >
+                    Fixar
+                  </button>
+                </>
+              )}
+              <button
+                onClick={onMobileClose}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                title="Fechar menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           )}
         </div>
-      </div>
 
-      {/* Navigation Items grouped by section */}
-      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4 scrollbar-thin">
-        {navSections.map((section) => {
-          const visibleItems = section.items.filter(i => i.show);
-          if (visibleItems.length === 0) return null;
-
-          return (
-            <div key={section.label} className="space-y-1">
-              <div className="px-2.5 pb-1 flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  {section.label}
-                </span>
-              </div>
-
-              {visibleItems.map((item) => {
-                const isActive = pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(`${item.href}/`));
-                const Icon = item.icon;
-
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={() => {
-                      if (isMobile && onMobileClose) onMobileClose();
-                    }}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition-all group relative",
-                      isActive
-                        ? "bg-emerald-600 text-white shadow-xs font-bold"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white",
-                      item.highlight && !isActive && "bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/50 font-bold shadow-xs"
-                    )}
-                  >
-                    <Icon className={cn(
-                      "w-4 h-4 shrink-0 transition-transform group-hover:scale-105",
-                      isActive ? "text-white" : item.highlight ? "text-emerald-600 dark:text-emerald-400" : "text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200"
-                    )} />
-                    <span className="truncate flex-1">{item.title}</span>
-                    
-                    {item.badge && (
-                      <span className="ml-auto text-[9px] bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 px-1.5 py-0.2 rounded-full border border-amber-200 dark:border-amber-500/30 font-bold">
-                        {item.badge}
-                      </span>
-                    )}
-
-                    {isActive && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-white ml-auto shrink-0 shadow-xs" />
-                    )}
-                  </Link>
-                );
-              })}
-            </div>
-          );
-        })}
-      </nav>
-
-      {/* Footer Profile & Logout Controls */}
-      <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/60">
-        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800/80 mb-2 flex items-center justify-between gap-2 shadow-xs">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center font-extrabold text-xs shrink-0">
-              {currentUser.full_name ? currentUser.full_name.charAt(0).toUpperCase() : 'U'}
-            </div>
-            <div className="truncate min-w-0">
-              <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate leading-tight">{currentUser.full_name}</p>
-              <Badge className={cn("text-[9px] px-1.5 py-0 font-semibold mt-0.5", roleConfig.className)}>
-                {roleConfig.label}
-              </Badge>
+        {/* Tenant Indicator Card */}
+        {isCompact ? (
+          <div className="py-2.5 px-2 border-b border-slate-200/60 dark:border-slate-800/60 flex flex-col items-center gap-1.5 bg-slate-50/30 dark:bg-slate-950/20">
+            <div
+              className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center font-extrabold text-xs text-emerald-600 dark:text-emerald-400 relative shadow-2xs"
+              title={`Unidade Ativa: ${currentCompany.trade_name}`}
+            >
+              {currentCompany.trade_name?.charAt(0)?.toUpperCase() || 'A'}
+              <span className="w-2 h-2 rounded-full bg-emerald-500 absolute -top-0.5 -right-0.5 ring-2 ring-white dark:ring-[#0c1222]" />
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="p-3 border-b border-slate-200/60 dark:border-slate-800/60 bg-slate-50/30 dark:bg-slate-950/20 space-y-2">
+            {isSupportMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  impersonateCompany(null);
+                  if (isDrawer && onMobileClose) onMobileClose();
+                  router.push('/super-admin');
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[11px] flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                <span>Sair do Modo Suporte</span>
+              </button>
+            )}
+            <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shadow-xs">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shadow-sm shadow-emerald-500/50" />
+                  <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Unidade Ativa</p>
+                </div>
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate block mt-0.5" title={currentCompany.trade_name}>
+                  {currentCompany.trade_name}
+                </span>
+                {companyLimits && (
+                  <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 truncate block mt-0.5" title={companyLimits.plan.name}>
+                    {companyLimits.plan.name}
+                  </span>
+                )}
+              </div>
+              {companyLimits ? (
+                <Badge
+                  variant="outline"
+                  className={`text-[9px] font-mono px-1.5 py-0.5 shrink-0 ${
+                    !companyLimits.canAddUser
+                      ? 'border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300'
+                  }`}
+                  title={`${companyLimits.usedUsers} de ${companyLimits.maxUsers} usuários ativos no plano`}
+                >
+                  {companyLimits.usedUsers}/{companyLimits.maxUsers} usu.
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="text-[9px] font-mono border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 px-1.5 py-0 shrink-0">
+                  Multissegmento
+                </Badge>
+              )}
+            </div>
+          </div>
+        )}
 
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => handleOpenAccountModal('timeout')}
-            className="flex-1 flex items-center justify-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 transition-all font-medium shadow-xs"
-            title="Configurar Auto-Logout e Segurança"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span className="text-[11px]">Segurança</span>
-          </button>
+        {/* Navigation Items grouped by section */}
+        <nav className={cn('flex-1 overflow-y-auto scrollbar-thin', isCompact ? 'px-2 py-2.5 space-y-2' : 'px-3 py-3 space-y-4')}>
+          {navSections.map((section) => {
+            const visibleItems = section.items.filter(i => i.show);
+            if (visibleItems.length === 0) return null;
 
-          <button
-            type="button"
-            onClick={() => logout()}
-            className="flex-1 flex items-center justify-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-300 hover:text-rose-700 dark:hover:text-white hover:bg-rose-50 dark:hover:bg-rose-950/70 px-2 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/40 transition-all shadow-xs"
-            title="Sair do Sistema e Encerrar Sessão"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="text-[11px]">Sair</span>
-          </button>
-        </div>
+            return (
+              <div key={section.label} className={cn('space-y-1', isCompact && 'pt-1 border-t border-slate-100 dark:border-slate-800/70 first:border-t-0 first:pt-0')}>
+                {!isCompact && (
+                  <div className="px-2.5 pb-1 flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      {section.label}
+                    </span>
+                  </div>
+                )}
+
+                {visibleItems.map((item) => {
+                  const isActive = pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(`${item.href}/`));
+                  const Icon = item.icon;
+                  const compactBadgeShort = item.badge ? String(item.badge).split(' ')[0] : undefined;
+
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => {
+                        if (isDrawer && onMobileClose) onMobileClose();
+                      }}
+                      onMouseEnter={e => {
+                        if (!isCompact) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setHoveredCompactItem({
+                          title: item.title,
+                          badge: item.badge,
+                          top: rect.top + rect.height / 2
+                        });
+                      }}
+                      onMouseLeave={() => {
+                        if (isCompact) setHoveredCompactItem(null);
+                      }}
+                      title={isCompact ? `${item.title}${item.badge ? ` (${item.badge})` : ''}` : undefined}
+                      className={cn(
+                        'flex items-center rounded-xl text-xs font-semibold transition-all group relative',
+                        isCompact ? 'justify-center w-11 h-10 mx-auto px-0' : 'gap-3 px-3 py-2',
+                        isActive
+                          ? 'bg-emerald-600 text-white shadow-xs font-bold'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white',
+                        item.highlight && !isActive && 'bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/50 font-bold shadow-xs'
+                      )}
+                    >
+                      <Icon className={cn(
+                        'shrink-0 transition-transform group-hover:scale-105',
+                        isCompact ? 'w-[18px] h-[18px]' : 'w-4 h-4',
+                        isActive ? 'text-white' : item.highlight ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200'
+                      )} />
+                      {!isCompact && <span className="truncate flex-1">{item.title}</span>}
+
+                      {!isCompact && item.badge && (
+                        <span className="ml-auto text-[9px] bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 px-1.5 py-0.2 rounded-full border border-amber-200 dark:border-amber-500/30 font-bold">
+                          {item.badge}
+                        </span>
+                      )}
+
+                      {isCompact && compactBadgeShort && (
+                        <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-[#0c1222]">
+                          {compactBadgeShort}
+                        </span>
+                      )}
+
+                      {!isCompact && isActive && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-white ml-auto shrink-0 shadow-xs" />
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </nav>
+
+        {/* Footer Profile & Logout Controls */}
+        {isCompact ? (
+          <div className="p-2 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/60 flex flex-col items-center gap-1.5">
+            <div
+              className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center font-extrabold text-xs"
+              title={`${currentUser.full_name} (${roleConfig.label})`}
+            >
+              {currentUser.full_name ? currentUser.full_name.charAt(0).toUpperCase() : 'U'}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleOpenAccountModal('timeout')}
+              className="w-9 h-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+              title="Segurança & Auto-Logout"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            </button>
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="w-9 h-8 rounded-lg flex items-center justify-center text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors"
+              title="Sair do Sistema"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/60">
+            <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800/80 mb-2 flex items-center justify-between gap-2 shadow-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center font-extrabold text-xs shrink-0">
+                  {currentUser.full_name ? currentUser.full_name.charAt(0).toUpperCase() : 'U'}
+                </div>
+                <div className="truncate min-w-0">
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate leading-tight">{currentUser.full_name}</p>
+                  <Badge className={cn("text-[9px] px-1.5 py-0 font-semibold mt-0.5", roleConfig.className)}>
+                    {roleConfig.label}
+                  </Badge>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => handleOpenAccountModal('timeout')}
+                className="flex-1 flex items-center justify-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 transition-all font-medium shadow-xs"
+                title="Configurar Auto-Logout e Segurança"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="text-[11px]">Segurança</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => logout()}
+                className="flex-1 flex items-center justify-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-300 hover:text-rose-700 dark:hover:text-white hover:bg-rose-50 dark:hover:bg-rose-950/70 px-2 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/40 transition-all shadow-xs"
+                title="Sair do Sistema e Encerrar Sessão"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="text-[11px]">Sair</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <>
-      {/* Desktop Sticky Sidebar */}
-      <aside className="hidden lg:flex flex-col w-64 h-screen sticky top-0 border-r border-slate-800 shadow-2xl z-30 shrink-0 print:hidden">
-        {renderSidebarContent(false)}
-      </aside>
+      {/* Desktop Sticky Sidebar (EXPANDED 256px or COMPACT 68px; hidden when mode === 'HIDDEN') */}
+      {sidebarMode !== 'HIDDEN' && (
+        <aside
+          className={cn(
+            'hidden lg:flex flex-col h-screen sticky top-0 border-r border-slate-800 shadow-2xl z-30 shrink-0 transition-[width] duration-150 print:hidden',
+            sidebarMode === 'COMPACT' ? 'w-[68px]' : 'w-64'
+          )}
+        >
+          {renderSidebarContent(false)}
+        </aside>
+      )}
 
-      {/* Mobile Slide-Over Drawer with Backdrop */}
+      {/* Floating Tooltip for Compact Icon Rail */}
+      {sidebarMode === 'COMPACT' && hoveredCompactItem && (
+        <div
+          style={{ top: hoveredCompactItem.top, left: 76 }}
+          className="hidden lg:flex fixed -translate-y-1/2 z-50 pointer-events-none items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-bold shadow-xl border border-slate-700 whitespace-nowrap"
+        >
+          <span>{hoveredCompactItem.title}</span>
+          {hoveredCompactItem.badge && (
+            <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+              {hoveredCompactItem.badge}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Slide-Over Drawer (Mobile on < lg, or ANY viewport when sidebarMode === 'HIDDEN') */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex print:hidden">
+        <div className="fixed inset-0 z-50 flex print:hidden">
           {/* Backdrop */}
-          <div 
+          <div
             className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200"
-            onClick={onMobileClose} 
+            onClick={onMobileClose}
           />
 
           {/* Drawer Sidebar */}

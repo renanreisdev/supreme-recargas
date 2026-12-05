@@ -701,6 +701,14 @@ export function OrderDetailsModal({
                     {order.delivery_info.receiver_document && (
                       <div>Documento: {order.delivery_info.receiver_document}</div>
                     )}
+                    {order.delivery_info.nfce_number && (
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        <span className="font-semibold">NFC-e:</span>
+                        <Badge className="bg-sky-100 text-sky-800 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800 font-mono text-[10px]">
+                          #{order.delivery_info.nfce_number}
+                        </Badge>
+                      </div>
+                    )}
                     <div>
                       Entregue por: {order.delivery_info.delivered_by_name || 'Atendente'} em{' '}
                       {formatDateTime(order.delivery_info.delivered_at)}

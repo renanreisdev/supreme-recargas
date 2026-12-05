@@ -58,6 +58,11 @@ import {
   unlockKanbanAudioContext
 } from '@/lib/kanban-alerts';
 import {
+  formatShortcutForDisplay,
+  matchesShortcutEvent
+} from '@/lib/user-ui-preferences';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
+import {
   ServiceOrderItem,
   WorkflowState,
   CompanySettings,
@@ -230,6 +235,8 @@ export default function TechnicianWorkbenchPage() {
   const knownOrderIdsRef = useRef<Set<string> | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const techFormRef = useRef<HTMLFormElement | null>(null);
+  const statusSelectRef = useRef<HTMLSelectElement | null>(null);
+  const { uiPrefs } = useUserUiPreferences();
 
   const canEditTech = hasPermission('update_tech_status') || hasPermission('technical_update') || currentUser?.role === 'ADMINISTRADOR';
   const canManageKanban = hasPermission('customize_kanban') || currentUser?.role === 'ADMINISTRADOR';
@@ -378,6 +385,7 @@ export default function TechnicianWorkbenchPage() {
     const activeVerdicts = resolveVerdictsForItem(selectedItem);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toUpperCase() || '';
       const isTypingTarget =
@@ -385,6 +393,84 @@ export default function TechnicianWorkbenchPage() {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         Boolean(target?.isContentEditable);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (lightboxPhotoUrl) {
+          setLightboxPhotoUrl(null);
+        } else {
+          setSelectedItem(null);
+        }
+        return;
+      }
+
+      if (isReadOnly) return;
+
+      if (matchesShortcutEvent(e, uiPrefs.shortcuts.global_save)) {
+        e.preventDefault();
+        techFormRef.current?.requestSubmit();
+        return;
+      }
+
+      if (matchesShortcutEvent(e, uiPrefs.shortcuts.kanban_status_focus)) {
+        e.preventDefault();
+        statusSelectRef.current?.focus();
+        return;
+      }
+
+      if (workflowStates.length > 0 && matchesShortcutEvent(e, uiPrefs.shortcuts.kanban_status_next)) {
+        e.preventDefault();
+        const currIdx = workflowStates.findIndex(st => st.code === targetStatus);
+        const nextIdx = currIdx === -1 ? 0 : (currIdx + 1) % workflowStates.length;
+        const nextState = workflowStates[nextIdx];
+        if (nextState) {
+          setTargetStatus(nextState.code);
+          toast.info(`Situação: ${nextState.name}`);
+        }
+        return;
+      }
+
+      if (workflowStates.length > 0 && matchesShortcutEvent(e, uiPrefs.shortcuts.kanban_status_prev)) {
+        e.preventDefault();
+        const currIdx = workflowStates.findIndex(st => st.code === targetStatus);
+        const prevIdx =
+          currIdx === -1
+            ? workflowStates.length - 1
+            : (currIdx - 1 + workflowStates.length) % workflowStates.length;
+        const prevState = workflowStates[prevIdx];
+        if (prevState) {
+          setTargetStatus(prevState.code);
+          toast.info(`Situação: ${prevState.name}`);
+        }
+        return;
+      }
+
+      if (activeVerdicts.length > 0 && matchesShortcutEvent(e, uiPrefs.shortcuts.kanban_verdict_next)) {
+        e.preventDefault();
+        const currIdx = activeVerdicts.findIndex(v => v.label === resultCode);
+        const nextIdx = currIdx === -1 ? 0 : (currIdx + 1) % activeVerdicts.length;
+        const chosen = activeVerdicts[nextIdx];
+        if (chosen) {
+          setResultCode(chosen.label);
+          toast.info(`Parecer [${nextIdx + 1}]: ${chosen.label}${chosen.waive_charge ? ' (R$ 0,00)' : ''}`);
+        }
+        return;
+      }
+
+      if (activeVerdicts.length > 0 && matchesShortcutEvent(e, uiPrefs.shortcuts.kanban_verdict_prev)) {
+        e.preventDefault();
+        const currIdx = activeVerdicts.findIndex(v => v.label === resultCode);
+        const prevIdx =
+          currIdx === -1
+            ? activeVerdicts.length - 1
+            : (currIdx - 1 + activeVerdicts.length) % activeVerdicts.length;
+        const chosen = activeVerdicts[prevIdx];
+        if (chosen) {
+          setResultCode(chosen.label);
+          toast.info(`Parecer [${prevIdx + 1}]: ${chosen.label}${chosen.waive_charge ? ' (R$ 0,00)' : ''}`);
+        }
+        return;
+      }
 
       const action = resolveVerdictKeyboardShortcut({
         key: e.key,
@@ -398,51 +484,29 @@ export default function TechnicianWorkbenchPage() {
 
       if (!action) return;
 
-      if (action.type === 'CLOSE') {
-        e.preventDefault();
-        if (lightboxPhotoUrl) {
-          setLightboxPhotoUrl(null);
-        } else {
-          setSelectedItem(null);
-        }
-        return;
-      }
-
-      if (isReadOnly) return;
-
-      if (action.type === 'SAVE') {
-        e.preventDefault();
-        techFormRef.current?.requestSubmit();
-        return;
-      }
-
       if (action.type === 'SELECT_INDEX') {
         const chosen = activeVerdicts[action.index];
         if (!chosen) return;
         e.preventDefault();
         setResultCode(chosen.label);
         toast.info(`Parecer [${action.index + 1}]: ${chosen.label}${chosen.waive_charge ? ' (R$ 0,00)' : ''}`);
-        return;
-      }
-
-      if (action.type === 'CYCLE' && activeVerdicts.length > 0) {
-        e.preventDefault();
-        const currIdx = activeVerdicts.findIndex(v => v.label === resultCode);
-        const nextIdx =
-          currIdx === -1
-            ? 0
-            : (currIdx + action.delta + activeVerdicts.length) % activeVerdicts.length;
-        const chosen = activeVerdicts[nextIdx];
-        if (chosen) {
-          setResultCode(chosen.label);
-          toast.info(`Parecer [${nextIdx + 1}]: ${chosen.label}${chosen.waive_charge ? ' (R$ 0,00)' : ''}`);
-        }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedItem, dialogModal, lightboxPhotoUrl, resultCode, categories, currentUser?.id, canEditOtherTechOrder]);
+  }, [
+    selectedItem,
+    dialogModal,
+    lightboxPhotoUrl,
+    resultCode,
+    targetStatus,
+    workflowStates,
+    categories,
+    currentUser?.id,
+    canEditOtherTechOrder,
+    uiPrefs.shortcuts
+  ]);
 
   if (!currentUser) return null;
 
@@ -1544,10 +1608,24 @@ export default function TechnicianWorkbenchPage() {
                 {/* Target Status & Responsible Technician Selects */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                      Mover para Situação / Etapa:
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        Mover para Situação / Etapa:
+                      </label>
+                      {!isReadOnlyMode && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400"
+                          title={`Focar: ${formatShortcutForDisplay(uiPrefs.shortcuts.kanban_status_focus)} | Voltar/Avançar: ${formatShortcutForDisplay(uiPrefs.shortcuts.kanban_status_prev)} / ${formatShortcutForDisplay(uiPrefs.shortcuts.kanban_status_next)}`}
+                        >
+                          <Keyboard className="w-3 h-3 text-emerald-600" />
+                          <span>
+                            {formatShortcutForDisplay(uiPrefs.shortcuts.kanban_status_prev)} / {formatShortcutForDisplay(uiPrefs.shortcuts.kanban_status_next)} ({formatShortcutForDisplay(uiPrefs.shortcuts.kanban_status_focus)})
+                          </span>
+                        </span>
+                      )}
+                    </div>
                     <Select
+                      ref={statusSelectRef}
                       value={targetStatus}
                       onChange={e => setTargetStatus(e.target.value)}
                       disabled={isReadOnlyMode}
@@ -1701,7 +1779,7 @@ export default function TechnicianWorkbenchPage() {
                         {!isReadOnlyMode && (
                           <span
                             className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400"
-                            title="Teclas 1 a 9 (ou Alt+1 a Alt+9 enquanto digita), Alt+↑/↓ para alternar e Ctrl+Enter para salvar"
+                            title={`Teclas 1 a 9 (ou Alt+1 a Alt+9 enquanto digita), ${formatShortcutForDisplay(uiPrefs.shortcuts.kanban_verdict_prev)}/${formatShortcutForDisplay(uiPrefs.shortcuts.kanban_verdict_next)} para alternar e ${formatShortcutForDisplay(uiPrefs.shortcuts.global_save)} para salvar`}
                           >
                             <Keyboard className="w-3 h-3 text-emerald-600" />
                             <span>1–9 / Alt+1–9</span>
@@ -1776,7 +1854,7 @@ export default function TechnicianWorkbenchPage() {
                         );
                       })}
                       <span className="text-[10px] text-slate-400 ml-auto hidden sm:inline">
-                        Alt+↑/↓ alterna • Ctrl+Enter salva
+                        {formatShortcutForDisplay(uiPrefs.shortcuts.kanban_verdict_prev)}/{formatShortcutForDisplay(uiPrefs.shortcuts.kanban_verdict_next)} alterna • {formatShortcutForDisplay(uiPrefs.shortcuts.global_save)} salva
                       </span>
                     </div>
                   )}
@@ -2006,8 +2084,17 @@ export default function TechnicianWorkbenchPage() {
                       Fechar
                     </Button>
                     {!isReadOnlyMode && (
-                      <Button type="submit" className="bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold text-xs">
-                        Salvar Alterações
+                      <Button
+                        type="submit"
+                        data-save-shortcut="true"
+                        className="bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold text-xs gap-2"
+                      >
+                        <span>Salvar Alterações</span>
+                        {uiPrefs.shortcuts.global_save && (
+                          <kbd className="hidden sm:inline-block px-1.5 py-0.2 rounded bg-slate-700 dark:bg-slate-200 text-slate-100 dark:text-slate-800 font-mono text-[10px]">
+                            {formatShortcutForDisplay(uiPrefs.shortcuts.global_save)}
+                          </kbd>
+                        )}
                       </Button>
                     )}
                   </div>

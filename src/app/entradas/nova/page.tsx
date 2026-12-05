@@ -65,9 +65,13 @@ import {
 } from '@/lib/customer-validation';
 import {
   focusNextFormField,
-  getNavigableFormFields,
-  resolveNewOrderGlobalShortcut
+  getNavigableFormFields
 } from '@/lib/form-keyboard-nav';
+import {
+  formatShortcutForDisplay,
+  matchesShortcutEvent
+} from '@/lib/user-ui-preferences';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
 import { CategoryCombobox } from '@/components/CategoryCombobox';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { toast } from '@/lib/toast';
@@ -100,6 +104,7 @@ interface ServiceOrderItemInput {
 export default function NovaEntradaPage() {
   const router = useRouter();
   const { currentCompany, currentUser, hasPermission } = useAuth();
+  const { uiPrefs } = useUserUiPreferences();
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [categories, setCategories] = useState<ItemCategory[]>([]);
@@ -365,7 +370,7 @@ export default function NovaEntradaPage() {
   const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
     if (showQuickCustomerModal || dialogModal || createdOrder) return;
 
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if (matchesShortcutEvent(e, uiPrefs.shortcuts.global_save)) {
       e.preventDefault();
       orderFormRef.current?.requestSubmit();
       return;
@@ -404,25 +409,19 @@ export default function NovaEntradaPage() {
   useEffect(() => {
     if (createdOrder || showQuickCustomerModal || dialogModal) return;
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      const action = resolveNewOrderGlobalShortcut({
-        key: e.key,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey,
-        altKey: e.altKey
-      });
-      if (!action) return;
-      if (action === 'ADD_ITEM') {
+      if (e.defaultPrevented) return;
+      if (matchesShortcutEvent(e, uiPrefs.shortcuts.new_order_add_item)) {
         e.preventDefault();
         addItemShortcutRef.current();
-        toast.info('Novo item adicionado (Ctrl+I)');
-      } else if (action === 'SUBMIT') {
+        toast.info(`Novo item adicionado (${formatShortcutForDisplay(uiPrefs.shortcuts.new_order_add_item)})`);
+      } else if (matchesShortcutEvent(e, uiPrefs.shortcuts.global_save)) {
         e.preventDefault();
         orderFormRef.current?.requestSubmit();
       }
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, [createdOrder, showQuickCustomerModal, dialogModal]);
+  }, [createdOrder, showQuickCustomerModal, dialogModal, uiPrefs.shortcuts.new_order_add_item, uiPrefs.shortcuts.global_save]);
 
   // Change Item Category
   const handleChangeCategory = (itemId: string, newCatId: string) => {
@@ -946,8 +945,8 @@ export default function NovaEntradaPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
             <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">Enter</kbd> próximo campo (ou emite no último)</span>
-            <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">Ctrl+I</kbd> novo item</span>
-            <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">Ctrl+Enter</kbd> emitir e imprimir</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">{formatShortcutForDisplay(uiPrefs.shortcuts.new_order_add_item)}</kbd> novo item</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[10px] font-bold">{formatShortcutForDisplay(uiPrefs.shortcuts.global_save)}</kbd> emitir e imprimir</span>
           </div>
         </div>
         {/* Customer Selection Card */}
@@ -1572,13 +1571,14 @@ export default function NovaEntradaPage() {
 
               <Button
                 type="submit"
+                data-save-shortcut="true"
                 className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl px-6 h-10 text-xs md:text-sm shadow-lg shadow-emerald-600/20 gap-2"
-                title="Emitir Ordem de Serviço & Imprimir (Atalho: Ctrl + Enter)"
+                title={`Emitir Ordem de Serviço & Imprimir (Atalho: ${formatShortcutForDisplay(uiPrefs.shortcuts.global_save)})`}
               >
                 <Check className="w-4 h-4" />
                 <span>Emitir Ordem de Serviço & Imprimir</span>
                 <kbd className="hidden sm:inline px-1.5 py-0.2 rounded bg-white/20 text-white font-mono text-[10px]">
-                  Ctrl+Enter
+                  {formatShortcutForDisplay(uiPrefs.shortcuts.global_save)}
                 </kbd>
               </Button>
             </div>

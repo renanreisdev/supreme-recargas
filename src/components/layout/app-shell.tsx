@@ -12,6 +12,13 @@ import { MustChangePasswordModal } from '@/components/auth/MustChangePasswordMod
 import { PresetCatalogWizard } from '@/components/presets/PresetCatalogWizard';
 import { BrandIcon } from '@/components/ui/brand-logo';
 import { applyAccessibilityToDocument, resetAccessibilityOnDocument } from '@/lib/accessibility';
+import {
+  SidebarMode,
+  cycleSidebarMode,
+  matchesShortcutEvent
+} from '@/lib/user-ui-preferences';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
+import { toast } from '@/lib/toast';
 import { Zap, Crown, Megaphone, X, ArrowLeft, Lock, Sparkles } from 'lucide-react';
 
 const ROUTE_MODULE_MAP: Array<{ prefix: string; moduleKey: string }> = [
@@ -34,6 +41,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [announcementDismissed, setAnnouncementDismissed] = useState(false);
   const [showPresetWizard, setShowPresetWizard] = useState(false);
   const [, setStoreVersion] = useState(0);
+  const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
 
   useEffect(() => {
     const syncPlatformBanner = () => {
@@ -107,6 +115,100 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [isAuthenticated, isPublicPage, currentCompany?.id, currentUser?.id]);
 
+  const handleChangeSidebarMode = (nextMode: SidebarMode, announce = false) => {
+    if (currentCompany?.id && currentUser?.id) {
+      saveUiPrefs({ sidebarMode: nextMode });
+      if (nextMode !== 'HIDDEN') {
+        setMobileMenuOpen(false);
+      }
+      if (announce) {
+        const label =
+          nextMode === 'EXPANDED'
+            ? 'Menu lateral: Expandido'
+            : nextMode === 'COMPACT'
+              ? 'Menu lateral: Compacto (Somente ícones)'
+              : 'Menu lateral: Oculto (Largura total)';
+        toast.info(label);
+      }
+    }
+  };
+
+  // Global user-customizable shortcuts: Toggle Sidebar Mode & Global Save/Finalize (default Ctrl+Enter)
+  useEffect(() => {
+    if (!isAuthenticated || isPublicPage) return;
+
+    const handleGlobalShortcuts = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+
+      if (matchesShortcutEvent(e, uiPrefs.shortcuts.toggle_sidebar)) {
+        e.preventDefault();
+        const nextMode = cycleSidebarMode(uiPrefs.sidebarMode);
+        handleChangeSidebarMode(nextMode, true);
+        return;
+      }
+
+      if (matchesShortcutEvent(e, uiPrefs.shortcuts.global_save)) {
+        // 1. Prefer form/save button inside the topmost visible fixed modal
+        const openModals = Array.from(document.querySelectorAll<HTMLElement>('div.fixed.inset-0')).filter(
+          el => el.offsetParent !== null && !el.closest('[data-shortcuts-modal="true"]')
+        );
+        const topModal = openModals.length > 0 ? openModals[openModals.length - 1] : null;
+        if (topModal) {
+          const modalForm = topModal.querySelector<HTMLFormElement>('form:not([data-ignore-save-shortcut="true"])');
+          if (modalForm) {
+            e.preventDefault();
+            modalForm.requestSubmit();
+            return;
+          }
+          const modalSaveBtn = topModal.querySelector<HTMLButtonElement>(
+            '[data-save-shortcut="true"]:not(:disabled), button[type="submit"]:not(:disabled)'
+          );
+          if (modalSaveBtn) {
+            e.preventDefault();
+            modalSaveBtn.click();
+            return;
+          }
+          return;
+        }
+
+        // 2. Active element inside a regular page form (excluding header omnibar search)
+        const activeEl = document.activeElement as HTMLElement | null;
+        const activeForm = activeEl?.closest?.('form:not([data-ignore-save-shortcut="true"])') as HTMLFormElement | null;
+        if (activeForm) {
+          e.preventDefault();
+          activeForm.requestSubmit();
+          return;
+        }
+
+        // 3. Explicit save button or primary form inside <main>
+        const mainEl = document.querySelector<HTMLElement>('main');
+        if (!mainEl) return;
+        const saveBtn = mainEl.querySelector<HTMLButtonElement>('[data-save-shortcut="true"]:not(:disabled)');
+        if (saveBtn) {
+          e.preventDefault();
+          saveBtn.click();
+          return;
+        }
+        const mainForm = mainEl.querySelector<HTMLFormElement>('form:not([data-ignore-save-shortcut="true"])');
+        if (mainForm) {
+          e.preventDefault();
+          mainForm.requestSubmit();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalShortcuts);
+    return () => window.removeEventListener('keydown', handleGlobalShortcuts);
+  }, [
+    isAuthenticated,
+    isPublicPage,
+    uiPrefs.sidebarMode,
+    uiPrefs.shortcuts.toggle_sidebar,
+    uiPrefs.shortcuts.global_save,
+    currentCompany?.id,
+    currentUser?.id
+  ]);
+
   // Trigger Flexible Catalog Presets Wizard on Administrator's 1st access for clean stores
   useEffect(() => {
     if (
@@ -179,16 +281,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50 dark:bg-slate-950 print:h-auto print:min-h-0 print:overflow-visible print:bg-white print:block">
-      {/* Sidebar (Desktop Sticky + Mobile Slide-Over Drawer) */}
+      {/* Sidebar (Desktop 3-mode + Slide-Over Drawer for Mobile or Hidden Desktop Mode) */}
       <Sidebar 
         mobileOpen={mobileMenuOpen} 
-        onMobileClose={() => setMobileMenuOpen(false)} 
+        onMobileClose={() => setMobileMenuOpen(false)}
+        sidebarMode={uiPrefs.sidebarMode}
+        onChangeSidebarMode={mode => handleChangeSidebarMode(mode, false)}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden print:h-auto print:min-h-0 print:overflow-visible print:block">
-        {/* Header with Mobile Hamburger Trigger */}
+        {/* Header with Menu Drawer Trigger, Shortcuts Modal & Accessibility */}
         <Header 
-          onToggleMobileMenu={() => setMobileMenuOpen(!mobileMenuOpen)} 
+          onToggleMobileMenu={() => setMobileMenuOpen(!mobileMenuOpen)}
+          sidebarMode={uiPrefs.sidebarMode}
+          onChangeSidebarMode={mode => handleChangeSidebarMode(mode, false)}
         />
 
         {/* Super Admin Support Mode Banner */}

@@ -51,14 +51,31 @@ import { ReopenOrderModal } from '@/components/entradas/ReopenOrderModal';
 import { DeleteOrderModal } from '@/components/entradas/DeleteOrderModal';
 import { PaginationBar } from '@/components/ui/pagination-bar';
 import { paginateItems } from '@/lib/pagination';
+import { ColumnCustomizer, ColumnDefinition } from '@/components/ui/ColumnCustomizer';
+import { getOrderedVisibleColumnIds, normalizeTableColumnConfig } from '@/lib/user-ui-preferences';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
 
 type EntriesDatePreset = ShortDatePreset | 'CUSTOM';
+
+const ENTRIES_TABLE_COLUMNS: ColumnDefinition[] = [
+  { id: 'order_number', label: 'Nº da OS', locked: true },
+  { id: 'customer', label: 'Cliente' },
+  { id: 'items', label: 'Itens / Equipamentos' },
+  { id: 'opened_at', label: 'Data Abertura' },
+  { id: 'closed_at', label: 'Data Encerramento' },
+  { id: 'nfce', label: 'NFC-e' },
+  { id: 'status', label: 'Status Operacional' },
+  { id: 'financial_status', label: 'Financeiro' },
+  { id: 'total_amount', label: 'Valor Total' },
+  { id: 'actions', label: 'Ações', locked: true }
+];
 
 function EntriesListContent() {
   const searchParams = useSearchParams();
   const initialSearch = searchParams.get('search') || '';
 
   const { currentCompany, currentUser, hasPermission } = useAuth();
+  const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
   const [settings, setSettings] = useState<CompanySettings>(AppStore.getSettings(currentCompany.id));
   const [searchTerm, setSearchTerm] = useState(initialSearch);
@@ -483,6 +500,31 @@ function EntriesListContent() {
                 <span>Padrão empresa</span>
               </Button>
             )}
+            <ColumnCustomizer
+              columns={ENTRIES_TABLE_COLUMNS}
+              config={uiPrefs.tableColumns.entradas}
+              defaultHidden={settings.external_payment_mode ? [] : ['nfce']}
+              onChange={next =>
+                saveUiPrefs({
+                  tableColumns: {
+                    ...uiPrefs.tableColumns,
+                    entradas: next
+                  }
+                })
+              }
+              onReset={() =>
+                saveUiPrefs({
+                  tableColumns: {
+                    ...uiPrefs.tableColumns,
+                    entradas: normalizeTableColumnConfig(
+                      null,
+                      ENTRIES_TABLE_COLUMNS.map(c => c.id),
+                      settings.external_payment_mode ? [] : ['nfce']
+                    )
+                  }
+                })
+              }
+            />
           </div>
         </div>
       </Card>
@@ -514,9 +556,16 @@ function EntriesListContent() {
                       <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
                         {order.customer?.name || 'Cliente'}
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {formatDateTime(order.opened_at)}
-                        {order.assigned_technician_name ? ` • Téc: ${order.assigned_technician_name}` : ''}
+                      <div className="text-[11px] text-slate-500 space-y-0.5">
+                        <div>
+                          Abertura: {formatDateTime(order.opened_at)}
+                          {order.assigned_technician_name ? ` • Téc: ${order.assigned_technician_name}` : ''}
+                        </div>
+                        {isDelivered && (order.delivery_info?.delivered_at || order.delivered_at || order.closed_at) && (
+                          <div className="text-emerald-700 dark:text-emerald-400 font-medium">
+                            Baixa: {formatDateTime((order.delivery_info?.delivered_at || order.delivered_at || order.closed_at)!)}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <span className="font-black text-sm text-slate-900 dark:text-white shrink-0">
@@ -541,6 +590,11 @@ function EntriesListContent() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge className={`${statusConfig.className} text-[10px] font-bold`}>{statusConfig.label}</Badge>
                     <Badge className={`${finConfig.className} text-[10px]`}>{finConfig.label}</Badge>
+                    {order.delivery_info?.nfce_number && (
+                      <Badge className="bg-sky-100 text-sky-800 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800 font-mono text-[10px]">
+                        NFC-e #{order.delivery_info.nfce_number}
+                      </Badge>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -595,242 +649,300 @@ function EntriesListContent() {
         </div>
 
         {/* Desktop Table */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40 text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                <th className="py-3 px-4">Nº da OS</th>
-                <th className="py-3 px-4">Cliente</th>
-                <th className="py-3 px-4">Itens / Equipamentos</th>
-                <th className="py-3 px-4">Data Abertura</th>
-                <th className="py-3 px-4">Status Operacional</th>
-                <th className="py-3 px-4">Financeiro</th>
-                <th className="py-3 px-4 text-right">Valor Total</th>
-                <th className="py-3 px-4 text-right">Ações</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
-              {filteredOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400 dark:text-slate-600">
-                    Nenhuma ordem de serviço encontrada.
-                  </td>
-                </tr>
-              ) : (
-                paginatedOrders.pageItems.map(order => {
-                  const statusConfig = getStatusBadgeConfig(order.status);
-                  const isDelivered = order.status === 'ENTREGUE';
-                  const finConfig = getPaymentStatusBadge(order.financial_status);
+        {(() => {
+          const defaultHiddenCols = settings.external_payment_mode ? [] : ['nfce'];
+          const visibleColIds = getOrderedVisibleColumnIds(
+            ENTRIES_TABLE_COLUMNS.map(c => c.id),
+            uiPrefs.tableColumns.entradas,
+            defaultHiddenCols
+          );
+          const colLabelMap = new Map(ENTRIES_TABLE_COLUMNS.map(c => [c.id, c.label]));
 
-                  return (
-                    <tr key={order.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
-                      {/* OS Number & Token */}
-                      <td className="py-3.5 px-4 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedOrderForDetails(order)}
-                          className="hover:underline text-left cursor-pointer"
-                          title="Visualizar / Analisar OS completa"
-                        >
-                          {order.order_number}
-                        </button>
-                      </td>
-
-                      {/* Customer Info */}
-                      <td className="py-3.5 px-4">
-                        <div className="font-bold text-slate-900 dark:text-white">
-                          {order.customer?.name || 'Cliente'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 flex items-center gap-1">
-                          <Phone className="w-3 h-3 text-emerald-600" />
-                          <span>{order.customer?.phone}</span>
-                        </div>
-                        {order.assigned_technician_name && (
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">Téc:</span>
-                            <span className="truncate">{order.assigned_technician_name}</span>
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Items Summary & Order Observations */}
-                      <td className="py-3.5 px-4">
-                        <div className="space-y-1 max-w-xs">
-                          {order.items?.map((it, i) => {
-                            const itemDisplayName = settings.item_description_display_mode === 'FULL'
-                              ? (it.model?.description || it.model?.name || 'Item')
-                              : (it.model?.name || 'Item');
-
-                            return (
-                              <div key={i} className="text-[11px] text-slate-700 dark:text-slate-300 truncate">
-                                <span className="font-semibold text-slate-900 dark:text-white">{itemDisplayName}</span>
-                                <span className="font-mono text-slate-400 ml-1">({it.internal_identifier})</span>
-                              </div>
-                            );
-                          })}
-                          {(order.notes?.trim() || (isDelivered && order.delivery_info?.notes?.trim())) && (
-                            <div className="mt-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-[10.5px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5 leading-snug">
-                              <StickyNote className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
-                              <div className="min-w-0 space-y-0.5">
-                                {order.notes?.trim() && (
-                                  <div className="whitespace-pre-line break-words">
-                                    <span className="font-bold">Obs.:</span> {order.notes.trim()}
-                                  </div>
-                                )}
-                                {isDelivered && order.delivery_info?.notes?.trim() && (
-                                  <div className="whitespace-pre-line break-words text-[10px] opacity-85">
-                                    <span className="font-bold">Entrega:</span> {order.delivery_info.notes.trim()}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Date */}
-                      <td className="py-3.5 px-4 text-slate-500 text-[11px] whitespace-nowrap">
-                        {formatDateTime(order.opened_at)}
-                      </td>
-
-                      {/* Operational Status */}
-                      <td className="py-3.5 px-4">
-                        <Badge className={`${statusConfig.className} text-[10px] font-bold`}>
-                          {statusConfig.label}
-                        </Badge>
-                      </td>
-
-                      {/* Financial Status */}
-                      <td className="py-3.5 px-4">
-                        <Badge className={`${finConfig.className} text-[10px]`}>
-                          {finConfig.label}
-                        </Badge>
-                      </td>
-
-                      {/* Total Amount */}
-                      <td className="py-3.5 px-4 text-right font-black text-slate-900 dark:text-white whitespace-nowrap">
-                        {formatCurrency(order.total_amount)}
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setSelectedOrderForDetails(order)}
-                          className="text-xs h-8 rounded-xl px-2 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-600"
-                          title="Visualizar / Analisar OS completa"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                        </Button>
-
-                        {canEditEntry && !isDelivered && order.status !== 'CANCELADA' && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setOrderToEdit(order)}
-                            className="text-xs h-8 rounded-xl px-2 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-600"
-                            title="Editar dados da OS aberta"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </Button>
-                        )}
-
-                        {!isDelivered && (
-                          <Button
-                            size="sm"
-                            onClick={() => setSelectedOrderForDelivery(order)}
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-8 rounded-xl px-2.5 shadow-sm"
-                          >
-                            <PackageCheck className="w-3.5 h-3.5 mr-1" />
-                            <span>Baixa / Entrega</span>
-                          </Button>
-                        )}
-
-                        {isDelivered && canReopenEntry && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setOrderToReopen(order)}
-                            className="text-amber-600 border-amber-300 dark:border-amber-900/50 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs h-8 rounded-xl px-2"
-                            title="Reabrir Ordem"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </Button>
-                        )}
-
-                        {settings.print_dispatch_mode === 'HUB_DIRECT' && settings.direct_print_on_button_click ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              const copies = (isDelivered ? (settings.print_delivery_copies || 1) : (settings.print_entry_copies || 2)) === 2 ? 2 : 1;
-                              void dispatchOrderPrint(order, currentCompany, settings, {
-                                docType: isDelivered ? 'delivery' : 'entry',
-                                copies: copies as 1 | 2,
-                                trigger: 'button'
-                              });
-                            }}
-                            className="text-xs h-8 rounded-xl px-2 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                            title={isDelivered ? 'Imprimir Direto (Comprovante de Entrega)' : 'Imprimir Direto (Comanda)'}
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </Button>
-                        ) : (
-                          <Link href={`/impressao?orderId=${order.id}&type=${isDelivered ? 'delivery' : 'entry'}&copies=${isDelivered ? (settings.print_delivery_copies || 1) : (settings.print_entry_copies || 2)}`}>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="text-xs h-8 rounded-xl px-2 text-slate-600 dark:text-slate-300 hover:text-emerald-600"
-                              title={isDelivered ? 'Imprimir Comprovante de Entrega' : 'Imprimir Comanda'}
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </Button>
-                          </Link>
-                        )}
-
-                        <Link href={`/acompanhar/${order.tracking_token}`} target="_blank">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="text-xs h-8 rounded-xl px-2 text-purple-600 border-purple-200 dark:border-purple-900/40"
-                            title="Rastreio Online"
-                          >
-                            <QrCode className="w-3.5 h-3.5" />
-                          </Button>
-                        </Link>
-
-                        {order.customer?.phone && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => handleSendWhatsAppOrder(order)}
-                            className="text-xs h-8 rounded-xl px-2 text-emerald-600 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                            title="Enviar atualização no WhatsApp do cliente"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                          </Button>
-                        )}
-
-                        {canDeleteEntry && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setOrderToDelete(order)}
-                            className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-xs h-8 rounded-xl px-2"
-                            title="Excluir Ordem"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </Button>
-                        )}
+          return (
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40 text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                    {visibleColIds.map(colId => (
+                      <th
+                        key={colId}
+                        className={`py-3 px-4 whitespace-nowrap ${
+                          colId === 'total_amount' || colId === 'actions' ? 'text-right' : ''
+                        }`}
+                      >
+                        {colLabelMap.get(colId)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
+                  {filteredOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={visibleColIds.length} className="py-8 text-center text-slate-400 dark:text-slate-600">
+                        Nenhuma ordem de serviço encontrada.
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                  ) : (
+                    paginatedOrders.pageItems.map(order => {
+                      const statusConfig = getStatusBadgeConfig(order.status);
+                      const isDelivered = order.status === 'ENTREGUE';
+                      const finConfig = getPaymentStatusBadge(order.financial_status);
+                      const closedAt = isDelivered
+                        ? order.delivery_info?.delivered_at || order.delivered_at || order.closed_at
+                        : undefined;
+
+                      const renderCell = (colId: string) => {
+                        switch (colId) {
+                          case 'order_number':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrderForDetails(order)}
+                                  className="hover:underline text-left cursor-pointer"
+                                  title="Visualizar / Analisar OS completa"
+                                >
+                                  {order.order_number}
+                                </button>
+                              </td>
+                            );
+                          case 'customer':
+                            return (
+                              <td key={colId} className="py-3.5 px-4">
+                                <div className="font-bold text-slate-900 dark:text-white">
+                                  {order.customer?.name || 'Cliente'}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1">
+                                  <Phone className="w-3 h-3 text-emerald-600" />
+                                  <span>{order.customer?.phone}</span>
+                                </div>
+                                {order.assigned_technician_name && (
+                                  <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">Téc:</span>
+                                    <span className="truncate">{order.assigned_technician_name}</span>
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          case 'items':
+                            return (
+                              <td key={colId} className="py-3.5 px-4">
+                                <div className="space-y-1 max-w-xs">
+                                  {order.items?.map((it, i) => {
+                                    const itemDisplayName = settings.item_description_display_mode === 'FULL'
+                                      ? (it.model?.description || it.model?.name || 'Item')
+                                      : (it.model?.name || 'Item');
+
+                                    return (
+                                      <div key={i} className="text-[11px] text-slate-700 dark:text-slate-300 truncate">
+                                        <span className="font-semibold text-slate-900 dark:text-white">{itemDisplayName}</span>
+                                        <span className="font-mono text-slate-400 ml-1">({it.internal_identifier})</span>
+                                      </div>
+                                    );
+                                  })}
+                                  {(order.notes?.trim() || (isDelivered && order.delivery_info?.notes?.trim())) && (
+                                    <div className="mt-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-[10.5px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5 leading-snug">
+                                      <StickyNote className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
+                                      <div className="min-w-0 space-y-0.5">
+                                        {order.notes?.trim() && (
+                                          <div className="whitespace-pre-line break-words">
+                                            <span className="font-bold">Obs.:</span> {order.notes.trim()}
+                                          </div>
+                                        )}
+                                        {isDelivered && order.delivery_info?.notes?.trim() && (
+                                          <div className="whitespace-pre-line break-words text-[10px] opacity-85">
+                                            <span className="font-bold">Entrega:</span> {order.delivery_info.notes.trim()}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            );
+                          case 'opened_at':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-slate-500 text-[11px] whitespace-nowrap">
+                                {formatDateTime(order.opened_at)}
+                              </td>
+                            );
+                          case 'closed_at':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-[11px] whitespace-nowrap">
+                                {closedAt ? (
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                    {formatDateTime(closedAt)}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                            );
+                          case 'nfce':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 whitespace-nowrap">
+                                {order.delivery_info?.nfce_number ? (
+                                  <Badge className="bg-sky-100 text-sky-800 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800 font-mono text-[10px]">
+                                    #{order.delivery_info.nfce_number}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-slate-400 text-[11px]">—</span>
+                                )}
+                              </td>
+                            );
+                          case 'status':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 whitespace-nowrap">
+                                <Badge className={`${statusConfig.className} text-[10px] font-bold`}>
+                                  {statusConfig.label}
+                                </Badge>
+                              </td>
+                            );
+                          case 'financial_status':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 whitespace-nowrap">
+                                <Badge className={`${finConfig.className} text-[10px]`}>
+                                  {finConfig.label}
+                                </Badge>
+                              </td>
+                            );
+                          case 'total_amount':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-right font-black text-slate-900 dark:text-white whitespace-nowrap">
+                                {formatCurrency(order.total_amount)}
+                              </td>
+                            );
+                          case 'actions':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setSelectedOrderForDetails(order)}
+                                  className="text-xs h-8 rounded-xl px-2 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-600"
+                                  title="Visualizar / Analisar OS completa"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </Button>
+
+                                {canEditEntry && !isDelivered && order.status !== 'CANCELADA' && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setOrderToEdit(order)}
+                                    className="text-xs h-8 rounded-xl px-2 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-600"
+                                    title="Editar dados da OS aberta"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </Button>
+                                )}
+
+                                {!isDelivered && (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => setSelectedOrderForDelivery(order)}
+                                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-8 rounded-xl px-2.5 shadow-sm"
+                                  >
+                                    <PackageCheck className="w-3.5 h-3.5 mr-1" />
+                                    <span>Baixa / Entrega</span>
+                                  </Button>
+                                )}
+
+                                {isDelivered && canReopenEntry && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setOrderToReopen(order)}
+                                    className="text-amber-600 border-amber-300 dark:border-amber-900/50 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs h-8 rounded-xl px-2"
+                                    title="Reabrir Ordem"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  </Button>
+                                )}
+
+                                {settings.print_dispatch_mode === 'HUB_DIRECT' && settings.direct_print_on_button_click ? (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                      const copies = (isDelivered ? (settings.print_delivery_copies || 1) : (settings.print_entry_copies || 2)) === 2 ? 2 : 1;
+                                      void dispatchOrderPrint(order, currentCompany, settings, {
+                                        docType: isDelivered ? 'delivery' : 'entry',
+                                        copies: copies as 1 | 2,
+                                        trigger: 'button'
+                                      });
+                                    }}
+                                    className="text-xs h-8 rounded-xl px-2 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                                    title={isDelivered ? 'Imprimir Direto (Comprovante de Entrega)' : 'Imprimir Direto (Comanda)'}
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                  </Button>
+                                ) : (
+                                  <Link href={`/impressao?orderId=${order.id}&type=${isDelivered ? 'delivery' : 'entry'}&copies=${isDelivered ? (settings.print_delivery_copies || 1) : (settings.print_entry_copies || 2)}`}>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="text-xs h-8 rounded-xl px-2 text-slate-600 dark:text-slate-300 hover:text-emerald-600"
+                                      title={isDelivered ? 'Imprimir Comprovante de Entrega' : 'Imprimir Comanda'}
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                    </Button>
+                                  </Link>
+                                )}
+
+                                <Link href={`/acompanhar/${order.tracking_token}`} target="_blank">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-xs h-8 rounded-xl px-2 text-purple-600 border-purple-200 dark:border-purple-900/40"
+                                    title="Rastreio Online"
+                                  >
+                                    <QrCode className="w-3.5 h-3.5" />
+                                  </Button>
+                                </Link>
+
+                                {order.customer?.phone && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => handleSendWhatsAppOrder(order)}
+                                    className="text-xs h-8 rounded-xl px-2 text-emerald-600 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                                    title="Enviar atualização no WhatsApp do cliente"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5" />
+                                  </Button>
+                                )}
+
+                                {canDeleteEntry && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => setOrderToDelete(order)}
+                                    className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-xs h-8 rounded-xl px-2"
+                                    title="Excluir Ordem"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </Button>
+                                )}
+                              </td>
+                            );
+                          default:
+                            return null;
+                        }
+                      };
+
+                      return (
+                        <tr key={order.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                          {visibleColIds.map(renderCell)}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
 
         <PaginationBar
           currentPage={paginatedOrders.currentPage}

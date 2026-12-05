@@ -304,6 +304,7 @@ function CompanySettingsContent() {
   const [cashRegisterPolicy, setCashRegisterPolicy] = useState<'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED'>(settings.cash_register_policy || 'AUTO_OPEN');
   const [defaultCashRegisterFloat, setDefaultCashRegisterFloat] = useState<string>(String(settings.default_cash_register_float ?? 0));
   const [externalPaymentMode, setExternalPaymentMode] = useState<boolean>(settings.external_payment_mode ?? false);
+  const [requireNfceOnExternalDelivery, setRequireNfceOnExternalDelivery] = useState<boolean>(settings.require_nfce_on_external_delivery ?? false);
   const [serviceChangeMode, setServiceChangeMode] = useState<'REPLACE' | 'KEEP_CANCELLED'>(settings.service_change_mode || 'REPLACE');
   const [waiveVerificationIfRefilled, setWaiveVerificationIfRefilled] = useState<boolean>(settings.waive_verification_if_refilled ?? true);
   const [defaultScreenFilters, setDefaultScreenFilters] = useState<ResolvedScreenFilters>(() =>
@@ -401,6 +402,7 @@ function CompanySettingsContent() {
     setCashRegisterPolicy(sets.cash_register_policy || 'AUTO_OPEN');
     setDefaultCashRegisterFloat(String(sets.default_cash_register_float ?? 0));
     setExternalPaymentMode(sets.external_payment_mode ?? false);
+    setRequireNfceOnExternalDelivery(sets.require_nfce_on_external_delivery ?? false);
     setServiceChangeMode(sets.service_change_mode || 'REPLACE');
     setWaiveVerificationIfRefilled(sets.waive_verification_if_refilled ?? true);
     setDefaultScreenFilters(mergeScreenFilterDefaults(sets.default_screen_filters));
@@ -524,6 +526,7 @@ function CompanySettingsContent() {
       cash_register_policy: cashRegisterPolicy,
       default_cash_register_float: Math.max(0, parseFloat(defaultCashRegisterFloat) || 0),
       external_payment_mode: externalPaymentMode,
+      require_nfce_on_external_delivery: requireNfceOnExternalDelivery,
       service_change_mode: serviceChangeMode,
       waive_verification_if_refilled: waiveVerificationIfRefilled,
       default_screen_filters: defaultScreenFilters
@@ -2190,6 +2193,25 @@ function CompanySettingsContent() {
                   </p>
                 </div>
               </label>
+
+              {externalPaymentMode && (
+                <label className="flex items-start gap-3 p-3 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/25 cursor-pointer hover:border-sky-400 transition-colors ml-3">
+                  <input
+                    type="checkbox"
+                    checked={requireNfceOnExternalDelivery}
+                    onChange={e => setRequireNfceOnExternalDelivery(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded text-sky-600 focus:ring-sky-500"
+                  />
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-xs text-sky-950 dark:text-sky-100">
+                      Tornar obrigatório o preenchimento do Número da NFC-e na baixa da OS
+                    </div>
+                    <p className="text-[11px] text-sky-800/80 dark:text-sky-300/80 leading-relaxed">
+                      Quando marcado, ordens com valor maior que R$ 0,00 baixadas em outro PDV exigem informar o número da NFC-e antes de finalizar. Quando desmarcado, o campo continua disponível na tela de baixa como opcional.
+                    </p>
+                  </div>
+                </label>
+              )}
 
               {externalPaymentMode && cashRegisterPolicy !== 'DISABLED' && (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border border-amber-300 bg-amber-50/80 dark:border-amber-700/60 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200">

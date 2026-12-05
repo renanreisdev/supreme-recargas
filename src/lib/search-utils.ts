@@ -25,6 +25,7 @@ export function matchesServiceOrderSearch(order: ServiceOrder, rawQuery: string)
   const custDoc = normalizeSearchText(order.customer?.document);
   const orderNotes = normalizeSearchText(order.notes);
   const delivNotes = normalizeSearchText(order.delivery_info?.notes);
+  const nfceNum = normalizeSearchText(order.delivery_info?.nfce_number);
   const hasMatchingItem = Boolean(
     order.items?.some(it =>
       normalizeSearchText(it.internal_identifier).includes(query) ||
@@ -39,6 +40,7 @@ export function matchesServiceOrderSearch(order: ServiceOrder, rawQuery: string)
     custDoc.includes(query) ||
     orderNotes.includes(query) ||
     delivNotes.includes(query) ||
+    nfceNum.includes(query) ||
     hasMatchingItem
   );
 }

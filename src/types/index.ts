@@ -8,6 +8,8 @@ import type { ScreenFilterDefaults } from '@/lib/screen-filters';
 export type { ScreenFilterDefaults } from '@/lib/screen-filters';
 import type { UserAccessibilityPreferences } from '@/lib/accessibility';
 export type { UserAccessibilityPreferences } from '@/lib/accessibility';
+import type { UserUiPreferences } from '@/lib/user-ui-preferences';
+export type { UserUiPreferences } from '@/lib/user-ui-preferences';
 
 export type UserRole = 'SUPER_ADMIN' | 'ADMINISTRADOR' | 'ATENDENTE' | 'TECNICO';
 
@@ -206,6 +208,9 @@ export interface Profile {
 
   // Preferências individuais de acessibilidade (zoom / tamanho de fonte e alto destaque)
   accessibility_preferences?: UserAccessibilityPreferences | null;
+
+  // Preferências individuais de interface (menu lateral, atalhos e colunas de tabelas)
+  ui_preferences?: UserUiPreferences | null;
 
   created_at: string;
   company?: Company;
@@ -640,6 +645,7 @@ export interface Delivery {
   receiver_name: string;
   receiver_document?: string;
   receiver_relation?: string; // 'Proprio Cliente', 'Funcionario', 'Familiar', 'Outro'
+  nfce_number?: string;
   notes?: string;
 }
 
@@ -924,6 +930,7 @@ export interface CompanySettings {
   cash_register_policy?: 'AUTO_OPEN' | 'REQUIRE_OPEN' | 'OPTIONAL' | 'DISABLED';
   default_cash_register_float?: number;
   external_payment_mode?: boolean;
+  require_nfce_on_external_delivery?: boolean;
 
   // Modo de exibição/histórico ao trocar serviço de um item na Bancada / OS:
   service_change_mode?: ServiceChangeDisplayMode;

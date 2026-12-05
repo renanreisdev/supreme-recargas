@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CheckCircle,
   X,
@@ -28,6 +28,8 @@ import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { ItemServicesPanel } from '@/components/os/ItemServicesPanel';
 import { toast } from '@/lib/toast';
 import { useEscapeKey } from '@/lib/use-escape-key';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
+import { formatShortcutForDisplay } from '@/lib/user-ui-preferences';
 
 export interface DeliveryCheckoutModalProps {
   order: ServiceOrder | null;
@@ -76,9 +78,13 @@ export function DeliveryCheckoutModal({
   const [extraSurchargeLabel, setExtraSurchargeLabel] = useState('');
   const [showExtraSurchargeBox, setShowExtraSurchargeBox] = useState(false);
   const [useExternalPayment, setUseExternalPayment] = useState(false);
+  const [nfceNumber, setNfceNumber] = useState('');
   const [showServicesAdjuster, setShowServicesAdjuster] = useState(false);
   const [customPriceDrafts, setCustomPriceDrafts] = useState<Record<string, string>>({});
   const [refundMethod, setRefundMethod] = useState<PaymentMethod>('DINHEIRO');
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const nfceInputRef = useRef<HTMLInputElement | null>(null);
+  const { uiPrefs } = useUserUiPreferences();
 
   // Zero Value Delivery Justification State
   const [showZeroValueModal, setShowZeroValueModal] = useState(false);
@@ -108,6 +114,7 @@ export function DeliveryCheckoutModal({
       setExtraSurchargeLabel('');
       setShowExtraSurchargeBox(false);
       setUseExternalPayment(Boolean(AppStore.getSettings(order.tenant_id).external_payment_mode));
+      setNfceNumber('');
       setShowServicesAdjuster(false);
       setCustomPriceDrafts({});
       setRefundMethod('DINHEIRO');
@@ -130,6 +137,7 @@ export function DeliveryCheckoutModal({
 
   const companySettings = AppStore.getSettings(currentOrder.tenant_id);
   const externalPaymentEnabled = Boolean(companySettings.external_payment_mode);
+  const requireNfceOnExternalDelivery = Boolean(companySettings.require_nfce_on_external_delivery);
 
   const catalogServices = AppStore.getServices(currentOrder.tenant_id);
   const workflowStates = AppStore.getWorkflowStates(currentOrder.tenant_id);
@@ -293,7 +301,8 @@ export function DeliveryCheckoutModal({
         apply_surcharge: safeExtraSurcharge > 0 ? safeExtraSurcharge : undefined,
         surcharge_label: extraSurchargeLabel.trim() || undefined,
         is_zero_value: options.isZeroValue,
-        external_payment_confirmed: options.externalPaymentConfirmed
+        external_payment_confirmed: options.externalPaymentConfirmed,
+        nfce_number: nfceNumber.trim() || undefined
       }, currentUser?.full_name || 'Atendente', currentUser?.id);
 
       toast.success(`Baixa e entrega da OS #${orderNum} concluída com sucesso!`);
@@ -322,6 +331,11 @@ export function DeliveryCheckoutModal({
     e.preventDefault();
 
     if (externalPaymentEnabled && useExternalPayment && modalRemainingToPay > 0) {
+      if (requireNfceOnExternalDelivery && !nfceNumber.trim()) {
+        toast.warning('Informe o número da NFC-e para concluir a baixa desta OS.');
+        nfceInputRef.current?.focus();
+        return;
+      }
       executeDelivery({
         applyDiscount: 0,
         externalPaymentConfirmed: true,
@@ -474,7 +488,7 @@ export function DeliveryCheckoutModal({
             </button>
           </div>
 
-          <form onSubmit={handleRegisterDelivery} className="flex flex-col flex-1 min-h-0">
+          <form ref={formRef} onSubmit={handleRegisterDelivery} className="flex flex-col flex-1 min-h-0">
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {/* Prominent Order Observations Banner */}
@@ -846,7 +860,7 @@ export function DeliveryCheckoutModal({
                       </p>
                     </div>
                   ) : externalPaymentEnabled && useExternalPayment ? (
-                    <div className="p-3.5 bg-sky-50/90 dark:bg-sky-950/30 rounded-2xl border border-sky-200 dark:border-sky-900/60 space-y-1.5">
+                    <div className="p-3.5 bg-sky-50/90 dark:bg-sky-950/30 rounded-2xl border border-sky-200 dark:border-sky-900/60 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 text-xs font-bold text-sky-900 dark:text-sky-200">
                           <CheckCircle2 className="w-4 h-4 text-sky-600 shrink-0" />
@@ -863,6 +877,35 @@ export function DeliveryCheckoutModal({
                       <p className="text-[11px] text-sky-800/85 dark:text-sky-300/85">
                         Recebimento de {formatCurrency(effectiveTotal)} controlado fora do AgilOS.
                       </p>
+
+                      <div className="pt-1 border-t border-sky-200/80 dark:border-sky-800/60 space-y-1">
+                        <label className="text-[11px] font-bold text-sky-950 dark:text-sky-100 flex items-center justify-between gap-2">
+                          <span className="flex items-center">
+                            <span>Número da NFC-e</span>
+                            {requireNfceOnExternalDelivery && (
+                              <span className="text-red-500 font-bold ml-1">*</span>
+                            )}
+                          </span>
+                          <span
+                            className={`text-[9.5px] px-1.5 py-0.5 rounded font-bold ${
+                              requireNfceOnExternalDelivery
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                : 'bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300'
+                            }`}
+                          >
+                            {requireNfceOnExternalDelivery ? 'Obrigatório' : 'Opcional'}
+                          </span>
+                        </label>
+                        <Input
+                          ref={nfceInputRef}
+                          type="text"
+                          required={requireNfceOnExternalDelivery}
+                          placeholder="Ex.: 12539 ou chave/série da NFC-e..."
+                          value={nfceNumber}
+                          onChange={e => setNfceNumber(e.target.value)}
+                          className="h-9 text-xs rounded-xl font-mono bg-white dark:bg-slate-900 border-sky-300 dark:border-sky-800"
+                        />
+                      </div>
                     </div>
                   ) : (
                     <div className="p-3.5 bg-slate-50 dark:bg-slate-950/70 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
@@ -1014,9 +1057,15 @@ export function DeliveryCheckoutModal({
                 <Button
                   type="submit"
                   size="sm"
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-9 px-5 shadow-sm shadow-emerald-600/20"
+                  data-save-shortcut="true"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs h-9 px-5 shadow-sm shadow-emerald-600/20 gap-2"
                 >
-                  Confirmar Baixa &amp; Entregar
+                  <span>Confirmar Baixa &amp; Entregar</span>
+                  {uiPrefs.shortcuts.global_save && (
+                    <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-emerald-700/80 text-emerald-50 font-mono text-[10px]">
+                      {formatShortcutForDisplay(uiPrefs.shortcuts.global_save)}
+                    </kbd>
+                  )}
                 </Button>
               </div>
             </div>
