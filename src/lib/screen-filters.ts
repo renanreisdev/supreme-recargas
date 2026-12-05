@@ -237,3 +237,16 @@ export function computeDateRangeFromPreset(
 
   return { startDate: '', endDate: '' };
 }
+
+export function matchesEntriesStatusFilter(
+  orderStatus: string | undefined,
+  filter: EntriesStatusFilter
+): boolean {
+  const normalized = (orderStatus || '').trim().toUpperCase();
+  if (filter === 'READY') return normalized === 'PRONTA';
+  if (filter === 'DELIVERED') return normalized === 'ENTREGUE';
+  if (filter === 'PROCESSING') {
+    return normalized !== 'PRONTA' && normalized !== 'ENTREGUE' && normalized !== 'CANCELADA';
+  }
+  return true;
+}

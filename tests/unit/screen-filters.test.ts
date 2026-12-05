@@ -3,6 +3,7 @@ import { AppStore, MOCK_COMPANY_SUPREME } from '@/lib/store';
 import {
   computeDateRangeFromPreset,
   DEFAULT_SCREEN_FILTERS,
+  matchesEntriesStatusFilter,
   mergeScreenFilterDefaults,
   normalizeScreenFilterDefaults
 } from '@/lib/screen-filters';
@@ -128,5 +129,28 @@ describe('Personalização de Filtros Padrão das Telas (Data e Status)', () => 
     AppStore.clearUserScreenFilterPreference(tenantId, userId, 'entradas');
     const restoredEffective = AppStore.getEffectiveScreenFilters(tenantId, userId);
     expect(restoredEffective.entradas).toEqual({ status: 'PROCESSING', datePreset: 'HOJE' });
+  });
+
+  it('4. matchesEntriesStatusFilter exclui OS PRONTA (Pronto p/ Entrega), ENTREGUE e CANCELADA do filtro Em Andamento (PROCESSING)', () => {
+    // Em Andamento (PROCESSING)
+    expect(matchesEntriesStatusFilter('ABERTA', 'PROCESSING')).toBe(true);
+    expect(matchesEntriesStatusFilter('EM_ANDAMENTO', 'PROCESSING')).toBe(true);
+    expect(matchesEntriesStatusFilter('AGUARDANDO_APROVACAO', 'PROCESSING')).toBe(true);
+    expect(matchesEntriesStatusFilter('PRONTA', 'PROCESSING')).toBe(false);
+    expect(matchesEntriesStatusFilter('ENTREGUE', 'PROCESSING')).toBe(false);
+    expect(matchesEntriesStatusFilter('CANCELADA', 'PROCESSING')).toBe(false);
+
+    // Prontas p/ Retirada (READY)
+    expect(matchesEntriesStatusFilter('PRONTA', 'READY')).toBe(true);
+    expect(matchesEntriesStatusFilter('EM_ANDAMENTO', 'READY')).toBe(false);
+
+    // Entregues (DELIVERED)
+    expect(matchesEntriesStatusFilter('ENTREGUE', 'DELIVERED')).toBe(true);
+    expect(matchesEntriesStatusFilter('PRONTA', 'DELIVERED')).toBe(false);
+
+    // Todas (ALL)
+    expect(matchesEntriesStatusFilter('PRONTA', 'ALL')).toBe(true);
+    expect(matchesEntriesStatusFilter('EM_ANDAMENTO', 'ALL')).toBe(true);
+    expect(matchesEntriesStatusFilter('ENTREGUE', 'ALL')).toBe(true);
   });
 });

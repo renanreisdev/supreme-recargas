@@ -28,6 +28,7 @@ import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeCo
 import {
   computeDateRangeFromPreset,
   EntriesStatusFilter,
+  matchesEntriesStatusFilter,
   SHORT_DATE_PRESET_OPTIONS,
   ShortDatePreset
 } from '@/lib/screen-filters';
@@ -251,12 +252,8 @@ function EntriesListContent() {
 
   // Filter Orders
   const filteredOrders = orders.filter(o => {
-    if (statusFilter === 'READY') {
-      if (o.status !== 'PRONTA') return false;
-    } else if (statusFilter === 'DELIVERED') {
-      if (o.status !== 'ENTREGUE') return false;
-    } else if (statusFilter === 'PROCESSING') {
-      if (o.status === 'ENTREGUE' || o.status === 'CANCELADA') return false;
+    if (!matchesEntriesStatusFilter(o.status, statusFilter)) {
+      return false;
     }
 
     if (!matchesDateRange(o.opened_at || o.created_at, startDate, endDate)) {
