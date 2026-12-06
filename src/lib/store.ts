@@ -149,12 +149,11 @@ function isValidUUID(str?: string | null): boolean {
 }
 
 function generateTrackingToken(): string {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.getRandomValues) {
+    throw new Error('CSPRNG indisponível para gerar tracking_token criptográfico.');
   }
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
   return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -4628,16 +4627,36 @@ export class AppStore {
     };
   }
 
+  private static mapPublicTrackingRpcResult(rpcData: any): ServiceOrder | null {
+    if (!rpcData?.order) return null;
+    const orderData = rpcData.order;
+    const companyData = rpcData.company || undefined;
+    const assembledItems: ServiceOrderItem[] = Array.isArray(orderData.items)
+      ? orderData.items.map((it: any) => ({
+          ...it,
+          order_number: orderData.order_number,
+          quality_review: it.custom_field_values?.quality_review || it.quality_review
+        }))
+      : [];
+
+    const assembledOrder: ServiceOrder = {
+      ...orderData,
+      items: assembledItems
+    };
+    if (companyData) {
+      (assembledOrder as any).public_company = companyData;
+    }
+    return assembledOrder;
+  }
+
   static getServiceOrderByTrackingToken(token: string): ServiceOrder | null {
     if (!token) return null;
     const cleanToken = token.trim().toLowerCase();
     const data = this.getStoreData();
     const orders: ServiceOrder[] = data.serviceOrders || INITIAL_SERVICE_ORDERS;
-    // SECURITY: public tracking must only match by cryptographic tracking_token (or exact UUID).
-    // Allowing sequential order_number would enable enumeration/scraping of all customer orders.
-    const order = orders.find((o: ServiceOrder) => 
-      (o.tracking_token && o.tracking_token.toLowerCase() === cleanToken) ||
-      o.id === token
+    // SECURITY: public tracking must match strictly by tracking_token (never order_number or id).
+    const order = orders.find((o: ServiceOrder) =>
+      Boolean(o.tracking_token && o.tracking_token.toLowerCase() === cleanToken)
     );
     if (!order) return null;
     return this.getServiceOrderById(order.id);
@@ -4651,101 +4670,38 @@ export class AppStore {
     const local = this.getServiceOrderByTrackingToken(cleanToken);
     if (local && !preferRemote) return local;
 
-    // 2. Fetch directly from Supabase for mobile devices or fresh remote updates
-    // SECURITY: never allow sequential order_number or interpolate into PostgREST filters.
+    // 2. Fetch via strict projection RPC (get_public_order_tracking) using cryptographic 32-hex tracking_token only.
     try {
       const TRACKING_TOKEN_RE = /^[0-9a-f]{32}$/i;
-      let column: 'id' | 'tracking_token' | null = null;
-      if (TRACKING_TOKEN_RE.test(cleanToken)) column = 'tracking_token';
-      else if (isValidUUID(cleanToken)) column = 'id';
-      if (!column) return local || null;
+      if (!TRACKING_TOKEN_RE.test(cleanToken)) return local || null;
 
-      const query = supabase
-        .from('service_orders')
-        .select('*')
-        .eq(column, column === 'tracking_token' ? cleanToken.toLowerCase() : cleanToken)
-        .limit(1);
-
-      const { data: orderData, error: orderError } = await query.maybeSingle();
-      if (orderError || !orderData) {
+      const { data: rpcData, error: rpcError } = await supabase.rpc('get_public_order_tracking', {
+        p_token: cleanToken.toLowerCase()
+      });
+      if (rpcError || !rpcData || !rpcData.order) {
         return local || null;
       }
 
-      // Fetch items for this order
-      const { data: itemsData } = await supabase
-        .from('service_order_items')
-        .select('*')
-        .eq('service_order_id', orderData.id);
-
-      const itemIds = (itemsData || []).map(i => i.id);
-      let itemServicesData: any[] = [];
-      if (itemIds.length > 0) {
-        const { data: srvs } = await supabase
-          .from('service_order_item_services')
-          .select('*')
-          .in('service_order_item_id', itemIds);
-        itemServicesData = srvs || [];
+      const assembledOrder = this.mapPublicTrackingRpcResult(rpcData);
+      if (!assembledOrder) {
+        return local || null;
       }
 
-      // Fetch models
-      const { data: modelsData } = await supabase
-        .from('item_models')
-        .select('*')
-        .eq('tenant_id', orderData.tenant_id);
-
-      // Fetch customer
-      const { data: customerData } = await supabase
-        .from('customers')
-        .select('*')
-        .eq('id', orderData.customer_id)
-        .maybeSingle();
-
-      // Fetch company
-      const { data: companyData } = await supabase
-        .from('companies')
-        .select('*')
-        .eq('id', orderData.tenant_id)
-        .maybeSingle();
-
-      // Assemble items
-      const assembledItems: ServiceOrderItem[] = (itemsData || []).map(it => {
-        const srvs = itemServicesData
-          .filter(s => s.service_order_item_id === it.id)
-          .map(s => ({
-            ...s,
-            is_courtesy: Boolean(s.is_courtesy || s.field_data?.is_courtesy)
-          }));
-        const modelObj = (modelsData || []).find(m => m.id === it.model_id);
-        return {
-          ...it,
-          order_number: orderData.order_number,
-          quality_review: it.custom_field_values?.quality_review || it.quality_review,
-          model: modelObj,
-          services: srvs
-        };
-      });
-
-      const assembledOrder: ServiceOrder = {
-        ...orderData,
-        customer: customerData || undefined,
-        items: assembledItems
-      };
-
-      // Cache locally in store (refreshing any stale cached copy so tracking reflects updates)
       const storeData = this.getStoreData();
+      const companyData = rpcData.company;
+      let dirty = false;
       if (companyData && !(storeData.companies || []).some((c: Company) => c.id === companyData.id)) {
         storeData.companies = [...(storeData.companies || []), companyData];
-      }
-      if (customerData && !(storeData.customers || []).some((c: Customer) => c.id === customerData.id)) {
-        storeData.customers = [...(storeData.customers || []), customerData];
+        dirty = true;
       }
       const existingOrderIdx = (storeData.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === assembledOrder.id);
-      if (existingOrderIdx !== -1) {
-        storeData.serviceOrders[existingOrderIdx] = assembledOrder;
-      } else {
+      if (existingOrderIdx === -1) {
         storeData.serviceOrders = [assembledOrder, ...(storeData.serviceOrders || [])];
+        dirty = true;
       }
-      this.saveStoreData(storeData, false);
+      if (dirty) {
+        this.saveStoreData(storeData, false);
+      }
 
       return assembledOrder;
     } catch (e) {
@@ -5765,38 +5721,89 @@ export class AppStore {
   }
 
   static async submitCustomerQualityDecisionAsync(
-    tokenOrOrderId: string,
+    token: string,
     itemId: string,
     decision: 'APPROVED' | 'REJECTED',
     customerFeedback?: string
   ): Promise<ServiceOrder | null> {
-    let order: ServiceOrder | null = this.getEntryByToken(tokenOrOrderId) || null;
-    if (!order) {
-      order = await this.getEntryByTokenAsync(tokenOrOrderId);
+    const cleanToken = (token || '').trim();
+    const TRACKING_TOKEN_RE = /^[0-9a-f]{32}$/i;
+    if (!TRACKING_TOKEN_RE.test(cleanToken)) return null;
+
+    let isNetworkFallback = false;
+    try {
+      const { data: rpcData, error: rpcError } = await supabase.rpc('submit_public_quality_decision', {
+        p_token: cleanToken.toLowerCase(),
+        p_item_id: itemId,
+        p_decision: decision,
+        p_feedback: customerFeedback?.trim() || null
+      });
+
+      if (!rpcError && rpcData?.order) {
+        const assembled = this.mapPublicTrackingRpcResult(rpcData);
+        if (!assembled) return null;
+
+        const data = this.getStoreData();
+        const existingIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === assembled.id);
+        if (existingIdx !== -1) {
+          const existing = data.serviceOrders[existingIdx];
+          const updatedItem = (assembled.items || []).find((it: ServiceOrderItem) => it.id === itemId);
+          if (updatedItem && Array.isArray(existing.items)) {
+            const localItemIdx = existing.items.findIndex((it: ServiceOrderItem) => it.id === itemId);
+            if (localItemIdx !== -1) {
+              const localReview = updatedItem.custom_field_values?.quality_review || updatedItem.quality_review;
+              existing.items[localItemIdx] = {
+                ...existing.items[localItemIdx],
+                quality_review: localReview,
+                custom_field_values: {
+                  ...(existing.items[localItemIdx].custom_field_values || {}),
+                  quality_review: localReview
+                }
+              };
+              this.saveStoreData(data, false);
+            }
+          }
+        }
+        return assembled;
+      }
+
+      if (rpcError) {
+        if (rpcError.code) {
+          throw new Error(rpcError.message || 'Não foi possível registrar sua resposta.');
+        }
+        isNetworkFallback = true;
+      }
+    } catch (err: any) {
+      if (!isNetworkFallback && err instanceof Error && !/fetch|network/i.test(err.message)) {
+        throw err;
+      }
+      isNetworkFallback = true;
     }
-    if (!order) return null;
+
+    if (!isNetworkFallback) return null;
+
+    // Fallback offline-only para testes unitários locais ou ausência de conectividade
+    const localOrder = this.getServiceOrderByTrackingToken(cleanToken);
+    if (!localOrder) return null;
+    if (localOrder.status === 'ENTREGUE' || localOrder.status === 'CANCELADA') {
+      throw new Error('Esta ordem de serviço já foi encerrada e não aceita alterações.');
+    }
 
     const data = this.getStoreData();
-    if (!Array.isArray(data.serviceOrders)) data.serviceOrders = [];
-    let orderIdx = data.serviceOrders.findIndex((o: ServiceOrder) => o.id === order!.id);
-    if (orderIdx === -1) {
-      data.serviceOrders.unshift(order);
-      orderIdx = 0;
-    }
+    const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === localOrder.id);
+    if (orderIdx === -1) return null;
 
     const storedOrder: ServiceOrder = data.serviceOrders[orderIdx];
     const itemIdx = (storedOrder.items || []).findIndex((it: ServiceOrderItem) => it.id === itemId);
     if (itemIdx === -1) return null;
 
     const item = storedOrder.items![itemIdx];
-    const nowIso = new Date().toISOString();
-    const existingReview: ItemQualityReview = item.custom_field_values?.quality_review || item.quality_review || {
-      photos: [],
-      request_approval: true,
-      decision: 'PENDING',
-      updated_at: nowIso
-    };
+    const existingReview: ItemQualityReview | undefined = item.custom_field_values?.quality_review || item.quality_review;
+    if (!existingReview?.request_approval) {
+      throw new Error('Aprovação de qualidade não solicitada para este item.');
+    }
 
+    const nowIso = new Date().toISOString();
     const updatedReview: ItemQualityReview = {
       ...existingReview,
       decision,
@@ -5830,48 +5837,9 @@ export class AppStore {
 
     this.saveStoreData(data);
 
-    try {
-      const { error } = await supabase
-        .from('service_order_items')
-        .update({
-          custom_field_values: updatedCustomFields,
-          technical_notes: updatedTechNotes,
-          updated_at: nowIso
-        })
-        .eq('id', itemId);
-
-      if (error) {
-        this.enqueueOrExecuteMutation({
-          table: 'service_order_items',
-          action: 'UPDATE',
-          payload: {
-            custom_field_values: updatedCustomFields,
-            technical_notes: updatedTechNotes,
-            updated_at: nowIso
-          },
-          matchField: 'id',
-          matchValue: itemId,
-          tenant_id: storedOrder.tenant_id
-        });
-      }
-    } catch {
-      this.enqueueOrExecuteMutation({
-        table: 'service_order_items',
-        action: 'UPDATE',
-        payload: {
-          custom_field_values: updatedCustomFields,
-          technical_notes: updatedTechNotes,
-          updated_at: nowIso
-        },
-        matchField: 'id',
-        matchValue: itemId,
-        tenant_id: storedOrder.tenant_id
-      });
-    }
-
     this.logAudit({
       tenant_id: storedOrder.tenant_id,
-      user_name: storedOrder.customer?.name || 'Cliente (Rastreio Público)',
+      user_name: 'Cliente (Portal Público)',
       action: decision === 'APPROVED' ? 'ACEITE_QUALIDADE_CLIENTE' : 'RECUSA_QUALIDADE_CLIENTE',
       resource: 'service_order_items',
       resource_id: itemId,
@@ -8932,7 +8900,7 @@ export class AppStore {
   }
 
   static getEntryByToken(token: string) {
-    return this.getServiceOrderByTrackingToken(token) || this.getServiceOrderById(token);
+    return this.getServiceOrderByTrackingToken(token);
   }
 
   static async getEntryByTokenAsync(token: string, preferRemote: boolean = false) {

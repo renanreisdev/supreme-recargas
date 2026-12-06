@@ -2,6 +2,15 @@ import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV !== "production";
 
+let supabaseHost = "dmtdzdwrwjyjircccyfw.supabase.co";
+try {
+  if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    supabaseHost = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).host;
+  }
+} catch {
+  // Keep default pinned project host
+}
+
 // Content-Security-Policy. 'unsafe-inline' on scripts is required by the inline
 // theme bootstrap script in app/layout.tsx and Next's inline runtime; move to
 // nonces (proxy) once the auth layer runs server-side.
@@ -11,7 +20,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* https: wss:",
+  `connect-src 'self' https://${supabaseHost} wss://${supabaseHost} http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* http://*:4321 https://*:4322 wss://*:4322`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

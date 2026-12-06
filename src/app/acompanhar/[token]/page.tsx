@@ -77,7 +77,7 @@ export default function PublicTrackingPage() {
       const found = await AppStore.getEntryByTokenAsync(token, true);
       if (found) {
         setOrder(found);
-        const comp = AppStore.getCompany(found.tenant_id);
+        const comp = (found as any).public_company || AppStore.getCompany(found.tenant_id);
         if (comp) setCompany(comp);
       } else {
         setOrder(null);
@@ -100,18 +100,21 @@ export default function PublicTrackingPage() {
   };
 
   const handleSubmitQualityDecision = async (itemId: string, decision: 'APPROVED' | 'REJECTED') => {
-    if (!order) return;
+    if (!order || !token) return;
     setSubmittingItemId(itemId);
     setDecisionNotice(null);
     try {
       const updated = await AppStore.submitCustomerQualityDecisionAsync(
-        token || order.id,
+        token,
         itemId,
         decision,
         feedbackByItem[itemId] || ''
       );
       if (updated) {
         setOrder({ ...updated, items: [...(updated.items || [])] });
+        if ((updated as any).public_company) {
+          setCompany((updated as any).public_company);
+        }
         setEditingDecisionItemId(null);
         setDecisionNotice({
           itemId,
@@ -128,11 +131,11 @@ export default function PublicTrackingPage() {
           text: 'Não foi possível localizar o item para registrar sua resposta. Tente atualizar a página.'
         });
       }
-    } catch {
+    } catch (err: any) {
       setDecisionNotice({
         itemId,
         type: 'error',
-        text: 'Erro ao registrar sua resposta. Tente novamente.'
+        text: err?.message || 'Erro ao registrar sua resposta. Tente novamente.'
       });
     } finally {
       setSubmittingItemId(null);
