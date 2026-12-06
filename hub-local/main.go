@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -79,9 +80,10 @@ type HubServer struct {
 	seenSet         map[string]struct{}
 	clientsMu       sync.RWMutex
 	clients         map[string]*sseClient
-	startedAt       time.Time
-	httpsReady      bool
-	onConfigChanged func()
+	startedAt                 time.Time
+	httpsReady                bool
+	allowLoopbackPrintForTest bool
+	onConfigChanged           func()
 }
 
 func (h *HubServer) setOnConfigChanged(cb func()) {
@@ -448,20 +450,68 @@ func ensureSelfSignedCert(dataDir string) (tls.Certificate, error) {
 	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
-func setCORSHeaders(w http.ResponseWriter, r *http.Request) {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		origin = "*"
+func constantTimeEqual(a, b string) bool {
+	if a == "" || b == "" || len(a) != len(b) {
+		return false
 	}
-	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Vary", "Origin")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-AgilOS-Token, Authorization")
-	w.Header().Set("Access-Control-Allow-Private-Network", "true")
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-func sendJSON(w http.ResponseWriter, r *http.Request, status int, payload any) {
-	setCORSHeaders(w, r)
+func (h *HubServer) isAllowedOrigin(origin string) bool {
+	clean := strings.TrimSpace(origin)
+	if clean == "" {
+		return false
+	}
+
+	h.mu.RLock()
+	port := h.config.Port
+	httpsPort := h.config.HTTPSPort
+	h.mu.RUnlock()
+	if port <= 0 {
+		port = 4321
+	}
+	if httpsPort <= 0 {
+		httpsPort = port + 1
+	}
+
+	allowed := map[string]bool{
+		"https://agilos.supremeapps.com.br":         true,
+		"http://localhost:3000":                     true,
+		"http://127.0.0.1:3000":                     true,
+		fmt.Sprintf("http://localhost:%d", port):    true,
+		fmt.Sprintf("http://127.0.0.1:%d", port):    true,
+		fmt.Sprintf("https://localhost:%d", httpsPort): true,
+		fmt.Sprintf("https://127.0.0.1:%d", httpsPort): true,
+	}
+
+	if extra := strings.TrimSpace(os.Getenv("AGILOS_HUB_ALLOWED_ORIGINS")); extra != "" {
+		for _, item := range strings.Split(extra, ",") {
+			candidate := strings.TrimSpace(item)
+			if candidate == "*" || candidate == "" {
+				continue
+			}
+			if strings.HasPrefix(candidate, "https://") || strings.HasPrefix(candidate, "http://") {
+				allowed[candidate] = true
+			}
+		}
+	}
+
+	return allowed[clean]
+}
+
+func (h *HubServer) setCORSHeaders(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" && h.isAllowedOrigin(origin) {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-AgilOS-Token, Authorization")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+	}
+}
+
+func (h *HubServer) sendJSON(w http.ResponseWriter, r *http.Request, status int, payload any) {
+	h.setCORSHeaders(w, r)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
@@ -686,7 +736,7 @@ func (h *HubServer) checkAuthorized(r *http.Request) (bool, string) {
 	if expected == "" {
 		return false, "Hub Local ainda nao foi pareado. Abra Empresa > Sincronizacao no navegador deste PC e clique em Parear Hub Local."
 	}
-	if extractToken(r) != expected {
+	if !constantTimeEqual(extractToken(r), expected) {
 		return false, "Token invalido ou ausente."
 	}
 	return true, ""
@@ -709,8 +759,13 @@ func readJSONBody(r *http.Request, limit int64) (map[string]any, error) {
 }
 
 func (h *HubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !h.isAllowedOrigin(origin) {
+		h.sendJSON(w, r, http.StatusForbidden, map[string]any{"ok": false, "error": "Origem nao autorizada"})
+		return
+	}
+
 	if r.Method == http.MethodOptions {
-		setCORSHeaders(w, r)
+		h.setCORSHeaders(w, r)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -741,7 +796,7 @@ func (h *HubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/print/test":
 		h.handlePrintTest(w, r)
 	default:
-		sendJSON(w, r, http.StatusNotFound, map[string]any{"ok": false, "error": "Endpoint nao encontrado"})
+		h.sendJSON(w, r, http.StatusNotFound, map[string]any{"ok": false, "error": "Endpoint nao encontrado"})
 	}
 }
 
@@ -788,13 +843,19 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 </div>`, cfg.Port)
 
 	if isLocal {
+		currentTokenFieldHtml := ""
+		if paired {
+			currentTokenFieldHtml = `
+    <label for="currentTokenInput" style="margin-bottom:4px;">Token atual do Hub (obrigatório para alterar)</label>
+    <input id="currentTokenInput" type="password" value="" placeholder="Digite o token atual" autocomplete="off" style="margin-bottom:12px;" required />`
+		}
 		tokenCardHtml = fmt.Sprintf(`<div class="card">
   <h3 style="margin-top:0;">Configurar / Alterar Token do Hub</h3>
   <p style="font-size:13px;color:#94a3b8;margin-top:0;">Cole aqui o <strong>Token de Segurança da Rede</strong> exibido no Agil OS em <em>Minha Empresa &amp; Ajustes → Sincronização</em> (ou use o botão Parear Hub Local 1-Clique lá no sistema).</p>
-  <form id="tokenForm" onsubmit="saveTokenConfig(event)">
-    <label for="tokenInput">Token de Segurança da Rede</label>
+  <form id="tokenForm" onsubmit="saveTokenConfig(event)">%s
+    <label for="tokenInput">Novo Token de Segurança da Rede</label>
     <div class="row">
-      <input id="tokenInput" type="password" value="%s" placeholder="Ex.: agilos_hub_..." autocomplete="off" required />
+      <input id="tokenInput" type="password" value="" placeholder="Ex.: agilos_hub_..." autocomplete="off" required />
       <button type="button" class="btn-secondary" onclick="toggleTokenVis()">Mostrar/Ocultar</button>
     </div>
     <label for="companyInput" style="margin-top:12px;">Nome da Empresa (opcional)</label>
@@ -804,10 +865,12 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
       <span id="saveMsg" style="font-size:13px;"></span>
     </div>
   </form>
-</div>`, html.EscapeString(cfg.Token), html.EscapeString(cfg.CompanyName))
+</div>`, currentTokenFieldHtml, html.EscapeString(cfg.CompanyName))
 	}
 
-	setCORSHeaders(w, r)
+	h.setCORSHeaders(w, r)
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, `<!doctype html>
@@ -862,6 +925,8 @@ function toggleTokenVis() {
 }
 function saveTokenConfig(e) {
   e.preventDefault();
+  var currentInp = document.getElementById('currentTokenInput');
+  var currentToken = currentInp ? (currentInp.value || '').trim() : '';
   var token = (document.getElementById('tokenInput').value || '').trim();
   var companyName = (document.getElementById('companyInput').value || '').trim();
   var msg = document.getElementById('saveMsg');
@@ -870,7 +935,7 @@ function saveTokenConfig(e) {
   fetch('/api/config', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ token: token, companyName: companyName })
+    body: JSON.stringify({ currentToken: currentToken, token: token, companyName: companyName })
   }).then(function(r){ return r.json(); }).then(function(data){
     if (data && data.ok) {
       msg.style.color = '#34d399';
@@ -910,9 +975,25 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	paired := strings.TrimSpace(cfg.Token) != ""
 	tokenProvided := extractToken(r)
-	tokenValid := paired && tokenProvided == cfg.Token
+	tokenValid := paired && constantTimeEqual(tokenProvided, cfg.Token)
 
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	if !tokenValid {
+		h.sendJSON(w, r, http.StatusOK, map[string]any{
+			"ok":                true,
+			"app":               "Agil OS LAN Hub",
+			"version":           appVersion,
+			"engine":            "go-native",
+			"paired":            paired,
+			"printingSupported": true,
+			"port":              cfg.Port,
+			"httpsPort":         cfg.HTTPSPort,
+			"httpsEnabled":      httpsReady,
+			"tokenValid":        false,
+		})
+		return
+	}
+
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":                true,
 		"app":               "Agil OS LAN Hub",
 		"version":           appVersion,
@@ -929,14 +1010,14 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"revision":          st.Revision,
 		"mutationsCount":    len(st.RecentMutations),
 		"lastOrderSequence": st.LastOrderSequence,
-		"tokenValid":        tokenValid,
+		"tokenValid":        true,
 		"uptimeSeconds":     int(time.Since(h.startedAt).Seconds()),
 	})
 }
 
 func (h *HubServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackRemote(r.RemoteAddr) {
-		sendJSON(w, r, http.StatusForbidden, map[string]any{
+		h.sendJSON(w, r, http.StatusForbidden, map[string]any{
 			"ok":    false,
 			"error": "Configuração de token permitida apenas a partir do próprio computador servidor (localhost).",
 		})
@@ -945,20 +1026,25 @@ func (h *HubServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	body, err := readJSONBody(r, 1<<20)
 	if err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
 		return
 	}
 
 	token, _ := body["token"].(string)
 	companyName, _ := body["companyName"].(string)
 	tenantID, _ := body["tenantId"].(string)
+	currentTokenBody, _ := body["currentToken"].(string)
 
 	token = strings.TrimSpace(token)
 	companyName = strings.TrimSpace(companyName)
 	tenantID = strings.TrimSpace(tenantID)
+	providedCurrent := strings.TrimSpace(r.Header.Get("X-AgilOS-Token"))
+	if providedCurrent == "" {
+		providedCurrent = strings.TrimSpace(currentTokenBody)
+	}
 
 	if token == "" {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{
 			"ok":    false,
 			"error": "O Token de Segurança não pode ficar vazio.",
 		})
@@ -966,6 +1052,16 @@ func (h *HubServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.mu.Lock()
+	existingTok := strings.TrimSpace(h.config.Token)
+	if existingTok != "" && !constantTimeEqual(providedCurrent, existingTok) {
+		h.mu.Unlock()
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{
+			"ok":    false,
+			"error": "Token atual inválido ou ausente para alterar configuração.",
+		})
+		return
+	}
+
 	h.config.Token = token
 	if companyName != "" {
 		h.config.CompanyName = companyName
@@ -978,7 +1074,7 @@ func (h *HubServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 	h.config.PairedAt = time.Now().UTC().Format(time.RFC3339)
 	if err := h.saveConfigLocked(); err != nil {
 		h.mu.Unlock()
-		sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		h.sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	_ = h.saveStateLocked()
@@ -987,7 +1083,7 @@ func (h *HubServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	h.notifyConfigChanged()
 
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":                true,
 		"paired":            true,
 		"tokenUpdated":      true,
@@ -999,7 +1095,7 @@ func (h *HubServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 func (h *HubServer) handlePair(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackRemote(r.RemoteAddr) {
-		sendJSON(w, r, http.StatusForbidden, map[string]any{
+		h.sendJSON(w, r, http.StatusForbidden, map[string]any{
 			"ok":    false,
 			"error": "Pareamento permitido apenas a partir do proprio computador servidor (localhost).",
 		})
@@ -1008,21 +1104,26 @@ func (h *HubServer) handlePair(w http.ResponseWriter, r *http.Request) {
 
 	body, err := readJSONBody(r, 1<<20)
 	if err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
 		return
 	}
 
 	tenantID, _ := body["tenantId"].(string)
 	companyName, _ := body["companyName"].(string)
 	token, _ := body["token"].(string)
+	currentTokenBody, _ := body["currentToken"].(string)
 	force, _ := body["force"].(bool)
 
 	tenantID = strings.TrimSpace(tenantID)
 	companyName = strings.TrimSpace(companyName)
 	token = strings.TrimSpace(token)
+	providedCurrent := strings.TrimSpace(r.Header.Get("X-AgilOS-Token"))
+	if providedCurrent == "" {
+		providedCurrent = strings.TrimSpace(currentTokenBody)
+	}
 
 	if tenantID == "" || token == "" {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{
 			"ok":    false,
 			"error": "tenantId e token sao obrigatorios para parear o Hub Local.",
 		})
@@ -1033,11 +1134,21 @@ func (h *HubServer) handlePair(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.mu.Lock()
+	existingTok := strings.TrimSpace(h.config.Token)
+	if existingTok != "" && !constantTimeEqual(token, existingTok) && !constantTimeEqual(providedCurrent, existingTok) {
+		h.mu.Unlock()
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{
+			"ok":    false,
+			"error": "Hub já pareado: informe o token atual para re-parear.",
+		})
+		return
+	}
+
 	tenantChanged := h.config.TenantID != "" && h.config.TenantID != tenantID
 	if tenantChanged && !force {
 		prevName := h.config.CompanyName
 		h.mu.Unlock()
-		sendJSON(w, r, http.StatusConflict, map[string]any{
+		h.sendJSON(w, r, http.StatusConflict, map[string]any{
 			"ok":    false,
 			"error": fmt.Sprintf("Este Hub ja esta pareado com '%s'. Confirme para trocar de empresa.", prevName),
 		})
@@ -1064,7 +1175,7 @@ func (h *HubServer) handlePair(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.saveConfigLocked(); err != nil {
 		h.mu.Unlock()
-		sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		h.sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	_ = h.saveStateLocked()
@@ -1076,7 +1187,7 @@ func (h *HubServer) handlePair(w http.ResponseWriter, r *http.Request) {
 	recommended := h.recommendedLanURL()
 	h.notifyConfigChanged()
 
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":                true,
 		"paired":            true,
 		"tenantId":          cfg.TenantID,
@@ -1091,7 +1202,7 @@ func (h *HubServer) handlePair(w http.ResponseWriter, r *http.Request) {
 
 func (h *HubServer) handleGetState(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 
@@ -1105,18 +1216,18 @@ func (h *HubServer) handleGetState(w http.ResponseWriter, r *http.Request) {
 		"recentMutations":   h.state.RecentMutations,
 	}
 	h.mu.RUnlock()
-	sendJSON(w, r, http.StatusOK, resp)
+	h.sendJSON(w, r, http.StatusOK, resp)
 }
 
 func (h *HubServer) handlePostSnapshot(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 
 	body, err := readJSONBody(r, 15<<20)
 	if err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Payload JSON invalido"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Payload JSON invalido"})
 		return
 	}
 
@@ -1187,7 +1298,7 @@ func (h *HubServer) handlePostSnapshot(w http.ResponseWriter, r *http.Request) {
 		"revision":  rev,
 		"updatedAt": updatedAt,
 	})
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":                true,
 		"revision":          rev,
 		"lastOrderSequence": lastSeq,
@@ -1196,13 +1307,13 @@ func (h *HubServer) handlePostSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func (h *HubServer) handleReserveOrderNumber(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 
 	body, err := readJSONBody(r, 1<<20)
 	if err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
 		return
 	}
 
@@ -1239,7 +1350,7 @@ func (h *HubServer) handleReserveOrderNumber(w http.ResponseWriter, r *http.Requ
 	h.mu.Unlock()
 
 	orderNumber := fmt.Sprintf("%d-%06d", yr, nextSeq)
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":            true,
 		"orderNumber":   orderNumber,
 		"orderSequence": nextSeq,
@@ -1249,20 +1360,20 @@ func (h *HubServer) handleReserveOrderNumber(w http.ResponseWriter, r *http.Requ
 
 func (h *HubServer) handleMutate(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 
 	body, err := readJSONBody(r, 15<<20)
 	if err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
 		return
 	}
 
 	mutation, _ := body["mutation"].(map[string]any)
 	mutID, _ := mutation["id"].(string)
 	if mutation == nil || mutID == "" {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Mutation invalida (id obrigatorio)"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Mutation invalida (id obrigatorio)"})
 		return
 	}
 
@@ -1280,7 +1391,7 @@ func (h *HubServer) handleMutate(w http.ResponseWriter, r *http.Request) {
 	if _, exists := h.seenSet[mutID]; exists {
 		rev := h.state.Revision
 		h.mu.Unlock()
-		sendJSON(w, r, http.StatusOK, map[string]any{
+		h.sendJSON(w, r, http.StatusOK, map[string]any{
 			"ok":           true,
 			"deduplicated": true,
 			"revision":     rev,
@@ -1311,7 +1422,7 @@ func (h *HubServer) handleMutate(w http.ResponseWriter, r *http.Request) {
 	h.appendMutationLog(ev)
 	h.broadcastEvent("mutation", ev)
 
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":           true,
 		"deduplicated": false,
 		"revision":     rev,
@@ -1320,17 +1431,17 @@ func (h *HubServer) handleMutate(w http.ResponseWriter, r *http.Request) {
 
 func (h *HubServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Streaming SSE nao suportado"})
+		h.sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Streaming SSE nao suportado"})
 		return
 	}
 
-	setCORSHeaders(w, r)
+	h.setCORSHeaders(w, r)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")

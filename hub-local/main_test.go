@@ -131,7 +131,7 @@ func TestHubNativeFlowPairingAuthSequenceAndTLS(t *testing.T) {
 		t.Fatalf("expected certCoversAllIPs to reject missing LAN IP 192.168.99.200")
 	}
 
-	// 7. /api/config blocks remote requests (403) and allows localhost to update token live
+	// 7. /api/config blocks remote requests (403), requires current token when paired (401), and allows localhost with current token
 	reqRemoteCfg := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(`{"token":"tok_novo","companyName":"Nova Loja"}`))
 	reqRemoteCfg.RemoteAddr = "192.168.1.50:12345"
 	recRemoteCfg := httptest.NewRecorder()
@@ -140,12 +140,21 @@ func TestHubNativeFlowPairingAuthSequenceAndTLS(t *testing.T) {
 		t.Fatalf("expected 403 for remote /api/config, got %d", recRemoteCfg.Code)
 	}
 
+	reqUnauthCfg := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(`{"token":"tok_novo","companyName":"Nova Loja"}`))
+	reqUnauthCfg.RemoteAddr = "127.0.0.1:54322"
+	recUnauthCfg := httptest.NewRecorder()
+	hub.ServeHTTP(recUnauthCfg, reqUnauthCfg)
+	if recUnauthCfg.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for /api/config without current token, got %d", recUnauthCfg.Code)
+	}
+
 	reqLocalCfg := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(`{"token":"tok_novo","companyName":"Nova Loja"}`))
 	reqLocalCfg.RemoteAddr = "127.0.0.1:54322"
+	reqLocalCfg.Header.Set("X-AgilOS-Token", "tok_abc")
 	recLocalCfg := httptest.NewRecorder()
 	hub.ServeHTTP(recLocalCfg, reqLocalCfg)
 	if recLocalCfg.Code != http.StatusOK {
-		t.Fatalf("expected 200 for local /api/config, got %d (%s)", recLocalCfg.Code, recLocalCfg.Body.String())
+		t.Fatalf("expected 200 for local /api/config with current token, got %d (%s)", recLocalCfg.Code, recLocalCfg.Body.String())
 	}
 
 	reqHealthNew := httptest.NewRequest(http.MethodGet, "/api/health", nil)
@@ -158,14 +167,17 @@ func TestHubNativeFlowPairingAuthSequenceAndTLS(t *testing.T) {
 		t.Fatalf("expected updated token to validate immediately")
 	}
 
-	// 8. Local status page exposes token form only on localhost, never to remote LAN IPs
+	// 8. Local status page exposes form (without secret token value!) on localhost, and sets anti-clickjacking headers
 	reqLocalPage := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqLocalPage.RemoteAddr = "127.0.0.1:54323"
 	recLocalPage := httptest.NewRecorder()
 	hub.ServeHTTP(recLocalPage, reqLocalPage)
 	localHTML := recLocalPage.Body.String()
-	if !strings.Contains(localHTML, "Configurar / Alterar Token") || !strings.Contains(localHTML, "tok_novo") {
-		t.Fatalf("expected localhost status page to render token form")
+	if !strings.Contains(localHTML, "Configurar / Alterar Token") || strings.Contains(localHTML, "tok_novo") {
+		t.Fatalf("expected localhost status page to render token form WITHOUT exposing secret tok_novo")
+	}
+	if recLocalPage.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("expected X-Frame-Options: DENY on status page")
 	}
 
 	reqRemotePage := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -184,6 +196,7 @@ func TestHubDirectPrintingEscPosNetworkAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newHubServer failed: %v", err)
 	}
+	hub.allowLoopbackPrintForTest = true
 
 	// Pair Hub first
 	pairReq := httptest.NewRequest(http.MethodPost, "/api/pair", bytes.NewBufferString(`{"tenantId":"t-print","companyName":"WorkPrint","token":"tok_print"}`))
@@ -486,5 +499,95 @@ func TestRenderedRowsSideBySideAndPerElementFontSize(t *testing.T) {
 	}
 	if !foundSameLine {
 		t.Fatalf("expected order_number and order_date side by side on the same line, got lines: %#v", pages[0])
+	}
+}
+
+func TestHubSecurityCORSAndPrinterSSRF(t *testing.T) {
+	tmpDir := t.TempDir()
+	hub, err := newHubServer(tmpDir)
+	if err != nil {
+		t.Fatalf("newHubServer failed: %v", err)
+	}
+
+	pairReq := httptest.NewRequest(http.MethodPost, "/api/pair", bytes.NewBufferString(`{"tenantId":"t-sec","companyName":"Loja Segura","token":"tok_sec_123"}`))
+	pairReq.RemoteAddr = "127.0.0.1:50001"
+	pairRec := httptest.NewRecorder()
+	hub.ServeHTTP(pairRec, pairReq)
+	if pairRec.Code != http.StatusOK {
+		t.Fatalf("initial pair failed: %d", pairRec.Code)
+	}
+
+	// 1. Disallowed Origin rejected with 403 and zero ACAO header
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodOptions, "/api/health"},
+		{http.MethodGet, "/api/health"},
+		{http.MethodGet, "/api/sync/state"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Origin", "https://evil.com")
+		req.Header.Set("X-AgilOS-Token", "tok_sec_123")
+		rec := httptest.NewRecorder()
+		hub.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s with evil origin: expected 403, got %d", tc.method, tc.path, rec.Code)
+		}
+		if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "" {
+			t.Fatalf("%s %s with evil origin: expected empty ACAO, got %q", tc.method, tc.path, acao)
+		}
+	}
+
+	// 2. Allowed Origin echoed cleanly with Private-Network header
+	reqGood := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	reqGood.Header.Set("Origin", "https://agilos.supremeapps.com.br")
+	reqGood.Header.Set("X-AgilOS-Token", "tok_sec_123")
+	recGood := httptest.NewRecorder()
+	hub.ServeHTTP(recGood, reqGood)
+	if recGood.Code != http.StatusOK {
+		t.Fatalf("expected 200 for allowed origin, got %d", recGood.Code)
+	}
+	if recGood.Header().Get("Access-Control-Allow-Origin") != "https://agilos.supremeapps.com.br" {
+		t.Fatalf("unexpected ACAO: %q", recGood.Header().Get("Access-Control-Allow-Origin"))
+	}
+	if recGood.Header().Get("Access-Control-Allow-Private-Network") != "true" {
+		t.Fatalf("expected Access-Control-Allow-Private-Network=true")
+	}
+
+	// 3. Re-pair with different token without current token returns 401
+	rePairReq := httptest.NewRequest(http.MethodPost, "/api/pair", bytes.NewBufferString(`{"tenantId":"t-sec","companyName":"Loja Segura","token":"tok_hijack"}`))
+	rePairReq.RemoteAddr = "127.0.0.1:50002"
+	rePairRec := httptest.NewRecorder()
+	hub.ServeHTTP(rePairRec, rePairReq)
+	if rePairRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for re-pair hijack without current token, got %d", rePairRec.Code)
+	}
+
+	// 4. SSRF printer targets rejected with 400 Bad Request
+	for _, target := range []struct {
+		host string
+		port int
+	}{
+		{"169.254.169.254", 80},
+		{"8.8.8.8", 9100},
+		{"127.0.0.1", 6379},
+		{"192.168.1.50", 445},
+	} {
+		payload, _ := json.Marshal(PrintRequest{
+			Mode:        "ESC_POS_NETWORK",
+			NetworkHost: target.host,
+			NetworkPort: target.port,
+			Document: PrintDocumentPayload{
+				Copies: []PrintCopyPayload{{CopyNumber: 1, BannerTitle: "TESTE", CompanyName: "Loja", OrderNumber: "1", CustomerName: "C"}},
+			},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/print", bytes.NewReader(payload))
+		req.Header.Set("X-AgilOS-Token", "tok_sec_123")
+		rec := httptest.NewRecorder()
+		hub.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for SSRF printer target %s:%d, got %d (%s)", target.host, target.port, rec.Code, rec.Body.String())
+		}
 	}
 }

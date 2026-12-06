@@ -13,14 +13,11 @@ export interface LanHubGeneratorConfig {
 }
 
 export function generateLanHubToken(): string {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.getRandomValues) {
+    throw new Error('CSPRNG indisponível para gerar token do Hub LAN.');
   }
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
   const hex = Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
@@ -156,13 +153,57 @@ function appendMutationLog(entry) {
   }
 }
 
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function timingSafeEqualStrings(a, b) {
+  const s1 = String(a || '');
+  const s2 = String(b || '');
+  if (!s1 || !s2) return false;
+  const b1 = Buffer.from(s1, 'utf8');
+  const b2 = Buffer.from(s2, 'utf8');
+  if (b1.length !== b2.length) return false;
+  return crypto.timingSafeEqual(b1, b2);
+}
+
+function isAllowedOrigin(origin) {
+  const clean = String(origin || '').trim();
+  if (!clean) return false;
+  const allowed = new Set([
+    'https://agilos.supremeapps.com.br',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    \`http://localhost:\${CONFIG.port}\`,
+    \`http://127.0.0.1:\${CONFIG.port}\`,
+    \`https://localhost:\${CONFIG.httpsPort}\`,
+    \`https://127.0.0.1:\${CONFIG.httpsPort}\`
+  ]);
+  if (process.env.AGILOS_HUB_ALLOWED_ORIGINS) {
+    for (const item of process.env.AGILOS_HUB_ALLOWED_ORIGINS.split(',')) {
+      const c = item.trim();
+      if (c && c !== '*' && (c.startsWith('https://') || c.startsWith('http://'))) {
+        allowed.add(c);
+      }
+    }
+  }
+  return allowed.has(clean);
+}
+
 function setCorsHeaders(req, res) {
-  const origin = req.headers.origin || '*';
-  res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AgilOS-Token, Authorization');
-  res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  const origin = String(req.headers.origin || '').trim();
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AgilOS-Token, Authorization');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  }
 }
 
 function sendJson(req, res, statusCode, payload) {
@@ -180,8 +221,9 @@ function extractToken(req, urlObj) {
 }
 
 function isAuthorized(req, urlObj) {
-  if (!CONFIG.token) return true;
-  return extractToken(req, urlObj) === CONFIG.token;
+  const expected = String(CONFIG.token || '').trim();
+  if (!expected) return false;
+  return timingSafeEqualStrings(extractToken(req, urlObj), expected);
 }
 
 function readJsonBody(req) {
@@ -307,6 +349,11 @@ let httpsEnabled = false;
 async function handleRequest(req, res) {
   const urlObj = new URL(req.url || '/', \`http://\${req.headers.host || 'localhost'}\`);
   const pathname = urlObj.pathname;
+  const rawOrigin = String(req.headers.origin || '').trim();
+
+  if (rawOrigin && !isAllowedOrigin(rawOrigin)) {
+    return sendJson(req, res, 403, { ok: false, error: 'Origem nao autorizada.' });
+  }
 
   if (req.method === 'OPTIONS') {
     setCorsHeaders(req, res);
@@ -318,10 +365,14 @@ async function handleRequest(req, res) {
   if (req.method === 'GET' && pathname === '/') {
     const ips = getLanIpv4Addresses();
     const clientsHtml = Array.from(sseClients.values())
-      .map((c) => \`<li><strong>\${c.terminalLabel}</strong> (\${c.terminalId})</li>\`)
+      .map((c) => \`<li><strong>\${escapeHtml(c.terminalLabel)}</strong> (\${escapeHtml(c.terminalId)})</li>\`)
       .join('') || '<li>Nenhum terminal conectado no momento</li>';
     setCorsHeaders(req, res);
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'"
+    });
     res.end(\`<!doctype html>
 <html lang="pt-BR">
 <head><meta charset="utf-8"><title>Agil OS LAN Hub</title>
@@ -332,11 +383,11 @@ h1{color:#34d399;margin-top:0}</style></head>
 <body>
 <div class="card">
 <h1>Agil OS — Hub Local LAN Ativo</h1>
-<p>Empresa: <strong>\${CONFIG.companyName}</strong></p>
+<p>Empresa: <strong>\${escapeHtml(CONFIG.companyName)}</strong></p>
 <p>Revisao atual: <code>#\${state.revision}</code> | Ultima OS sequencial: <code>\${state.lastOrderYear}-\${String(state.lastOrderSequence).padStart(6, '0')}</code></p>
 <p>Enderecos locais:<br>
 • Este PC: <code>http://localhost:\${CONFIG.port}</code><br>
-\${ips.map((ip) => \`• Rede LAN: <code>\${httpsEnabled ? 'https' : 'http'}://\${ip}:\${httpsEnabled ? CONFIG.httpsPort : CONFIG.port}</code>\`).join('<br>')}
+\${ips.map((ip) => \`• Rede LAN: <code>\${httpsEnabled ? 'https' : 'http'}://\${escapeHtml(ip)}:\${httpsEnabled ? CONFIG.httpsPort : CONFIG.port}</code>\`).join('<br>')}
 </p>
 </div>
 <div class="card">
@@ -349,10 +400,27 @@ h1{color:#34d399;margin-top:0}</style></head>
 
   if (req.method === 'GET' && pathname === '/api/health') {
     const tokenProvided = extractToken(req, urlObj);
+    const expected = String(CONFIG.token || '').trim();
+    const tokenValid = Boolean(expected) && timingSafeEqualStrings(tokenProvided, expected);
+
+    if (!tokenValid) {
+      return sendJson(req, res, 200, {
+        ok: true,
+        app: 'Agil OS LAN Hub',
+        version: '1.0.0',
+        paired: Boolean(expected),
+        port: CONFIG.port,
+        httpsPort: CONFIG.httpsPort,
+        httpsEnabled,
+        tokenValid: false
+      });
+    }
+
     return sendJson(req, res, 200, {
       ok: true,
       app: 'Agil OS LAN Hub',
       version: '1.0.0',
+      paired: true,
       tenantId: CONFIG.tenantId,
       companyName: CONFIG.companyName,
       port: CONFIG.port,
@@ -367,7 +435,7 @@ h1{color:#34d399;margin-top:0}</style></head>
       revision: state.revision,
       mutationsCount: state.recentMutations.length,
       lastOrderSequence: state.lastOrderSequence,
-      tokenValid: !CONFIG.token || tokenProvided === CONFIG.token,
+      tokenValid: true,
       uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000)
     });
   }

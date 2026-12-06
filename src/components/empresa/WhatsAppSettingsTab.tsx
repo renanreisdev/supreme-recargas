@@ -103,6 +103,8 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
   const [wabaId, setWabaId] = useState('');
   const [accessTokenInput, setAccessTokenInput] = useState('');
   const [clearAccessToken, setClearAccessToken] = useState(false);
+  const [appSecretInput, setAppSecretInput] = useState('');
+  const [clearAppSecret, setClearAppSecret] = useState(false);
   const [apiVersion, setApiVersion] = useState('v21.0');
   const [triggerOnOpen, setTriggerOnOpen] = useState(false);
   const [triggerOnReady, setTriggerOnReady] = useState(true);
@@ -128,6 +130,8 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
     setWabaId(cfg.waba_id || '');
     setAccessTokenInput('');
     setClearAccessToken(false);
+    setAppSecretInput('');
+    setClearAppSecret(false);
     setApiVersion(cfg.api_version || 'v21.0');
     setTriggerOnOpen(cfg.trigger_on_open);
     setTriggerOnReady(cfg.trigger_on_ready);
@@ -259,6 +263,8 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
         waba_id: wabaId.trim(),
         ...(accessTokenInput.trim() ? { access_token: accessTokenInput.trim() } : {}),
         ...(clearAccessToken ? { clear_access_token: true } : {}),
+        ...(appSecretInput.trim() ? { app_secret: appSecretInput.trim() } : {}),
+        ...(clearAppSecret ? { clear_app_secret: true } : {}),
         api_version: apiVersion.trim() || 'v21.0',
         trigger_on_open: triggerOnOpen,
         trigger_on_ready: triggerOnReady,
@@ -718,6 +724,46 @@ export function WhatsAppSettingsTab({ currentCompany }: WhatsAppSettingsTabProps
                           <option value="es">es</option>
                         </Select>
                       </div>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>App Secret da Meta (Validação HMAC X-Hub-Signature-256 do Webhook)</span>
+                        </label>
+                        {config?.has_app_secret && !clearAppSecret && (
+                          <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 text-[10px] font-mono">
+                            Salvo: {config.app_secret_masked}
+                          </Badge>
+                        )}
+                      </div>
+                      <Input
+                        type="password"
+                        value={appSecretInput}
+                        onChange={e => {
+                          setAppSecretInput(e.target.value);
+                          if (e.target.value) setClearAppSecret(false);
+                        }}
+                        placeholder={
+                          config?.has_app_secret && !clearAppSecret
+                            ? 'App Secret armazenado no servidor (preencha apenas para substituir)'
+                            : 'Chave secreta do App no painel Meta for Developers'
+                        }
+                        className="h-10 text-xs font-mono rounded-xl"
+                      />
+                      {config?.has_app_secret && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClearAppSecret(v => !v);
+                            setAppSecretInput('');
+                          }}
+                          className="text-[11px] text-rose-600 hover:underline font-semibold mt-1"
+                        >
+                          {clearAppSecret ? 'Cancelar remoção de App Secret' : 'Remover App Secret salvo'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

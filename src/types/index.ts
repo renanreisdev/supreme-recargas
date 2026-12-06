@@ -1019,6 +1019,8 @@ export interface WhatsAppOfficialConfigView {
   waba_id: string;
   has_access_token: boolean;
   access_token_masked: string;
+  has_app_secret?: boolean;
+  app_secret_masked?: string;
   webhook_verify_token: string;
   webhook_url: string;
   api_version: string;

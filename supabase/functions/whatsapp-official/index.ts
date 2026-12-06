@@ -1,18 +1,101 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-agilos-user-id, x-agilos-session-token"
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://agilos.supremeapps.com.br",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000"
+];
 
-function jsonResponse(data: unknown, status = 200): Response {
+const API_VERSION_RE = /^v\d{1,2}\.\d{1,2}$/;
+const META_NUMERIC_ID_RE = /^\d{5,30}$/;
+const TEMPLATE_NAME_RE = /^[a-z0-9_]{1,128}$/;
+const TEMPLATE_LANG_RE = /^[a-z]{2}(_[A-Z]{2})?$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SIGNATURE_HEADER_RE = /^sha256=([0-9a-f]{64})$/i;
+const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+
+function getAllowedOrigins(): Set<string> {
+  const allowed = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
+  const extra = (Deno.env.get("AGILOS_ALLOWED_ORIGINS") || "").split(",");
+  for (const item of extra) {
+    const clean = item.trim();
+    if (clean && (clean.startsWith("https://") || clean.startsWith("http://"))) {
+      allowed.add(clean);
+    }
+  }
+  return allowed;
+}
+
+function resolveAllowedOrigin(req: Request): string | null {
+  const origin = (req.headers.get("origin") || "").trim();
+  if (!origin) return null;
+  return getAllowedOrigins().has(origin) ? origin : null;
+}
+
+function corsHeadersForRequest(req: Request): Record<string, string> {
+  const headers: Record<string, string> = {
+    Vary: "Origin",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers":
+      "authorization, x-client-info, apikey, content-type, x-agilos-user-id, x-agilos-session-token"
+  };
+  const allowed = resolveAllowedOrigin(req);
+  if (allowed) {
+    headers["Access-Control-Allow-Origin"] = allowed;
+  }
+  return headers;
+}
+
+function jsonResponse(req: Request, data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+    headers: { ...corsHeadersForRequest(req), "Content-Type": "application/json" }
   });
+}
+
+function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length === 0 || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  return timingSafeEqualBytes(enc.encode(a), enc.encode(b));
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function verifyMetaHmacSha256(
+  rawBytes: Uint8Array,
+  secret: string,
+  signatureHex: string
+): Promise<boolean> {
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) return false;
+  const expectedBytes = hexToBytes(signatureHex);
+  if (!expectedBytes) return false;
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(cleanSecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuf = await crypto.subtle.sign("HMAC", key, rawBytes);
+  return timingSafeEqualBytes(new Uint8Array(sigBuf), expectedBytes);
 }
 
 function maskToken(token?: string | null): string {
@@ -43,17 +126,25 @@ function randomHexToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function sanitizeConfigForClient(row: any, webhookUrl: string, fallbackTenantId: string) {
+function sanitizeConfigForClient(
+  row: any,
+  webhookUrl: string,
+  fallbackTenantId: string,
+  canManage: boolean
+) {
   const cfg = row || {};
   const token = typeof cfg.access_token === "string" ? cfg.access_token : "";
+  const appSecret = typeof cfg.app_secret === "string" ? cfg.app_secret : "";
   return {
     tenant_id: cfg.tenant_id || fallbackTenantId,
     enabled: Boolean(cfg.enabled),
     phone_number_id: cfg.phone_number_id || "",
     waba_id: cfg.waba_id || "",
     has_access_token: Boolean(token.trim()),
-    access_token_masked: maskToken(token),
-    webhook_verify_token: cfg.webhook_verify_token || "",
+    access_token_masked: canManage ? maskToken(token) : "",
+    has_app_secret: Boolean(appSecret.trim()),
+    app_secret_masked: canManage ? maskToken(appSecret) : "",
+    webhook_verify_token: canManage ? cfg.webhook_verify_token || "" : "",
     webhook_url: webhookUrl,
     api_version: cfg.api_version || "v21.0",
     trigger_on_open: Boolean(cfg.trigger_on_open),
@@ -120,15 +211,47 @@ function mapMetaWebhookStatus(rawStatus?: string): string {
   return s ? s.toUpperCase() : "SENT";
 }
 
+async function hasWhatsAppApiEntitlement(admin: any, tenantId: string): Promise<boolean> {
+  const { data: sub } = await admin
+    .from("subscriptions")
+    .select("status, plan_id")
+    .eq("tenant_id", tenantId)
+    .in("status", ["ACTIVE", "TRIAL"])
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!sub || !sub.plan_id) return false;
+
+  const { data: plan } = await admin
+    .from("plans")
+    .select("features")
+    .eq("id", sub.plan_id)
+    .maybeSingle();
+
+  if (!plan) return false;
+  if (!Array.isArray(plan.features) || plan.features.length === 0) return true;
+
+  return plan.features.some(
+    (f: unknown) => f === "API Oficial do WhatsApp (Meta Cloud)" || f === "whatsapp_api"
+  );
+}
+
 Deno.serve(async (req: Request) => {
+  const rawOrigin = (req.headers.get("origin") || "").trim();
+  const originAllowed = !rawOrigin || Boolean(resolveAllowedOrigin(req));
+
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    if (!originAllowed) {
+      return new Response("Forbidden", { status: 403, headers: { Vary: "Origin" } });
+    }
+    return new Response(null, { status: 204, headers: corsHeadersForRequest(req) });
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
   if (!supabaseUrl || !serviceRoleKey) {
-    return jsonResponse({ ok: false, error: "Supabase environment variables not configured." }, 500);
+    return jsonResponse(req, { ok: false, error: "Supabase environment variables not configured." }, 500);
   }
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
@@ -147,43 +270,116 @@ Deno.serve(async (req: Request) => {
     if (mode === "subscribe" && token && challenge) {
       const { data: matched } = await admin
         .from("whatsapp_tenant_configs")
-        .select("tenant_id")
+        .select("tenant_id, webhook_verify_token")
         .eq("webhook_verify_token", token)
         .maybeSingle();
 
-      if (matched) {
+      if (
+        matched?.webhook_verify_token &&
+        timingSafeEqualStrings(matched.webhook_verify_token, token)
+      ) {
         return new Response(challenge, {
           status: 200,
-          headers: { ...CORS_HEADERS, "Content-Type": "text/plain" }
+          headers: { "Content-Type": "text/plain; charset=utf-8" }
         });
       }
-      return new Response("Forbidden", { status: 403, headers: CORS_HEADERS });
+      return new Response("Forbidden", { status: 403 });
     }
 
-    return jsonResponse({ ok: true, service: "agilos-whatsapp-official", webhook_url: webhookUrl });
+    if (!originAllowed) {
+      return jsonResponse(req, { ok: false, error: "Origem não autorizada." }, 403);
+    }
+
+    return jsonResponse(req, { ok: true, service: "agilos-whatsapp-official", webhook_url: webhookUrl });
   }
 
   if (req.method !== "POST") {
-    return jsonResponse({ ok: false, error: "Method not allowed." }, 405);
+    return jsonResponse(req, { ok: false, error: "Method not allowed." }, 405);
+  }
+
+  // Read raw body bytes ONCE so Meta X-Hub-Signature-256 validates over exact bytes received
+  const rawBytes = new Uint8Array(await req.arrayBuffer());
+  if (rawBytes.byteLength > MAX_PAYLOAD_BYTES) {
+    return jsonResponse(req, { ok: false, error: "Payload excede limite permitido." }, 413);
   }
 
   let body: any = {};
   try {
-    body = await req.json();
+    const rawText = new TextDecoder().decode(rawBytes);
+    body = rawText.trim() ? JSON.parse(rawText) : {};
   } catch {
-    return jsonResponse({ ok: false, error: "Invalid JSON payload." }, 400);
+    return jsonResponse(req, { ok: false, error: "Invalid JSON payload." }, 400);
   }
 
-  // 2. Meta Cloud API Webhook Status Callback (no AgilOS headers)
+  // 2. Meta Cloud API Webhook Status Callback (HMAC X-Hub-Signature-256 mandatory)
   if (body?.object === "whatsapp_business_account" && Array.isArray(body?.entry)) {
+    const sigHeader = (req.headers.get("x-hub-signature-256") || "").trim();
+    const sigMatch = SIGNATURE_HEADER_RE.exec(sigHeader);
+    if (!sigMatch) {
+      return jsonResponse(
+        req,
+        { ok: false, error: "Cabeçalho X-Hub-Signature-256 ausente ou malformado." },
+        401
+      );
+    }
+    const sigHex = sigMatch[1];
+
+    const candidatePhoneIds = new Set<string>();
+    for (const entry of body.entry) {
+      for (const change of entry?.changes || []) {
+        const pnId = typeof change?.value?.metadata?.phone_number_id === "string"
+          ? change.value.metadata.phone_number_id.trim()
+          : "";
+        if (pnId && META_NUMERIC_ID_RE.test(pnId)) {
+          candidatePhoneIds.add(pnId);
+        }
+      }
+    }
+
+    const globalFallbackSecret = (Deno.env.get("META_APP_SECRET") || "").trim();
+    const verifiedTenantsByPhoneId = new Map<string, string[]>();
+    let anyVerified = false;
+
+    if (candidatePhoneIds.size > 0) {
+      const { data: configs } = await admin
+        .from("whatsapp_tenant_configs")
+        .select("tenant_id, phone_number_id, app_secret")
+        .in("phone_number_id", Array.from(candidatePhoneIds));
+
+      for (const row of configs || []) {
+        const secretToUse =
+          (typeof row.app_secret === "string" && row.app_secret.trim()) || globalFallbackSecret;
+        if (!secretToUse) continue;
+        const okSig = await verifyMetaHmacSha256(rawBytes, secretToUse, sigHex);
+        if (okSig) {
+          anyVerified = true;
+          const existingList = verifiedTenantsByPhoneId.get(row.phone_number_id) || [];
+          existingList.push(row.tenant_id);
+          verifiedTenantsByPhoneId.set(row.phone_number_id, existingList);
+        }
+      }
+    } else if (globalFallbackSecret) {
+      anyVerified = await verifyMetaHmacSha256(rawBytes, globalFallbackSecret, sigHex);
+    }
+
+    if (!anyVerified) {
+      return jsonResponse(req, { ok: false, error: "Assinatura X-Hub-Signature-256 inválida." }, 403);
+    }
+
     const nowIso = new Date().toISOString();
     for (const entry of body.entry) {
       for (const change of entry?.changes || []) {
+        const pnId = typeof change?.value?.metadata?.phone_number_id === "string"
+          ? change.value.metadata.phone_number_id.trim()
+          : "";
+        const targetTenantIds = verifiedTenantsByPhoneId.get(pnId);
+        if (!targetTenantIds || targetTenantIds.length === 0) continue;
+
         const statuses = change?.value?.statuses;
         if (!Array.isArray(statuses)) continue;
         for (const st of statuses) {
           const metaId = st?.id;
-          if (!metaId) continue;
+          if (!metaId || typeof metaId !== "string") continue;
           const mappedStatus = mapMetaWebhookStatus(st?.status);
           const errorDetail =
             Array.isArray(st?.errors) && st.errors.length > 0
@@ -201,39 +397,80 @@ Deno.serve(async (req: Request) => {
           await admin
             .from("whatsapp_message_logs")
             .update(updatePayload)
-            .eq("meta_message_id", metaId);
+            .eq("meta_message_id", metaId)
+            .in("tenant_id", targetTenantIds);
         }
       }
     }
-    return jsonResponse({ received: true });
+    return jsonResponse(req, { received: true });
   }
 
-  // 3. Authenticated AgilOS Client Action
-  const userId = (req.headers.get("x-agilos-user-id") || "").trim();
-  const sessionToken = (req.headers.get("x-agilos-session-token") || "").trim();
-  const tenantId = typeof body?.tenant_id === "string" ? body.tenant_id.trim() : "";
+  // Reject disallowed browser Origins for client API actions
+  if (!originAllowed) {
+    return jsonResponse(req, { ok: false, error: "Origem não autorizada." }, 403);
+  }
 
-  if (!userId || !sessionToken || !tenantId) {
-    return jsonResponse({ ok: false, error: "Sessão ou empresa não informada." }, 401);
+  // 3. Authenticated AgilOS Client Action (Real Supabase Auth JWT required)
+  const authHeader = (req.headers.get("authorization") || "").trim();
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+  const jwt = bearerMatch?.[1]?.trim() || "";
+  if (!jwt) {
+    return jsonResponse(req, { ok: false, error: "Token de autenticação ausente." }, 401);
+  }
+
+  const { data: authData, error: authErr } = await admin.auth.getUser(jwt);
+  if (authErr || !authData?.user?.id) {
+    return jsonResponse(req, { ok: false, error: "Sessão JWT inválida ou expirada." }, 401);
+  }
+
+  const verifiedUserId = authData.user.id;
+  const headerUserId = (req.headers.get("x-agilos-user-id") || "").trim();
+  if (headerUserId && headerUserId !== verifiedUserId) {
+    return jsonResponse(req, { ok: false, error: "Identidade de usuário inconsistente." }, 403);
+  }
+
+  const tenantId = typeof body?.tenant_id === "string" ? body.tenant_id.trim() : "";
+  if (!tenantId || !UUID_RE.test(tenantId)) {
+    return jsonResponse(req, { ok: false, error: "Identificador da empresa inválido ou ausente." }, 400);
   }
 
   const { data: profile, error: profErr } = await admin
     .from("profiles")
     .select("id, tenant_id, role, full_name, is_active, active_session_token, custom_permissions")
-    .eq("id", userId)
+    .eq("id", verifiedUserId)
     .maybeSingle();
 
   if (profErr || !profile || profile.is_active === false) {
-    return jsonResponse({ ok: false, error: "Usuário inválido ou inativo." }, 401);
+    return jsonResponse(req, { ok: false, error: "Usuário inválido ou inativo." }, 401);
   }
 
-  if (!profile.active_session_token || profile.active_session_token !== sessionToken) {
-    return jsonResponse({ ok: false, error: "Sessão expirada ou conectada em outro dispositivo." }, 401);
+  const sessionToken = (req.headers.get("x-agilos-session-token") || "").trim();
+  if (
+    sessionToken &&
+    (!profile.active_session_token || !timingSafeEqualStrings(profile.active_session_token, sessionToken))
+  ) {
+    return jsonResponse(req, { ok: false, error: "Sessão expirada ou conectada em outro dispositivo." }, 401);
   }
 
   if (profile.role !== "SUPER_ADMIN" && profile.tenant_id !== tenantId) {
-    return jsonResponse({ ok: false, error: "Acesso negado para esta empresa." }, 403);
+    return jsonResponse(req, { ok: false, error: "Acesso negado para esta empresa." }, 403);
   }
+
+  if (profile.role !== "SUPER_ADMIN") {
+    const entitled = await hasWhatsAppApiEntitlement(admin, tenantId);
+    if (!entitled) {
+      return jsonResponse(
+        req,
+        { ok: false, error: "Módulo API Oficial do WhatsApp não incluído no plano atual da empresa." },
+        403
+      );
+    }
+  }
+
+  const canManage =
+    profile.role === "SUPER_ADMIN" ||
+    profile.role === "ADMINISTRADOR" ||
+    Boolean(profile.custom_permissions?.manage_company);
 
   const action = typeof body?.action === "string" ? body.action.trim() : "";
 
@@ -268,27 +505,22 @@ Deno.serve(async (req: Request) => {
       .order("created_at", { ascending: false })
       .limit(orderId ? 20 : 30);
 
-    if (orderId) {
+    if (orderId && UUID_RE.test(orderId)) {
       logsQuery = logsQuery.eq("service_order_id", orderId);
     }
 
     const { data: logs } = await logsQuery;
-    return jsonResponse({
+    return jsonResponse(req, {
       ok: true,
-      config: sanitizeConfigForClient(cfg, webhookUrl, tenantId),
+      config: sanitizeConfigForClient(cfg, webhookUrl, tenantId, canManage),
       logs: logs || []
     });
   }
 
   // ACTION: save_config
   if (action === "save_config") {
-    const canManage =
-      profile.role === "SUPER_ADMIN" ||
-      profile.role === "ADMINISTRADOR" ||
-      Boolean(profile.custom_permissions?.manage_company);
-
     if (!canManage) {
-      return jsonResponse({ ok: false, error: "Apenas administradores podem configurar a API do WhatsApp." }, 403);
+      return jsonResponse(req, { ok: false, error: "Apenas administradores podem configurar a API do WhatsApp." }, 403);
     }
 
     const { data: existing } = await admin
@@ -297,25 +529,84 @@ Deno.serve(async (req: Request) => {
       .eq("tenant_id", tenantId)
       .maybeSingle();
 
+    const nextEnabled = body?.enabled !== undefined ? Boolean(body.enabled) : Boolean(existing?.enabled);
+    const nextPhoneNumberId =
+      body?.phone_number_id !== undefined
+        ? String(body.phone_number_id || "").trim()
+        : existing?.phone_number_id || "";
+    const nextWabaId =
+      body?.waba_id !== undefined ? String(body.waba_id || "").trim() : existing?.waba_id || "";
+    const nextApiVersion =
+      body?.api_version !== undefined
+        ? String(body.api_version || "v21.0").trim() || "v21.0"
+        : existing?.api_version || "v21.0";
+    const nextLang =
+      body?.template_language !== undefined
+        ? String(body.template_language || "pt_BR").trim()
+        : existing?.template_language || "pt_BR";
+
+    const nextTemplates = {
+      opened:
+        body?.template_order_opened !== undefined
+          ? String(body.template_order_opened || "agilos_os_aberta").trim()
+          : existing?.template_order_opened || "agilos_os_aberta",
+      ready:
+        body?.template_order_ready !== undefined
+          ? String(body.template_order_ready || "agilos_os_pronta").trim()
+          : existing?.template_order_ready || "agilos_os_pronta",
+      quality:
+        body?.template_quality_review !== undefined
+          ? String(body.template_quality_review || "agilos_aprovacao_qualidade").trim()
+          : existing?.template_quality_review || "agilos_aprovacao_qualidade",
+      delivered:
+        body?.template_order_delivered !== undefined
+          ? String(body.template_order_delivered || "agilos_os_entregue").trim()
+          : existing?.template_order_delivered || "agilos_os_entregue",
+      reminder:
+        body?.template_pickup_reminder !== undefined
+          ? String(body.template_pickup_reminder || "agilos_lembrete_retirada").trim()
+          : existing?.template_pickup_reminder || "agilos_lembrete_retirada"
+    };
+
+    if (!API_VERSION_RE.test(nextApiVersion)) {
+      return jsonResponse(req, { ok: false, error: "Versão da Graph API inválida (ex: v21.0)." }, 400);
+    }
+    if ((nextEnabled || nextPhoneNumberId) && !META_NUMERIC_ID_RE.test(nextPhoneNumberId)) {
+      return jsonResponse(req, { ok: false, error: "Phone Number ID inválido (apenas dígitos)." }, 400);
+    }
+    if (nextWabaId && !META_NUMERIC_ID_RE.test(nextWabaId)) {
+      return jsonResponse(req, { ok: false, error: "WABA ID inválido (apenas dígitos)." }, 400);
+    }
+    if (!TEMPLATE_LANG_RE.test(nextLang)) {
+      return jsonResponse(req, { ok: false, error: "Idioma de template inválido (ex: pt_BR)." }, 400);
+    }
+    for (const tmplName of Object.values(nextTemplates)) {
+      if (!TEMPLATE_NAME_RE.test(tmplName)) {
+        return jsonResponse(
+          req,
+          { ok: false, error: "Nome de template inválido (use apenas letras minúsculas, números e _)." },
+          400
+        );
+      }
+    }
+
     const incomingToken = typeof body?.access_token === "string" ? body.access_token.trim() : "";
     const clearToken = Boolean(body?.clear_access_token);
     const nextToken = clearToken ? "" : incomingToken || existing?.access_token || "";
 
+    const incomingSecret = typeof body?.app_secret === "string" ? body.app_secret.trim() : "";
+    const clearSecret = Boolean(body?.clear_app_secret);
+    const nextSecret = clearSecret ? "" : incomingSecret || existing?.app_secret || "";
+
     const upsertRow = {
       tenant_id: tenantId,
-      enabled: body?.enabled !== undefined ? Boolean(body.enabled) : Boolean(existing?.enabled),
-      phone_number_id:
-        body?.phone_number_id !== undefined
-          ? String(body.phone_number_id || "").trim()
-          : existing?.phone_number_id || "",
-      waba_id:
-        body?.waba_id !== undefined ? String(body.waba_id || "").trim() : existing?.waba_id || "",
+      enabled: nextEnabled,
+      phone_number_id: nextPhoneNumberId,
+      waba_id: nextWabaId,
       access_token: nextToken,
+      app_secret: nextSecret,
       webhook_verify_token: existing?.webhook_verify_token || randomHexToken(),
-      api_version:
-        body?.api_version !== undefined
-          ? String(body.api_version || "v21.0").trim() || "v21.0"
-          : existing?.api_version || "v21.0",
+      api_version: nextApiVersion,
       trigger_on_open:
         body?.trigger_on_open !== undefined
           ? Boolean(body.trigger_on_open)
@@ -340,30 +631,12 @@ Deno.serve(async (req: Request) => {
         body?.trigger_on_pickup_reminder !== undefined
           ? Boolean(body.trigger_on_pickup_reminder)
           : Boolean(existing?.trigger_on_pickup_reminder),
-      template_order_opened:
-        body?.template_order_opened !== undefined
-          ? String(body.template_order_opened || "agilos_os_aberta").trim()
-          : existing?.template_order_opened || "agilos_os_aberta",
-      template_order_ready:
-        body?.template_order_ready !== undefined
-          ? String(body.template_order_ready || "agilos_os_pronta").trim()
-          : existing?.template_order_ready || "agilos_os_pronta",
-      template_quality_review:
-        body?.template_quality_review !== undefined
-          ? String(body.template_quality_review || "agilos_aprovacao_qualidade").trim()
-          : existing?.template_quality_review || "agilos_aprovacao_qualidade",
-      template_order_delivered:
-        body?.template_order_delivered !== undefined
-          ? String(body.template_order_delivered || "agilos_os_entregue").trim()
-          : existing?.template_order_delivered || "agilos_os_entregue",
-      template_pickup_reminder:
-        body?.template_pickup_reminder !== undefined
-          ? String(body.template_pickup_reminder || "agilos_lembrete_retirada").trim()
-          : existing?.template_pickup_reminder || "agilos_lembrete_retirada",
-      template_language:
-        body?.template_language !== undefined
-          ? String(body.template_language || "pt_BR").trim()
-          : existing?.template_language || "pt_BR",
+      template_order_opened: nextTemplates.opened,
+      template_order_ready: nextTemplates.ready,
+      template_quality_review: nextTemplates.quality,
+      template_order_delivered: nextTemplates.delivered,
+      template_pickup_reminder: nextTemplates.reminder,
+      template_language: nextLang,
       updated_at: new Date().toISOString()
     };
 
@@ -374,24 +647,19 @@ Deno.serve(async (req: Request) => {
       .single();
 
     if (saveErr) {
-      return jsonResponse({ ok: false, error: saveErr.message || "Falha ao salvar configurações." }, 500);
+      return jsonResponse(req, { ok: false, error: saveErr.message || "Falha ao salvar configurações." }, 500);
     }
 
-    return jsonResponse({
+    return jsonResponse(req, {
       ok: true,
-      config: sanitizeConfigForClient(saved, webhookUrl, tenantId)
+      config: sanitizeConfigForClient(saved, webhookUrl, tenantId, canManage)
     });
   }
 
   // ACTION: test_connection
   if (action === "test_connection") {
-    const canManage =
-      profile.role === "SUPER_ADMIN" ||
-      profile.role === "ADMINISTRADOR" ||
-      Boolean(profile.custom_permissions?.manage_company);
-
     if (!canManage) {
-      return jsonResponse({ ok: false, error: "Apenas administradores podem testar a conexão." }, 403);
+      return jsonResponse(req, { ok: false, error: "Apenas administradores podem testar a conexão." }, 403);
     }
 
     const { data: cfg } = await admin
@@ -415,7 +683,15 @@ Deno.serve(async (req: Request) => {
 
     if (!phoneNumberId || !accessToken) {
       return jsonResponse(
+        req,
         { ok: false, error: "Informe o Phone Number ID e o Access Token da Meta para testar." },
+        400
+      );
+    }
+    if (!API_VERSION_RE.test(apiVersion) || !META_NUMERIC_ID_RE.test(phoneNumberId)) {
+      return jsonResponse(
+        req,
+        { ok: false, error: "Phone Number ID ou versão da Graph API em formato inválido." },
         400
       );
     }
@@ -434,7 +710,7 @@ Deno.serve(async (req: Request) => {
       const msg =
         verifyData?.error?.message ||
         `Falha ao validar credenciais na Meta (HTTP ${verifyResp.status}).`;
-      return jsonResponse({ ok: false, error: msg }, 400);
+      return jsonResponse(req, { ok: false, error: msg }, 400);
     }
 
     const nowIso = new Date().toISOString();
@@ -460,7 +736,6 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .maybeSingle();
 
-    // Optional test message dispatch
     const testPhoneRaw =
       typeof body?.test_recipient_phone === "string" ? body.test_recipient_phone.trim() : "";
     let testMessageId: string | null = null;
@@ -470,6 +745,7 @@ Deno.serve(async (req: Request) => {
       const e164 = normalizeBrazilWhatsAppE164(testPhoneRaw);
       if (!e164) {
         return jsonResponse(
+          req,
           { ok: false, error: "Número de destino para teste inválido. Informe DDD + número." },
           400
         );
@@ -477,6 +753,9 @@ Deno.serve(async (req: Request) => {
       const templateName =
         (typeof body?.test_template_name === "string" && body.test_template_name.trim()) ||
         "hello_world";
+      if (!TEMPLATE_NAME_RE.test(templateName)) {
+        return jsonResponse(req, { ok: false, error: "Nome de template de teste inválido." }, 400);
+      }
       const lang = templateName === "hello_world" ? "en_US" : cfg?.template_language || "pt_BR";
       const payload = buildMetaTemplatePayload(
         e164,
@@ -518,14 +797,14 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    return jsonResponse({
+    return jsonResponse(req, {
       ok: !testSendError,
       verified_phone_display: verifiedPhone,
       verified_business_name: verifiedName,
       quality_rating: verifyData?.quality_rating || null,
       meta_message_id: testMessageId,
       error: testSendError,
-      config: sanitizeConfigForClient(updatedCfg || cfg, webhookUrl, tenantId)
+      config: sanitizeConfigForClient(updatedCfg || cfg, webhookUrl, tenantId, canManage)
     });
   }
 
@@ -541,7 +820,7 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (!cfg || !cfg.enabled || !cfg.phone_number_id || !cfg.access_token) {
-      return jsonResponse({
+      return jsonResponse(req, {
         ok: false,
         skipped: true,
         reason: "API Oficial do WhatsApp não configurada ou desativada para esta empresa."
@@ -557,7 +836,7 @@ Deno.serve(async (req: Request) => {
     };
 
     if (!forceManual && !triggerEnabledMap[eventType]) {
-      return jsonResponse({
+      return jsonResponse(req, {
         ok: false,
         skipped: true,
         reason: `Gatilho ${eventType} desativado nas configurações da empresa.`
@@ -577,9 +856,18 @@ Deno.serve(async (req: Request) => {
       templateNameMap[eventType] ||
       "agilos_os_pronta";
 
+    const apiVersion = String(cfg.api_version || "v21.0").trim();
+    const cleanPhoneNumberId = String(cfg.phone_number_id || "").trim();
+    if (!API_VERSION_RE.test(apiVersion) || !META_NUMERIC_ID_RE.test(cleanPhoneNumberId)) {
+      return jsonResponse(req, { ok: false, error: "Configuração da Meta inválida." }, 400);
+    }
+    if (!TEMPLATE_NAME_RE.test(templateName)) {
+      return jsonResponse(req, { ok: false, error: "Nome de template inválido." }, 400);
+    }
+
     const e164 = normalizeBrazilWhatsAppE164(body?.recipient_phone);
     if (!e164) {
-      return jsonResponse({
+      return jsonResponse(req, {
         ok: false,
         skipped: true,
         reason: "Telefone do cliente inválido para envio via WhatsApp."
@@ -590,7 +878,6 @@ Deno.serve(async (req: Request) => {
       ? body.body_params.map((x: unknown) => String(x ?? ""))
       : [];
 
-    const apiVersion = cfg.api_version || "v21.0";
     const metaPayload = buildMetaTemplatePayload(
       e164,
       templateName,
@@ -600,7 +887,7 @@ Deno.serve(async (req: Request) => {
 
     const nowIso = new Date().toISOString();
     const metaResp = await fetch(
-      `https://graph.facebook.com/${apiVersion}/${cfg.phone_number_id}/messages`,
+      `https://graph.facebook.com/${apiVersion}/${cleanPhoneNumberId}/messages`,
       {
         method: "POST",
         headers: {
@@ -634,6 +921,7 @@ Deno.serve(async (req: Request) => {
     });
 
     return jsonResponse(
+      req,
       {
         ok: metaResp.ok,
         status: metaResp.ok ? "SENT" : "FAILED",
@@ -644,5 +932,5 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  return jsonResponse({ ok: false, error: `Ação desconhecida: ${action}` }, 400);
+  return jsonResponse(req, { ok: false, error: `Ação desconhecida: ${action}` }, 400);
 });

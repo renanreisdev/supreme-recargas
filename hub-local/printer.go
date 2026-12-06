@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1163,10 +1164,77 @@ func buildPlainTextPages(doc PrintDocumentPayload, cols int) [][]string {
 	return pages
 }
 
-func printRawNetwork(host string, port int, data []byte) error {
+type printerValidationError struct {
+	msg string
+}
+
+func (e *printerValidationError) Error() string {
+	return e.msg
+}
+
+func isPrivateRFC1918(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	if v4[0] == 10 {
+		return true
+	}
+	if v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31 {
+		return true
+	}
+	if v4[0] == 192 && v4[1] == 168 {
+		return true
+	}
+	return false
+}
+
+func (h *HubServer) validatePrinterNetworkTarget(host string, port int) (string, error) {
 	cleanHost := strings.TrimSpace(host)
 	if cleanHost == "" {
-		return fmt.Errorf("IP ou hostname da impressora de rede nao informado")
+		return "", &printerValidationError{msg: "IP ou hostname da impressora de rede nao informado"}
+	}
+	if h.allowLoopbackPrintForTest && cleanHost == "127.0.0.1" {
+		if port <= 0 || port > 65535 {
+			return "", &printerValidationError{msg: "Porta TCP de impressora invalida"}
+		}
+		return "127.0.0.1", nil
+	}
+	if port != 9100 && (port < 9101 || port > 9109) {
+		return "", &printerValidationError{msg: "Porta de impressora de rede nao permitida (use apenas 9100-9109)"}
+	}
+	if ip := net.ParseIP(cleanHost); ip != nil {
+		if !isPrivateRFC1918(ip) {
+			return "", &printerValidationError{msg: "Endereco da impressora fora da rede local privada RFC1918"}
+		}
+		return ip.To4().String(), nil
+	}
+	ips, err := net.LookupIP(cleanHost)
+	if err != nil || len(ips) == 0 {
+		return "", &printerValidationError{msg: "Nao foi possivel resolver hostname da impressora na rede local"}
+	}
+	var chosen string
+	for _, resolved := range ips {
+		if !isPrivateRFC1918(resolved) {
+			return "", &printerValidationError{msg: "Hostname resolveu para IP fora da rede local privada RFC1918"}
+		}
+		if chosen == "" {
+			chosen = resolved.To4().String()
+		}
+	}
+	if chosen == "" {
+		return "", &printerValidationError{msg: "Nenhum IPv4 privado valido encontrado para a impressora"}
+	}
+	return chosen, nil
+}
+
+func printRawNetwork(resolvedIP string, port int, data []byte) error {
+	cleanHost := strings.TrimSpace(resolvedIP)
+	if cleanHost == "" {
+		return &printerValidationError{msg: "IP da impressora de rede nao informado"}
 	}
 	if port <= 0 {
 		port = 9100
@@ -1217,9 +1285,13 @@ func (h *HubServer) dispatchPrintRequest(req PrintRequest) (string, int, error) 
 		if port <= 0 {
 			port = 9100
 		}
+		resolvedIP, valErr := h.validatePrinterNetworkTarget(req.NetworkHost, port)
+		if valErr != nil {
+			return "", 0, valErr
+		}
 		raw := buildEscPosReceipt(req.Document, paperMm, autoCut)
 		target := fmt.Sprintf("%s:%d", strings.TrimSpace(req.NetworkHost), port)
-		if err := printRawNetwork(req.NetworkHost, port, raw); err != nil {
+		if err := printRawNetwork(resolvedIP, port, raw); err != nil {
 			return target, 0, err
 		}
 		return target, len(raw), nil
@@ -1259,18 +1331,18 @@ func (h *HubServer) dispatchPrintRequest(req PrintRequest) (string, int, error) 
 
 func (h *HubServer) handleListPrinters(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 	printers, defName, err := listSystemPrinters()
 	if err != nil {
-		sendJSON(w, r, http.StatusInternalServerError, map[string]any{
+		h.sendJSON(w, r, http.StatusInternalServerError, map[string]any{
 			"ok":    false,
 			"error": err.Error(),
 		})
 		return
 	}
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":             true,
 		"printers":       printers,
 		"defaultPrinter": defName,
@@ -1279,30 +1351,35 @@ func (h *HubServer) handleListPrinters(w http.ResponseWriter, r *http.Request) {
 
 func (h *HubServer) handlePrint(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 	defer r.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Falha ao ler payload de impressao"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Falha ao ler payload de impressao"})
 		return
 	}
 	var req PrintRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido para impressao"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido para impressao"})
 		return
 	}
 
 	target, bytesWritten, err := h.dispatchPrintRequest(req)
 	if err != nil {
-		sendJSON(w, r, http.StatusBadGateway, map[string]any{
+		status := http.StatusBadGateway
+		var valErr *printerValidationError
+		if errors.As(err, &valErr) {
+			status = http.StatusBadRequest
+		}
+		h.sendJSON(w, r, status, map[string]any{
 			"ok":    false,
 			"error": err.Error(),
 		})
 		return
 	}
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":           true,
 		"mode":         req.Mode,
 		"target":       target,
@@ -1312,18 +1389,18 @@ func (h *HubServer) handlePrint(w http.ResponseWriter, r *http.Request) {
 
 func (h *HubServer) handlePrintTest(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
-		sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}
 	defer r.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Falha ao ler requisicao de teste"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "Falha ao ler requisicao de teste"})
 		return
 	}
 	var req PrintRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
+		h.sendJSON(w, r, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON invalido"})
 		return
 	}
 
@@ -1371,13 +1448,18 @@ func (h *HubServer) handlePrintTest(w http.ResponseWriter, r *http.Request) {
 
 	target, bytesWritten, err := h.dispatchPrintRequest(req)
 	if err != nil {
-		sendJSON(w, r, http.StatusBadGateway, map[string]any{
+		status := http.StatusBadGateway
+		var valErr *printerValidationError
+		if errors.As(err, &valErr) {
+			status = http.StatusBadRequest
+		}
+		h.sendJSON(w, r, status, map[string]any{
 			"ok":    false,
 			"error": err.Error(),
 		})
 		return
 	}
-	sendJSON(w, r, http.StatusOK, map[string]any{
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
 		"ok":           true,
 		"mode":         req.Mode,
 		"target":       target,

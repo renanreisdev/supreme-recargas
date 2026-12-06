@@ -5,6 +5,7 @@ import {
   WhatsAppOfficialConfigView
 } from '@/types';
 import { AppStore } from '@/lib/store';
+import { supabase } from '@/lib/supabase';
 
 export interface WhatsAppTemplateGuide {
   eventType: Exclude<WhatsAppEventType, 'TEST'>;
@@ -200,12 +201,22 @@ async function callWhatsAppEdgeFunction<T = any>(payload: Record<string, unknown
     throw new Error(ctx.error);
   }
 
+  let bearerToken = ctx.anonKey;
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData?.session?.access_token) {
+      bearerToken = sessionData.session.access_token;
+    }
+  } catch {
+    // Fallback para anonKey em ambiente offline/testes
+  }
+
   const resp = await fetch(ctx.endpointUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       apikey: ctx.anonKey,
-      Authorization: `Bearer ${ctx.anonKey}`,
+      Authorization: `Bearer ${bearerToken}`,
       'x-agilos-user-id': ctx.userId,
       'x-agilos-session-token': ctx.sessionToken
     },
@@ -244,6 +255,8 @@ export async function saveWhatsAppOfficialConfig(
   configPatch: Partial<WhatsAppOfficialConfigView> & {
     access_token?: string;
     clear_access_token?: boolean;
+    app_secret?: string;
+    clear_app_secret?: boolean;
   }
 ): Promise<WhatsAppOfficialConfigView> {
   const res = await callWhatsAppEdgeFunction<{
