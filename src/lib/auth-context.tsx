@@ -4,6 +4,8 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { useRouter, usePathname } from 'next/navigation';
 import { Profile, Company, UserRole } from '@/types';
 import { MOCK_PROFILES, MOCK_COMPANY_SUPREME, AppStore } from '@/lib/store';
+import { supabase } from '@/lib/supabase';
+import { logoutViaAuthBridge, syncUserAuthViaBridge } from '@/lib/auth-bridge';
 import { toast } from '@/lib/toast';
 
 const AUTH_STORAGE_KEY = 'supreme_auth_user';
@@ -116,7 +118,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (currentUser && reason === 'manual') {
       AppStore.logLogout(currentUser);
+      void logoutViaAuthBridge();
     }
+    void supabase.auth.signOut().catch(() => {});
 
     setCurrentUser(null);
     setImpersonatedTenantId(null);
@@ -181,6 +185,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }).catch(() => {});
 
             setCurrentUserState(fresh);
+            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+              supabase.auth.getSession().then(({ data: sessionData }) => {
+                if (!sessionData?.session) {
+                  localStorage.removeItem(AUTH_STORAGE_KEY);
+                  localStorage.removeItem(AUTH_SESSION_KEY);
+                  sessionStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+                  setCurrentUserState(null);
+                  toast.info('Atualização de segurança aplicada. Faça login novamente para continuar.');
+                  router.replace('/login');
+                }
+              }).catch(() => {});
+            }
             if (fresh.role === 'SUPER_ADMIN') {
               const savedImpersonation = sessionStorage.getItem(IMPERSONATION_STORAGE_KEY);
               if (savedImpersonation) {
@@ -321,6 +337,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ): { success: boolean; error?: string } => {
     if (!currentUser) return { success: false, error: 'Usuário não autenticado.' };
     try {
+      const localProfile = AppStore.getAllProfiles().find(p => p.id === currentUser.id);
+      if (!localProfile?.password) {
+        if (!resetMustChange && (!currentPassword || !currentPassword.trim())) {
+          return { success: false, error: 'Informe a sua senha atual para confirmar a alteração.' };
+        }
+        if (!newPassword || newPassword.trim().length < 6) {
+          return { success: false, error: 'A nova senha deve ter no mínimo 6 caracteres.' };
+        }
+        void syncUserAuthViaBridge({
+          targetUserId: currentUser.id,
+          currentPassword,
+          password: newPassword,
+          mustChangePassword: false
+        }).catch((err) => {
+          toast.error(err?.message || 'Não foi possível atualizar a senha no servidor.');
+        });
+        const updatedLocal = { ...currentUser, must_change_password: false };
+        setCurrentUser(updatedLocal);
+        return { success: true };
+      }
+
       const updated = resetMustChange
         ? AppStore.changeUserPassword(currentUser.id, newPassword, currentUser.full_name, true)
         : AppStore.changeOwnPassword(currentUser.id, currentPassword || '', newPassword);

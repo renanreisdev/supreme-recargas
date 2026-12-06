@@ -95,6 +95,7 @@ import { supabase } from './supabase';
 import { hashPassword, verifyPassword, isPasswordHashed, buildLgpdAnonymizedCustomer } from '@/lib/security';
 import { idbSet } from './offline-db';
 import { lanHubClient, getTerminalSyncConfig, resolveEffectiveHubUrl, LanMutationEvent } from './lan-hub-client';
+import { AuthBridgeHttpError, loginViaAuthBridge, syncUserAuthViaBridge } from './auth-bridge';
 
 const LOCAL_STORAGE_KEY = 'supreme_recargas_v4_clean';
 const OFFLINE_QUEUE_KEY = 'supreme_recargas_offline_queue_v1';
@@ -3040,6 +3041,16 @@ export class AppStore {
     this.saveStoreData(data);
     this.enqueueOrExecuteMutation({ table: 'profiles', action: 'INSERT', payload: newUser, tenant_id: newUser.tenant_id });
 
+    if (typeof window !== 'undefined' && user.password) {
+      void syncUserAuthViaBridge({
+        targetUserId: newUser.id,
+        email: newUser.email,
+        password: user.password,
+        isActive: newUser.is_active !== false,
+        mustChangePassword: mustChange
+      }).catch(() => {});
+    }
+
     this.logAudit({
       tenant_id: newUser.tenant_id,
       user_name: performedByName || 'Administrador',
@@ -3065,6 +3076,18 @@ export class AppStore {
     data.profiles[idx] = updated;
     this.saveStoreData(data);
     this.enqueueOrExecuteMutation({ table: 'profiles', action: 'UPDATE', payload: sanitizedUpdates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+
+    if (
+      typeof window !== 'undefined' &&
+      (updates.password !== undefined || updates.email !== undefined || updates.is_active !== undefined)
+    ) {
+      void syncUserAuthViaBridge({
+        targetUserId: id,
+        email: updates.email,
+        password: updates.password,
+        isActive: updates.is_active
+      }).catch(() => {});
+    }
 
     const diffs: string[] = [];
     if (updates.full_name !== undefined && updates.full_name !== old.full_name) diffs.push(`Nome de "${old.full_name}" para "${updates.full_name}"`);
@@ -3137,6 +3160,14 @@ export class AppStore {
       matchValue: id,
       tenant_id: user.tenant_id
     });
+
+    if (typeof window !== 'undefined') {
+      void syncUserAuthViaBridge({
+        targetUserId: id,
+        password: newPass,
+        mustChangePassword: resetMustChange ? false : undefined
+      }).catch(() => {});
+    }
 
     this.logAudit({
       tenant_id: user.tenant_id,
@@ -8025,6 +8056,108 @@ export class AppStore {
     let data = this.getStoreData();
     let profiles: Profile[] = data.profiles || MOCK_PROFILES;
     let user = profiles.find(p => p.email.toLowerCase().trim() === normalizedEmail);
+
+    // Primary secure flow: authenticate via agilos-auth Edge Function to receive real Supabase Auth JWT
+    const canUseRemoteAuth =
+      typeof window !== 'undefined' &&
+      Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL) &&
+      Boolean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    if (canUseRemoteAuth) {
+      try {
+        const bridgeRes = await loginViaAuthBridge({
+          email: normalizedEmail,
+          password: pass,
+          device: deviceInfo?.device || 'Navegador Web',
+          force: forceLogin
+        });
+
+        if (bridgeRes.requiresConfirmation) {
+          return {
+            user:
+              user ||
+              ({
+                id: '',
+                tenant_id: '',
+                full_name: normalizedEmail,
+                email: normalizedEmail,
+                role: 'ATENDENTE',
+                is_active: true,
+                created_at: new Date().toISOString()
+              } as Profile),
+            requiresConfirmation: true,
+            activeDevice: bridgeRes.activeDevice || 'Outro Dispositivo/Navegador',
+            activeAt: bridgeRes.activeAt || undefined
+          };
+        }
+
+        if (bridgeRes.ok && bridgeRes.session?.access_token && bridgeRes.user) {
+          await supabase.auth.setSession({
+            access_token: bridgeRes.session.access_token,
+            refresh_token: bridgeRes.session.refresh_token
+          });
+
+          if (!Array.isArray(data.profiles)) data.profiles = [];
+          const pIdx = data.profiles.findIndex(
+            (p: Profile) => p.id === bridgeRes.user!.id || p.email.toLowerCase().trim() === normalizedEmail
+          );
+          const mergedUser: Profile = {
+            ...(pIdx !== -1 ? data.profiles[pIdx] : {}),
+            ...bridgeRes.user
+          };
+          delete mergedUser.password;
+
+          if (pIdx !== -1) {
+            data.profiles[pIdx] = mergedUser;
+          } else {
+            data.profiles.push(mergedUser);
+          }
+
+          if (bridgeRes.company) {
+            if (!Array.isArray(data.companies)) data.companies = [];
+            const compIdx = data.companies.findIndex((c: Company) => c.id === bridgeRes.company!.id);
+            if (compIdx !== -1) {
+              data.companies[compIdx] = { ...data.companies[compIdx], ...bridgeRes.company };
+            } else {
+              data.companies.push(bridgeRes.company);
+            }
+          }
+
+          if (Array.isArray(bridgeRes.plans) && bridgeRes.plans.length > 0) {
+            data.plans = bridgeRes.plans.map((p: any) => this.normalizePlan(p));
+          }
+
+          if (bridgeRes.subscription && bridgeRes.user.tenant_id) {
+            if (!Array.isArray(data.subscriptions)) data.subscriptions = [];
+            const subIdx = data.subscriptions.findIndex(
+              (s: Subscription) => s.tenant_id === bridgeRes.user!.tenant_id
+            );
+            if (subIdx !== -1) {
+              data.subscriptions[subIdx] = { ...data.subscriptions[subIdx], ...bridgeRes.subscription };
+            } else {
+              data.subscriptions.push(bridgeRes.subscription);
+            }
+          }
+
+          if (bridgeRes.settings && bridgeRes.user.tenant_id) {
+            data.settings = bridgeRes.settings;
+            data.settingsByTenant = {
+              ...(data.settingsByTenant || {}),
+              [bridgeRes.user.tenant_id]: bridgeRes.settings
+            };
+          }
+
+          this.saveStoreData(data, true);
+          return { user: mergedUser };
+        }
+      } catch (err: any) {
+        if (err instanceof AuthBridgeHttpError && err.status >= 400 && err.status < 500) {
+          throw new Error(err.message || 'E-mail ou senha incorretos.');
+        }
+        // Only fall through to offline local cache if network/edge unreachable
+      }
+    }
 
     // If user is not found locally or has no password locally (e.g., fresh browser in production),
     // fetch profile and company from Supabase before rejecting authentication.

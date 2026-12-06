@@ -21,8 +21,10 @@ import {
   EyeOff,
   AlertCircle
 } from 'lucide-react';
-import { useAuth } from '@/lib/auth-context';
+import { useAuth, getBrowserDeviceDescription } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
+import { supabase } from '@/lib/supabase';
+import { registerCompanyViaAuthBridge } from '@/lib/auth-bridge';
 import { BusinessSegment, Plan } from '@/types';
 import { normalizeSingleSpaceText, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -61,7 +63,7 @@ function CadastroForm() {
   const searchParams = useSearchParams();
   const planParam = searchParams.get('plan');
 
-  const { login } = useAuth();
+  const { login, setCurrentUser } = useAuth();
 
   // Dynamic Plans State
   const [plans, setPlans] = useState<Plan[]>(() =>
@@ -151,8 +153,64 @@ function CadastroForm() {
 
       const matchedPlan = plans.find(p => p.id === selectedPlanId) || plans[0];
 
-      // Create new tenant with 14-day trial
-      const newCompany = AppStore.addCompany(
+      // Server-side registration via agilos-auth Edge Function (provisions auth.users + JWT + tenant)
+      if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+        const regRes = await registerCompanyViaAuthBridge({
+          tradeName: tradeName.trim(),
+          corporateName: tradeName.trim(),
+          cnpj: cnpj.trim() || '00.000.000/0001-00',
+          phone: phone.trim(),
+          city: city.trim() || 'São Paulo',
+          state: state || 'SP',
+          segment,
+          adminName: adminName.trim() || 'Administrador',
+          adminEmail: adminEmail.trim(),
+          adminPassword,
+          planId: matchedPlan?.id,
+          device: getBrowserDeviceDescription()
+        });
+
+        if (regRes.session?.access_token) {
+          await supabase.auth.setSession({
+            access_token: regRes.session.access_token,
+            refresh_token: regRes.session.refresh_token
+          });
+        }
+
+        if (regRes.user) {
+          const storeData = (AppStore as any).getStoreData();
+          if (regRes.company) {
+            storeData.companies = [
+              ...(storeData.companies || []).filter((c: any) => c.id !== regRes.company!.id),
+              regRes.company
+            ];
+          }
+          if (regRes.subscription) {
+            storeData.subscriptions = [
+              ...(storeData.subscriptions || []).filter((s: any) => s.tenant_id !== regRes.user!.tenant_id),
+              regRes.subscription
+            ];
+          }
+          storeData.profiles = [
+            ...(storeData.profiles || []).filter((p: any) => p.id !== regRes.user!.id),
+            regRes.user
+          ];
+          if (Array.isArray(regRes.plans) && regRes.plans.length > 0) {
+            storeData.plans = regRes.plans;
+          }
+          (AppStore as any).saveStoreData(storeData, true);
+          setCurrentUser(regRes.user);
+          if (regRes.user.tenant_id) {
+            AppStore.syncFromSupabase(regRes.user.tenant_id);
+          }
+          toast.success(`Bem-vindo ao Agil OS, ${adminName || tradeName}! Seus 14 dias de teste grátis começaram.`);
+          router.replace('/dashboard?welcome=true');
+          return;
+        }
+      }
+
+      // Offline fallback when Supabase env is absent
+      AppStore.addCompany(
         {
           trade_name: tradeName.trim(),
           corporate_name: tradeName.trim(),
