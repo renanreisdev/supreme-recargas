@@ -60,9 +60,6 @@ function LoginForm() {
     title: string;
     message: string;
   } | null>(null);
-  const [forgotCode, setForgotCode] = useState('');
-  const [forgotNewPass, setForgotNewPass] = useState('');
-  const [forgotStep, setForgotStep] = useState<'request' | 'confirm'>('request');
 
   const handleVerifyForgotEmail = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,7 +72,6 @@ function LoginForm() {
         title: 'Solicitação de redefinição processada',
         message: res.message
       });
-      setForgotStep('confirm');
     } catch (err: any) {
       setForgotFeedback({
         type: 'error',
@@ -84,32 +80,6 @@ function LoginForm() {
       });
     } finally {
       setIsSendingForgot(false);
-    }
-  };
-
-  const handleConfirmForgotCode = (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      AppStore.confirmPasswordResetByEmail(forgotEmail, forgotCode, forgotNewPass);
-      setForgotFeedback({
-        type: 'success',
-        title: 'Senha redefinida com sucesso!',
-        message: 'Você já pode fazer login com a nova senha.'
-      });
-      toast.success('Senha redefinida! Entre com sua nova senha.');
-      setTimeout(() => {
-        setShowForgotModal(false);
-        setForgotStep('request');
-        setForgotCode('');
-        setForgotNewPass('');
-        setForgotFeedback(null);
-      }, 1400);
-    } catch (err: any) {
-      setForgotFeedback({
-        type: 'error',
-        title: 'Código inválido ou expirado',
-        message: err?.message || 'Confira o código de 6 dígitos enviado para o seu e-mail.'
-      });
     }
   };
 
@@ -258,9 +228,6 @@ function LoginForm() {
                     setShowForgotModal(true);
                     setForgotEmail(email);
                     setForgotFeedback(null);
-                    setForgotStep('request');
-                    setForgotCode('');
-                    setForgotNewPass('');
                   }}
                   className="text-[11px] text-emerald-400 hover:text-emerald-300 underline underline-offset-2 transition-colors cursor-pointer"
                 >
@@ -361,7 +328,7 @@ function LoginForm() {
               </button>
             </div>
 
-            <form onSubmit={forgotStep === 'request' ? handleVerifyForgotEmail : handleConfirmForgotCode} className="space-y-4">
+            <form onSubmit={handleVerifyForgotEmail} className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-300 block">
                     Digite o e-mail da sua conta
@@ -371,7 +338,6 @@ function LoginForm() {
                     <Input
                       type="email"
                       required
-                      readOnly={forgotStep === 'confirm'}
                       placeholder="seu.email@empresa.com"
                       value={forgotEmail}
                       onChange={(e) => setForgotEmail(e.target.value)}
@@ -379,39 +345,6 @@ function LoginForm() {
                     />
                   </div>
                 </div>
-
-                {forgotStep === 'confirm' && (
-                  <div className="space-y-3">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-slate-300 block">
-                        Código de verificação (se já recebeu no e-mail)
-                      </label>
-                      <Input
-                        type="text"
-                        required
-                        inputMode="numeric"
-                        maxLength={6}
-                        placeholder="000000"
-                        value={forgotCode}
-                        onChange={(e) => setForgotCode(e.target.value)}
-                        className="text-xs font-mono bg-slate-950/80 border-slate-700 text-white tracking-widest h-10"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-slate-300 block">
-                        Nova Senha
-                      </label>
-                      <Input
-                        type="password"
-                        required
-                        placeholder="Mínimo 4 caracteres"
-                        value={forgotNewPass}
-                        onChange={(e) => setForgotNewPass(e.target.value)}
-                        className="text-xs bg-slate-950/80 border-slate-700 text-white h-10"
-                      />
-                    </div>
-                  </div>
-                )}
 
                 {forgotFeedback && (
                   <div className={`p-3.5 rounded-xl border text-xs leading-relaxed space-y-1 ${
@@ -427,20 +360,6 @@ function LoginForm() {
                 )}
 
                 <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
-                  {forgotStep === 'confirm' && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setForgotStep('request');
-                        setForgotFeedback(null);
-                      }}
-                      className="text-xs text-slate-400 hover:text-white mr-auto"
-                    >
-                      Reenviar
-                    </Button>
-                  )}
                   <Button
                     type="button"
                     variant="outline"
@@ -448,7 +367,6 @@ function LoginForm() {
                     onClick={() => {
                       setShowForgotModal(false);
                       setForgotFeedback(null);
-                      setForgotStep('request');
                     }}
                     className="text-xs border-slate-700 text-slate-300 hover:bg-slate-800"
                   >
@@ -460,11 +378,7 @@ function LoginForm() {
                     disabled={isSendingForgot}
                     className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-9 px-4 gap-1.5 shadow-md shadow-emerald-950/40"
                   >
-                    {isSendingForgot
-                      ? 'Enviando...'
-                      : forgotStep === 'request'
-                        ? 'Solicitar Redefinição'
-                        : 'Confirmar Nova Senha'}
+                    {isSendingForgot ? 'Enviando...' : 'Solicitar Redefinição'}
                   </Button>
                 </div>
               </form>

@@ -136,6 +136,38 @@ function loadState() {
 let state = loadState();
 const seenSet = new Set(Array.isArray(state.seenMutationIds) ? state.seenMutationIds : []);
 const sseClients = new Map();
+const streamTickets = new Map();
+
+function issueStreamTicket() {
+  const ticket = crypto.randomBytes(16).toString('hex');
+  const now = Date.now();
+  for (const [k, exp] of streamTickets.entries()) {
+    if (now > exp) streamTickets.delete(k);
+  }
+  streamTickets.set(ticket, now + 60000);
+  return ticket;
+}
+
+function consumeStreamTicket(ticket) {
+  const clean = String(ticket || '').trim();
+  if (!clean) return false;
+  const exp = streamTickets.get(clean);
+  if (!exp) return false;
+  streamTickets.delete(clean);
+  return Date.now() <= exp;
+}
+
+function isLoopbackRemote(req) {
+  const raw = String(req?.socket?.remoteAddress || '').replace(/^::ffff:/i, '');
+  return raw === '127.0.0.1' || raw === '::1' || raw === 'localhost';
+}
+
+function isAllowedTenantValue(val) {
+  const expected = String(CONFIG.tenantId || '').trim();
+  if (!expected) return true;
+  if (val === undefined || val === null || String(val).trim() === '') return true;
+  return String(val).trim() === expected;
+}
 
 function saveStateAtomic() {
   state.updatedAt = new Date().toISOString();
@@ -201,7 +233,7 @@ function setCorsHeaders(req, res) {
   if (origin && isAllowedOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AgilOS-Token, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-AgilOS-Token, X-AgilOS-Role, Authorization');
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
   }
 }
@@ -303,16 +335,16 @@ function applyMutationToSnapshot(mutation, entitySnapshot) {
     if (mutation.action === 'INSERT' && payload.id) {
       snap.serviceOrders = upsertById(snap.serviceOrders || [], payload);
     } else if (mutation.action === 'UPDATE' && mutation.matchValue) {
-      const idx = (snap.serviceOrders || []).findIndex((o) => o.id === mutation.matchValue);
+      const idx = (snap.serviceOrders || []).findIndex((o) => o.id === mutation.matchValue && isAllowedTenantValue(o.tenant_id));
       if (idx !== -1) {
         snap.serviceOrders[idx] = { ...snap.serviceOrders[idx], ...payload };
       }
     } else if (mutation.action === 'DELETE' && mutation.matchValue) {
-      snap.serviceOrders = (snap.serviceOrders || []).filter((o) => o.id !== mutation.matchValue);
+      snap.serviceOrders = (snap.serviceOrders || []).filter((o) => !(o.id === mutation.matchValue && isAllowedTenantValue(o.tenant_id)));
     }
   } else if (mutation.table === 'service_order_items' && mutation.action === 'UPDATE' && mutation.matchValue) {
     for (const order of snap.serviceOrders || []) {
-      if (!Array.isArray(order.items)) continue;
+      if (!isAllowedTenantValue(order.tenant_id) || !Array.isArray(order.items)) continue;
       const itemIdx = order.items.findIndex((it) => it.id === mutation.matchValue);
       if (itemIdx !== -1) {
         order.items[itemIdx] = { ...order.items[itemIdx], ...payload };
@@ -323,7 +355,7 @@ function applyMutationToSnapshot(mutation, entitySnapshot) {
     if (mutation.action === 'INSERT' && payload.id) {
       snap.customers = upsertById(snap.customers || [], payload);
     } else if (mutation.action === 'UPDATE' && mutation.matchValue) {
-      const idx = (snap.customers || []).findIndex((c) => c.id === mutation.matchValue);
+      const idx = (snap.customers || []).findIndex((c) => c.id === mutation.matchValue && isAllowedTenantValue(c.tenant_id));
       if (idx !== -1) snap.customers[idx] = { ...snap.customers[idx], ...payload };
     }
   } else if (mutation.table === 'payments' && mutation.action === 'INSERT' && payload.id) {
@@ -332,11 +364,11 @@ function applyMutationToSnapshot(mutation, entitySnapshot) {
     if (mutation.action === 'INSERT' && payload.id) {
       snap.cashRegisters = upsertById(snap.cashRegisters || [], { movements: [], ...payload });
     } else if (mutation.action === 'UPDATE' && mutation.matchValue) {
-      const idx = (snap.cashRegisters || []).findIndex((r) => r.id === mutation.matchValue);
+      const idx = (snap.cashRegisters || []).findIndex((r) => r.id === mutation.matchValue && isAllowedTenantValue(r.tenant_id));
       if (idx !== -1) snap.cashRegisters[idx] = { ...snap.cashRegisters[idx], ...payload };
     }
   } else if (mutation.table === 'cash_register_movements' && mutation.action === 'INSERT' && payload.register_id) {
-    const regIdx = (snap.cashRegisters || []).findIndex((r) => r.id === payload.register_id);
+    const regIdx = (snap.cashRegisters || []).findIndex((r) => r.id === payload.register_id && isAllowedTenantValue(r.tenant_id));
     if (regIdx !== -1) {
       const movs = Array.isArray(snap.cashRegisters[regIdx].movements) ? snap.cashRegisters[regIdx].movements : [];
       snap.cashRegisters[regIdx].movements = upsertById(movs, payload);
@@ -363,6 +395,19 @@ async function handleRequest(req, res) {
   }
 
   if (req.method === 'GET' && pathname === '/') {
+    const statusCsp = "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+    if (!isLoopbackRemote(req) && !isAuthorized(req, urlObj)) {
+      setCorsHeaders(req, res);
+      res.writeHead(401, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy': statusCsp
+      });
+      res.end('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Agil OS LAN Hub</title></head><body><h2>Agil OS LAN Hub</h2><p>Autenticacao necessaria para acesso remoto.</p></body></html>');
+      return;
+    }
     const ips = getLanIpv4Addresses();
     const clientsHtml = Array.from(sseClients.values())
       .map((c) => \`<li><strong>\${escapeHtml(c.terminalLabel)}</strong> (\${escapeHtml(c.terminalId)})</li>\`)
@@ -371,7 +416,9 @@ async function handleRequest(req, res) {
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': "frame-ancestors 'none'"
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': statusCsp
     });
     res.end(\`<!doctype html>
 <html lang="pt-BR">
@@ -440,7 +487,15 @@ h1{color:#34d399;margin-top:0}</style></head>
     });
   }
 
-  if (!isAuthorized(req, urlObj)) {
+  if (req.method === 'POST' && pathname === '/api/sync/stream-ticket') {
+    if (!isAuthorized(req, urlObj)) {
+      return sendJson(req, res, 401, { ok: false, error: 'Token invalido ou ausente.' });
+    }
+    const ticket = issueStreamTicket();
+    return sendJson(req, res, 200, { ok: true, ticket, expiresInSeconds: 60 });
+  }
+
+  if (!(req.method === 'GET' && pathname === '/api/sync/stream') && !isAuthorized(req, urlObj)) {
     return sendJson(req, res, 401, { ok: false, error: 'Token invalido ou ausente.' });
   }
 
@@ -459,6 +514,27 @@ h1{color:#34d399;margin-top:0}</style></head>
     try {
       const body = await readJsonBody(req);
       const snap = body?.snapshot || body || {};
+      if (!isAllowedTenantValue(body?.tenantId) || !isAllowedTenantValue(snap?.tenantId)) {
+        return sendJson(req, res, 403, { ok: false, error: 'Snapshot cross-tenant bloqueado.' });
+      }
+      for (const listKey of ['serviceOrders', 'customers', 'payments', 'cashRegisters']) {
+        if (Array.isArray(snap[listKey])) {
+          for (const item of snap[listKey]) {
+            if (item && !isAllowedTenantValue(item.tenant_id)) {
+              return sendJson(req, res, 403, { ok: false, error: 'Registro cross-tenant detectado no snapshot.' });
+            }
+          }
+        }
+      }
+      const isLocalAdminConsole = isLoopbackRemote(req);
+      if (
+        Array.isArray(snap.serviceOrders) &&
+        snap.serviceOrders.length === 0 &&
+        (state.snapshot.serviceOrders || []).length > 0 &&
+        !(body?.allowEmptyOverwrite === true && isLocalAdminConsole)
+      ) {
+        return sendJson(req, res, 409, { ok: false, error: 'Sobrescrita vazia de snapshot bloqueada por proteção.' });
+      }
       if (Array.isArray(snap.serviceOrders)) {
         state.snapshot.serviceOrders = snap.serviceOrders;
         const yr = new Date().getFullYear();
@@ -517,6 +593,17 @@ h1{color:#34d399;margin-top:0}</style></head>
       if (!mutation || !mutation.id) {
         return sendJson(req, res, 400, { ok: false, error: 'Mutation invalida (id obrigatorio)' });
       }
+      if (
+        !isAllowedTenantValue(body?.tenantId) ||
+        !isAllowedTenantValue(mutation?.tenant_id) ||
+        !isAllowedTenantValue(mutation?.payload?.tenant_id) ||
+        (entitySnapshot &&
+          ['serviceOrder', 'customer', 'payment', 'cashRegister'].some(
+            (k) => entitySnapshot[k] && !isAllowedTenantValue(entitySnapshot[k].tenant_id)
+          ))
+      ) {
+        return sendJson(req, res, 403, { ok: false, error: 'Mutação cross-tenant bloqueada.' });
+      }
 
       if (seenSet.has(mutation.id)) {
         return sendJson(req, res, 200, { ok: true, deduplicated: true, revision: state.revision });
@@ -550,6 +637,11 @@ h1{color:#34d399;margin-top:0}</style></head>
   }
 
   if (req.method === 'GET' && pathname === '/api/sync/stream') {
+    const ticket = String(urlObj.searchParams.get('ticket') || '').trim();
+    const ticketOk = ticket ? consumeStreamTicket(ticket) : false;
+    if (!ticketOk && !isAuthorized(req, urlObj)) {
+      return sendJson(req, res, 401, { ok: false, error: 'Token ou ticket SSE invalido.' });
+    }
     const clientId = \`cli_\${Date.now()}_\${Math.random().toString(36).slice(2, 8)}\`;
     const terminalId = urlObj.searchParams.get('terminalId') || clientId;
     const terminalLabel = urlObj.searchParams.get('terminalLabel') || 'Terminal';
@@ -712,7 +804,7 @@ function ensureSelfSignedCertificate() {
     const b64Lines = certDer.toString('base64').match(/.{1,64}/g)?.join('\\n') || '';
     const certPem = \`-----BEGIN CERTIFICATE-----\\n\${b64Lines}\\n-----END CERTIFICATE-----\\n\`;
 
-    fs.writeFileSync(KEY_FILE, privateKey, 'utf8');
+    fs.writeFileSync(KEY_FILE, privateKey, { encoding: 'utf8', mode: 0o600 });
     fs.writeFileSync(CERT_FILE, certPem, 'utf8');
     return { key: Buffer.from(privateKey, 'utf8'), cert: Buffer.from(certPem, 'utf8') };
   } catch (err) {
@@ -888,8 +980,8 @@ start "" /min cmd /c "$StartBat"
 try {
   netsh advfirewall firewall delete rule name="Agil OS LAN Hub HTTP" *> $null
   netsh advfirewall firewall delete rule name="Agil OS LAN Hub HTTPS" *> $null
-  netsh advfirewall firewall add rule name="Agil OS LAN Hub HTTP" dir=in action=allow protocol=TCP localport=$HttpPort *> $null
-  netsh advfirewall firewall add rule name="Agil OS LAN Hub HTTPS" dir=in action=allow protocol=TCP localport=$HttpsPort *> $null
+  netsh advfirewall firewall add rule name="Agil OS LAN Hub HTTP" dir=in action=allow protocol=TCP localport=$HttpPort profile=private,domain *> $null
+  netsh advfirewall firewall add rule name="Agil OS LAN Hub HTTPS" dir=in action=allow protocol=TCP localport=$HttpsPort profile=private,domain *> $null
 } catch {}
 
 Write-Host '[3/3] Iniciando Hub Local LAN do Agil OS...' -ForegroundColor Cyan
@@ -942,7 +1034,7 @@ title Instalador Hub Local LAN - Agil OS
 
 echo ============================================================================
 echo   AGIL OS - INSTALADOR AUTOMATICO DO HUB LOCAL LAN (NIVEL 2)
-echo   Empresa: ${config.companyName.replace(/["&|<>^%]/g, '')}
+echo   Empresa: ${config.companyName.replace(/[\r\n\x00-\x1f"&|<>^%!]/g, ' ').trim()}
 echo   Nao precisa ter nada instalado: runtime + HTTPS local incluidos!
 echo ============================================================================
 echo.
@@ -995,6 +1087,7 @@ echo "==========================================================================
 HUB_DIR="\${HOME}/.agilos-hub"
 RUNTIME_DIR="\${HUB_DIR}/runtime"
 mkdir -p "\${HUB_DIR}"
+chmod 700 "\${HUB_DIR}"
 
 NODE_BIN=""
 if [ -x "\${RUNTIME_DIR}/bin/node" ]; then
@@ -1042,7 +1135,7 @@ cat << 'EOF_B64' | base64 -d > "\${HUB_DIR}/agilos-lan-hub.mjs"
 ${b64}
 EOF_B64
 
-chmod +x "\${HUB_DIR}/agilos-lan-hub.mjs"
+chmod 600 "\${HUB_DIR}/agilos-lan-hub.mjs"
 
 pkill -f "agilos-lan-hub.mjs" >/dev/null 2>&1 || true
 echo "[OK] Hub instalado em: \${HUB_DIR}/agilos-lan-hub.mjs"

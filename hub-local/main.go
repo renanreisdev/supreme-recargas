@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -73,13 +74,15 @@ type sseClient struct {
 }
 
 type HubServer struct {
-	mu              sync.RWMutex
-	dataDir         string
-	config          HubConfig
-	state           HubState
-	seenSet         map[string]struct{}
-	clientsMu       sync.RWMutex
-	clients         map[string]*sseClient
+	mu                        sync.RWMutex
+	dataDir                   string
+	config                    HubConfig
+	state                     HubState
+	seenSet                   map[string]struct{}
+	clientsMu                 sync.RWMutex
+	clients                   map[string]*sseClient
+	ticketsMu                 sync.Mutex
+	streamTickets             map[string]time.Time
 	startedAt                 time.Time
 	httpsReady                bool
 	allowLoopbackPrintForTest bool
@@ -222,10 +225,11 @@ func newHubServer(dataDir string) (*HubServer, error) {
 	}
 
 	h := &HubServer{
-		dataDir:   dataDir,
-		seenSet:   make(map[string]struct{}),
-		clients:   make(map[string]*sseClient),
-		startedAt: time.Now(),
+		dataDir:       dataDir,
+		seenSet:       make(map[string]struct{}),
+		clients:       make(map[string]*sseClient),
+		streamTickets: make(map[string]time.Time),
+		startedAt:     time.Now(),
 	}
 
 	h.loadConfig()
@@ -505,7 +509,7 @@ func (h *HubServer) setCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	if origin != "" && h.isAllowedOrigin(origin) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-AgilOS-Token, Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-AgilOS-Token, X-AgilOS-Role, Authorization")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 	}
 }
@@ -614,6 +618,9 @@ func (h *HubServer) applyMutationLocked(mutation map[string]any, entitySnapshot 
 		} else if action == "UPDATE" && matchVal != "" && payload != nil {
 			for i, ord := range h.state.Snapshot.ServiceOrders {
 				if id, _ := ord["id"].(string); id == matchVal {
+					if curTenant, _ := ord["tenant_id"].(string); curTenant != "" && h.config.TenantID != "" && curTenant != h.config.TenantID {
+						return
+					}
 					for k, v := range payload {
 						h.state.Snapshot.ServiceOrders[i][k] = v
 					}
@@ -623,15 +630,21 @@ func (h *HubServer) applyMutationLocked(mutation map[string]any, entitySnapshot 
 		} else if action == "DELETE" && matchVal != "" {
 			filtered := make([]map[string]any, 0, len(h.state.Snapshot.ServiceOrders))
 			for _, ord := range h.state.Snapshot.ServiceOrders {
-				if id, _ := ord["id"].(string); id != matchVal {
-					filtered = append(filtered, ord)
+				id, _ := ord["id"].(string)
+				curTenant, _ := ord["tenant_id"].(string)
+				if id == matchVal && (curTenant == "" || h.config.TenantID == "" || curTenant == h.config.TenantID) {
+					continue
 				}
+				filtered = append(filtered, ord)
 			}
 			h.state.Snapshot.ServiceOrders = filtered
 		}
 	case "service_order_items":
 		if action == "UPDATE" && matchVal != "" && payload != nil {
 			for _, ord := range h.state.Snapshot.ServiceOrders {
+				if curTenant, _ := ord["tenant_id"].(string); curTenant != "" && h.config.TenantID != "" && curTenant != h.config.TenantID {
+					continue
+				}
 				items, ok := ord["items"].([]any)
 				if !ok {
 					continue
@@ -656,6 +669,9 @@ func (h *HubServer) applyMutationLocked(mutation map[string]any, entitySnapshot 
 		} else if action == "UPDATE" && matchVal != "" && payload != nil {
 			for i, c := range h.state.Snapshot.Customers {
 				if id, _ := c["id"].(string); id == matchVal {
+					if curTenant, _ := c["tenant_id"].(string); curTenant != "" && h.config.TenantID != "" && curTenant != h.config.TenantID {
+						return
+					}
 					for k, v := range payload {
 						h.state.Snapshot.Customers[i][k] = v
 					}
@@ -676,6 +692,9 @@ func (h *HubServer) applyMutationLocked(mutation map[string]any, entitySnapshot 
 		} else if action == "UPDATE" && matchVal != "" && payload != nil {
 			for i, r := range h.state.Snapshot.CashRegisters {
 				if id, _ := r["id"].(string); id == matchVal {
+					if curTenant, _ := r["tenant_id"].(string); curTenant != "" && h.config.TenantID != "" && curTenant != h.config.TenantID {
+						return
+					}
 					for k, v := range payload {
 						h.state.Snapshot.CashRegisters[i][k] = v
 					}
@@ -688,6 +707,9 @@ func (h *HubServer) applyMutationLocked(mutation map[string]any, entitySnapshot 
 			regID, _ := payload["register_id"].(string)
 			for i, r := range h.state.Snapshot.CashRegisters {
 				if id, _ := r["id"].(string); id == regID {
+					if curTenant, _ := r["tenant_id"].(string); curTenant != "" && h.config.TenantID != "" && curTenant != h.config.TenantID {
+						return
+					}
 					movs, _ := r["movements"].([]any)
 					h.state.Snapshot.CashRegisters[i]["movements"] = append(movs, payload)
 					break
@@ -787,6 +809,8 @@ func (h *HubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleReserveOrderNumber(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/api/sync/mutate":
 		h.handleMutate(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/sync/stream-ticket":
+		h.handleStreamTicket(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/sync/stream":
 		h.handleStream(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/printers":
@@ -800,7 +824,70 @@ func (h *HubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *HubServer) issueStreamTicket() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	ticket := hex.EncodeToString(raw)
+	now := time.Now()
+	h.ticketsMu.Lock()
+	for k, exp := range h.streamTickets {
+		if now.After(exp) {
+			delete(h.streamTickets, k)
+		}
+	}
+	h.streamTickets[ticket] = now.Add(60 * time.Second)
+	h.ticketsMu.Unlock()
+	return ticket, nil
+}
+
+func (h *HubServer) consumeStreamTicket(ticket string) bool {
+	clean := strings.TrimSpace(ticket)
+	if clean == "" {
+		return false
+	}
+	now := time.Now()
+	h.ticketsMu.Lock()
+	defer h.ticketsMu.Unlock()
+	exp, ok := h.streamTickets[clean]
+	if ok {
+		delete(h.streamTickets, clean)
+		return !now.After(exp)
+	}
+	return false
+}
+
+func (h *HubServer) validateTenantIDValue(val any) bool {
+	h.mu.RLock()
+	configuredTenant := strings.TrimSpace(h.config.TenantID)
+	h.mu.RUnlock()
+	if configuredTenant == "" {
+		return true
+	}
+	s, ok := val.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return true
+	}
+	return strings.TrimSpace(s) == configuredTenant
+}
+
 func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
+	isLocal := isLoopbackRemote(r.RemoteAddr)
+	if !isLocal {
+		if ok, _ := h.checkAuthorized(r); !ok {
+			h.setCORSHeaders(w, r)
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprintf(w, `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Agil OS Hub Local</title></head><body style="font-family:system-ui,sans-serif;background:#0b0f19;color:#e2e8f0;padding:32px;max-width:560px;margin:auto"><h2>Agil OS Hub Local</h2><p>Autenticacao necessaria para visualizar o painel remoto. Acesse pelo computador servidor (localhost) ou forneca o header <code>X-AgilOS-Token</code>.</p></body></html>`)
+			return
+		}
+	}
+
 	h.mu.RLock()
 	cfg := h.config
 	st := h.state
@@ -810,7 +897,6 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 	ips := getLanIPv4Addresses()
 	clients := h.listConnectedClients()
 	paired := strings.TrimSpace(cfg.Token) != ""
-	isLocal := isLoopbackRemote(r.RemoteAddr)
 
 	var ipHtml strings.Builder
 	ipHtml.WriteString(fmt.Sprintf("<li>Este computador (HTTP): <code>http://localhost:%d</code></li>", cfg.Port))
@@ -870,7 +956,9 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 
 	h.setCORSHeaders(w, r)
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, `<!doctype html>
@@ -1236,8 +1324,36 @@ func (h *HubServer) handlePostSnapshot(w http.ResponseWriter, r *http.Request) {
 		snapMap = nested
 	}
 
+	if !h.validateTenantIDValue(body["tenantId"]) || !h.validateTenantIDValue(snapMap["tenantId"]) {
+		h.sendJSON(w, r, http.StatusForbidden, map[string]any{"ok": false, "error": "Snapshot cross-tenant bloqueado."})
+		return
+	}
+	for _, listKey := range []string{"serviceOrders", "customers", "payments", "cashRegisters"} {
+		if rawList, ok := snapMap[listKey].([]any); ok {
+			for _, item := range rawList {
+				if m, ok := item.(map[string]any); ok {
+					if !h.validateTenantIDValue(m["tenant_id"]) {
+						h.sendJSON(w, r, http.StatusForbidden, map[string]any{"ok": false, "error": "Registro cross-tenant detectado no snapshot."})
+						return
+					}
+				}
+			}
+		}
+	}
+
+	allowEmptyOverwrite, _ := body["allowEmptyOverwrite"].(bool)
+	isLocalAdminConsole := isLoopbackRemote(r.RemoteAddr)
+
 	h.mu.Lock()
 	if rawOrders, ok := snapMap["serviceOrders"].([]any); ok {
+		if len(rawOrders) == 0 && len(h.state.Snapshot.ServiceOrders) > 0 && !(allowEmptyOverwrite && isLocalAdminConsole) {
+			h.mu.Unlock()
+			h.sendJSON(w, r, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"error": "Sobrescrita vazia de snapshot bloqueada por proteção.",
+			})
+			return
+		}
 		orders := make([]map[string]any, 0, len(rawOrders))
 		yr := time.Now().Year()
 		maxSeq := 0
@@ -1378,6 +1494,27 @@ func (h *HubServer) handleMutate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	entitySnap, _ := body["entitySnapshot"].(map[string]any)
+	if !h.validateTenantIDValue(body["tenantId"]) ||
+		!h.validateTenantIDValue(mutation["tenant_id"]) ||
+		(func() bool {
+			if p, ok := mutation["payload"].(map[string]any); ok {
+				return !h.validateTenantIDValue(p["tenant_id"])
+			}
+			return false
+		}()) {
+		h.sendJSON(w, r, http.StatusForbidden, map[string]any{"ok": false, "error": "Mutação cross-tenant bloqueada."})
+		return
+	}
+	if entitySnap != nil {
+		for _, snapKey := range []string{"serviceOrder", "customer", "payment", "cashRegister"} {
+			if sub, ok := entitySnap[snapKey].(map[string]any); ok {
+				if !h.validateTenantIDValue(sub["tenant_id"]) {
+					h.sendJSON(w, r, http.StatusForbidden, map[string]any{"ok": false, "error": "Snapshot cross-tenant bloqueado."})
+					return
+				}
+			}
+		}
+	}
 	terminalID, _ := body["terminalId"].(string)
 	if terminalID == "" {
 		terminalID = "unknown"
@@ -1429,8 +1566,31 @@ func (h *HubServer) handleMutate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *HubServer) handleStream(w http.ResponseWriter, r *http.Request) {
+func (h *HubServer) handleStreamTicket(w http.ResponseWriter, r *http.Request) {
 	if ok, msg := h.checkAuthorized(r); !ok {
+		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
+		return
+	}
+	ticket, err := h.issueStreamTicket()
+	if err != nil {
+		h.sendJSON(w, r, http.StatusInternalServerError, map[string]any{"ok": false, "error": "Falha ao emitir ticket SSE"})
+		return
+	}
+	h.sendJSON(w, r, http.StatusOK, map[string]any{
+		"ok":               true,
+		"ticket":           ticket,
+		"expiresInSeconds": 60,
+	})
+}
+
+func (h *HubServer) handleStream(w http.ResponseWriter, r *http.Request) {
+	ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
+	if ticket != "" {
+		if !h.consumeStreamTicket(ticket) {
+			h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Ticket SSE inválido ou expirado."})
+			return
+		}
+	} else if ok, msg := h.checkAuthorized(r); !ok {
 		h.sendJSON(w, r, http.StatusUnauthorized, map[string]any{"ok": false, "error": msg})
 		return
 	}

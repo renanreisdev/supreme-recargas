@@ -32,6 +32,7 @@ import {
 import { AppStore, MOCK_COMPANY_SUPREME } from '@/lib/store';
 import { ServiceOrder, Company, ItemQualityReview } from '@/types';
 import { formatDate, formatDateTime, formatCurrency, getStatusBadgeConfig, getPaymentStatusBadge } from '@/lib/utils';
+import { isSafeImageDataUrl } from '@/lib/security';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -281,7 +282,8 @@ export default function PublicTrackingPage() {
                 {order.items?.map((it, idx) => {
                   const itStatus = getStatusBadgeConfig(it.status);
                   const qualityReview: ItemQualityReview | undefined = it.custom_field_values?.quality_review || it.quality_review;
-                  const hasPhotos = Boolean(qualityReview?.photos && qualityReview.photos.length > 0);
+                  const safePhotos = (qualityReview?.photos || []).filter(p => isSafeImageDataUrl(p?.data_url));
+                  const hasPhotos = safePhotos.length > 0;
                   const isEditingDecision = editingDecisionItemId === it.id;
                   const showDecisionForm = Boolean(
                     qualityReview?.request_approval &&
@@ -367,7 +369,7 @@ export default function PublicTrackingPage() {
 
                           {hasPhotos && (
                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                              {qualityReview!.photos.map((photo, pIdx) => (
+                              {safePhotos.map((photo, pIdx) => (
                                 <button
                                   key={photo.id || pIdx}
                                   type="button"
@@ -538,7 +540,7 @@ export default function PublicTrackingPage() {
       </div>
 
       {/* Lightbox Modal for Quality Photo Inspection */}
-      {lightboxPhoto && (
+      {lightboxPhoto && isSafeImageDataUrl(lightboxPhoto.url) && (
         <div
           onClick={() => setLightboxPhoto(null)}
           className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"

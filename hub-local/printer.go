@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -1336,9 +1337,10 @@ func (h *HubServer) handleListPrinters(w http.ResponseWriter, r *http.Request) {
 	}
 	printers, defName, err := listSystemPrinters()
 	if err != nil {
+		log.Printf("[Hub LAN] listSystemPrinters erro: %v", err)
 		h.sendJSON(w, r, http.StatusInternalServerError, map[string]any{
 			"ok":    false,
-			"error": err.Error(),
+			"error": "Falha ao consultar impressoras locais.",
 		})
 		return
 	}
@@ -1369,13 +1371,17 @@ func (h *HubServer) handlePrint(w http.ResponseWriter, r *http.Request) {
 	target, bytesWritten, err := h.dispatchPrintRequest(req)
 	if err != nil {
 		status := http.StatusBadGateway
+		clientMsg := "Falha ao comunicar com a impressora."
 		var valErr *printerValidationError
 		if errors.As(err, &valErr) {
 			status = http.StatusBadRequest
+			clientMsg = err.Error()
+		} else {
+			log.Printf("[Hub LAN] erro na impressao (%s): %v", req.Mode, err)
 		}
 		h.sendJSON(w, r, status, map[string]any{
 			"ok":    false,
-			"error": err.Error(),
+			"error": clientMsg,
 		})
 		return
 	}
@@ -1449,13 +1455,17 @@ func (h *HubServer) handlePrintTest(w http.ResponseWriter, r *http.Request) {
 	target, bytesWritten, err := h.dispatchPrintRequest(req)
 	if err != nil {
 		status := http.StatusBadGateway
+		clientMsg := "Falha ao comunicar com a impressora."
 		var valErr *printerValidationError
 		if errors.As(err, &valErr) {
 			status = http.StatusBadRequest
+			clientMsg = err.Error()
+		} else {
+			log.Printf("[Hub LAN] erro na impressao (%s): %v", req.Mode, err)
 		}
 		h.sendJSON(w, r, status, map[string]any{
 			"ok":    false,
-			"error": err.Error(),
+			"error": clientMsg,
 		})
 		return
 	}

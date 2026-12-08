@@ -1845,7 +1845,7 @@ export default function NovaEntradaPage() {
                       toast.warning('O cliente não possui telefone válido para envio.');
                       return;
                     }
-                    window.open(waUrl, '_blank');
+                    window.open(waUrl, '_blank', 'noopener,noreferrer');
                   }}
                   className="w-full bg-[#25D366] hover:bg-[#20ba5a] text-white font-bold rounded-xl text-xs h-10 gap-2 shadow-md shadow-emerald-950/20"
                 >

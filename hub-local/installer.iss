@@ -41,9 +41,9 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub HTTP"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub HTTPS"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Agil OS LAN Hub App"""; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTP"" dir=in action=allow profile=any protocol=TCP localport=4321"; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTPS"" dir=in action=allow profile=any protocol=TCP localport=4322"; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub App"" dir=in action=allow profile=any program=""{app}\{#MyAppExeName}"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTP"" dir=in action=allow profile=private,domain protocol=TCP localport=4321"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub HTTPS"" dir=in action=allow profile=private,domain protocol=TCP localport=4322"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Agil OS LAN Hub App"" dir=in action=allow profile=private,domain program=""{app}\{#MyAppExeName}"""; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Iniciar o Agil OS Hub Local agora (recomendado)"; Flags: nowait postinstall skipifsilent
 Filename: "http://localhost:4321"; Description: "Abrir página de status local no navegador"; Flags: shellexec nowait postinstall skipifsilent
 

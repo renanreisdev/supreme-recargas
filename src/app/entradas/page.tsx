@@ -230,7 +230,7 @@ function EntriesListContent() {
     });
     const waUrl = buildWhatsAppWebUrl(order.customer?.phone, message);
     if (!waUrl) return;
-    window.open(waUrl, '_blank');
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
 
   const applyDatePreset = (preset: EntriesDatePreset) => {

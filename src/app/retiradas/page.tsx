@@ -240,7 +240,7 @@ export default function RetiradasPendentesPage() {
       return;
     }
 
-    window.open(waUrl, '_blank');
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
     AppStore.addOrderPickupReminder(currentCompany.id, order.id, {
       channel: 'WHATSAPP_WEB',
       reminder_number: evaluation.nextReminderNumber,

@@ -202,3 +202,47 @@ export function buildLgpdAnonymizedCustomer(customerId: string) {
     anonymized_at: new Date().toISOString()
   };
 }
+
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+/**
+ * Validates that an image data URL is strictly a raster JPEG/PNG/WEBP payload (blocks SVG/XSS URIs).
+ */
+export function isSafeImageDataUrl(url?: string | null): boolean {
+  if (typeof url !== 'string') return false;
+  return SAFE_IMAGE_DATA_URL_RE.test(url.trim());
+}
+
+/**
+ * Generates a cryptographically random temporary password containing upper, lower, digit, and special chars.
+ */
+export function generateTemporaryPassword(length = 12): string {
+  const safeLen = Math.max(10, Math.min(32, Math.floor(length)));
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const special = '@#$%&*!';
+  const all = upper + lower + digits + special;
+
+  const pick = (charset: string): string => {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return charset[buf[0] % charset.length];
+  };
+
+  const chars = [pick(upper), pick(lower), pick(digits), pick(special)];
+  while (chars.length < safeLen) {
+    chars.push(pick(all));
+  }
+
+  for (let i = chars.length - 1; i > 0; i--) {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    const j = buf[0] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  return chars.join('');
+}

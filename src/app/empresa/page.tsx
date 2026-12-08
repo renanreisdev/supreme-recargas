@@ -91,6 +91,7 @@ import {
 } from '@/lib/receipt-layout';
 import { Profile, UserRole, CompanySettings, PermissionGroup, Company, Plan, ReceiptCopyConfig, PrintDispatchMode, DirectPrinterMode, ReceiptStyleConfig, ReceiptElementId } from '@/types';
 import { toast } from '@/lib/toast';
+import { generateTemporaryPassword } from '@/lib/security';
 
 interface PermissionOption {
   key: string;
@@ -177,7 +178,7 @@ function CompanySettingsContent() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('123456');
+  const [password, setPassword] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState<string>('default-attendant-group');
 
   // Company Data Form State
@@ -675,8 +676,14 @@ function CompanySettingsContent() {
       return;
     }
 
+    if (password.trim() && password.trim().length < 8) {
+      toast.warning('A senha provisória deve ter no mínimo 8 caracteres.');
+      return;
+    }
+
     const group = permissionGroups.find(g => g.id === selectedGroupId) || permissionGroups[0];
     const userRole: UserRole = group?.default_role || 'ATENDENTE';
+    const effectivePass = password.trim() || generateTemporaryPassword();
 
     try {
       AppStore.addUser({
@@ -684,20 +691,24 @@ function CompanySettingsContent() {
         full_name: fullName,
         email,
         phone,
-        password: password || '123456',
+        password: effectivePass,
         role: userRole,
         group_id: group?.id,
         group_name: group?.name,
         is_active: true
       }, currentUser.full_name);
 
-      toast.success(`Usuário "${fullName}" cadastrado com sucesso!`);
+      toast.success(
+        password.trim()
+          ? `Usuário "${fullName}" cadastrado com sucesso!`
+          : `Usuário "${fullName}" cadastrado! Senha provisória: ${effectivePass}`
+      );
       loadData();
       setShowAddModal(false);
       setFullName('');
       setEmail('');
       setPhone('');
-      setPassword('123456');
+      setPassword('');
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao cadastrar usuário.');
     }
@@ -3598,8 +3609,8 @@ function CompanySettingsContent() {
               </div>
 
               <div>
-                <label className="text-xs font-semibold mb-1 block text-slate-700 dark:text-slate-300">Senha Provisória</label>
-                <Input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="123456" className="text-xs rounded-xl" />
+                <label className="text-xs font-semibold mb-1 block text-slate-700 dark:text-slate-300">Senha Provisória (gerada automaticamente se vazia)</label>
+                <Input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Mínimo 8 caracteres (auto se vazia)" className="text-xs rounded-xl" />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">

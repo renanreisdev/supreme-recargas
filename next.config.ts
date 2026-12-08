@@ -6,6 +6,8 @@ let supabaseHost = "dmtdzdwrwjyjircccyfw.supabase.co";
 try {
   if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
     supabaseHost = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).host;
+  } else if (!isDev) {
+    console.warn("[next.config] NEXT_PUBLIC_SUPABASE_URL não definida; usando host padrão no CSP.");
   }
 } catch {
   // Keep default pinned project host

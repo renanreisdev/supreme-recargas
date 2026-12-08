@@ -38,6 +38,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { sanitizeSingleSpaceInput } from '@/lib/utils';
+import { isSafeImageDataUrl } from '@/lib/security';
 import { useEscapeKey } from '@/lib/use-escape-key';
 import {
   DEFAULT_CARTRIDGE_VERDICTS,
@@ -96,7 +97,7 @@ async function compressQualityImageFile(file: File): Promise<string> {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(String(reader.result));
+          reject(new Error('Não foi possível inicializar o processador de imagem seguro.'));
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
@@ -579,9 +580,18 @@ export default function TechnicianWorkbenchPage() {
     const files = Array.from(fileList).slice(0, remainingSlots);
     setIsProcessingPhotos(true);
     try {
+      const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+      const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
       const processed: ItemQualityPhoto[] = [];
       for (const file of files) {
-        if (!file.type.startsWith('image/')) continue;
+        if (!ALLOWED_PHOTO_TYPES.has((file.type || '').toLowerCase())) {
+          toast.warning(`Formato inválido em "${file.name}". Use apenas JPEG, PNG ou WEBP.`);
+          continue;
+        }
+        if (file.size > MAX_PHOTO_BYTES) {
+          toast.warning(`Arquivo "${file.name}" excede o limite de 5 MB.`);
+          continue;
+        }
         const dataUrl = await compressQualityImageFile(file);
         processed.push({
           id: `qfoto-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -889,7 +899,7 @@ export default function TechnicianWorkbenchPage() {
       return;
     }
 
-    window.open(waUrl, '_blank');
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
 
   // ==========================================
@@ -2017,9 +2027,9 @@ export default function TechnicianWorkbenchPage() {
                         </div>
                       )}
 
-                      {qualityPhotos.length > 0 && (
+                      {qualityPhotos.some(photo => isSafeImageDataUrl(photo?.data_url)) && (
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                          {qualityPhotos.map((photo, pIdx) => (
+                          {qualityPhotos.filter(photo => isSafeImageDataUrl(photo?.data_url)).map((photo, pIdx) => (
                             <div
                               key={photo.id}
                               className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden flex flex-col"
@@ -2336,7 +2346,7 @@ export default function TechnicianWorkbenchPage() {
       )}
 
       {/* Lightbox Modal for Quality Photo Inspection */}
-      {lightboxPhotoUrl && (
+      {lightboxPhotoUrl && isSafeImageDataUrl(lightboxPhotoUrl) && (
         <div
           onClick={() => setLightboxPhotoUrl(null)}
           className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"

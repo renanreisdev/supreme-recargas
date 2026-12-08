@@ -54,6 +54,137 @@ function jsonResponse(req: Request, data: unknown, status = 200): Response {
   });
 }
 
+function logSecurityEvent(event: string, meta: Record<string, unknown> = {}) {
+  try {
+    console.warn(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        service: "whatsapp-official",
+        event,
+        ...meta
+      })
+    );
+  } catch {
+    // ignore logging failure
+  }
+}
+
+function internalErrorResponse(
+  req: Request,
+  event: string,
+  err: unknown,
+  fallbackMessage: string
+): Response {
+  const correlationId = crypto.randomUUID().slice(0, 12);
+  const detail = err instanceof Error ? err.message : String(err || "unknown");
+  logSecurityEvent(event, { correlationId, detail: detail.slice(0, 240) });
+  return jsonResponse(req, { ok: false, error: fallbackMessage, correlationId }, 500);
+}
+
+const localRateBuckets = new Map<string, { windowStart: number; hits: number }>();
+
+async function enforceRateLimit(
+  admin: any,
+  bucket: string,
+  maxHits: number,
+  windowSeconds: number
+): Promise<boolean> {
+  try {
+    const { data, error } = await admin.rpc("check_rate_limit", {
+      p_bucket: bucket,
+      p_max_hits: maxHits,
+      p_window_seconds: windowSeconds
+    });
+    if (!error && typeof data === "boolean") {
+      return data;
+    }
+  } catch {
+    // fallback to per-isolate bucket map
+  }
+
+  const now = Date.now();
+  const winMs = windowSeconds * 1000;
+  const entry = localRateBuckets.get(bucket);
+  if (!entry || entry.windowStart + winMs <= now) {
+    localRateBuckets.set(bucket, { windowStart: now, hits: 1 });
+    return true;
+  }
+  entry.hits += 1;
+  return entry.hits <= maxHits;
+}
+
+const ENC_PREFIX = "enc:v1:";
+
+async function getCredentialsAesKey(): Promise<CryptoKey | null> {
+  const rawKey = (Deno.env.get("WHATSAPP_CREDENTIALS_KEY") || "").trim();
+  if (!rawKey) return null;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawKey));
+  return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+async function encryptSecret(plain?: string | null): Promise<string> {
+  const clean = (plain || "").trim();
+  if (!clean) return "";
+  if (clean.startsWith(ENC_PREFIX)) return clean;
+
+  const aesKey = await getCredentialsAesKey();
+  if (!aesKey) {
+    logSecurityEvent("whatsapp_credentials_key_missing", {});
+    return clean;
+  }
+
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    aesKey,
+    new TextEncoder().encode(clean)
+  );
+  return `${ENC_PREFIX}${toBase64(iv)}:${toBase64(new Uint8Array(cipherBuf))}`;
+}
+
+async function decryptSecret(stored?: string | null): Promise<string> {
+  const clean = (stored || "").trim();
+  if (!clean) return "";
+  if (!clean.startsWith(ENC_PREFIX)) return clean;
+
+  const aesKey = await getCredentialsAesKey();
+  if (!aesKey) {
+    logSecurityEvent("whatsapp_decrypt_missing_key", {});
+    return "";
+  }
+
+  try {
+    const rest = clean.slice(ENC_PREFIX.length);
+    const sepIdx = rest.indexOf(":");
+    if (sepIdx <= 0) return "";
+    const iv = fromBase64(rest.slice(0, sepIdx));
+    const cipherBytes = fromBase64(rest.slice(sepIdx + 1));
+    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, cipherBytes);
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    logSecurityEvent("whatsapp_decrypt_failed", {});
+    return "";
+  }
+}
+
 function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length === 0 || a.length !== b.length) return false;
   let diff = 0;
@@ -126,15 +257,15 @@ function randomHexToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function sanitizeConfigForClient(
+async function sanitizeConfigForClient(
   row: any,
   webhookUrl: string,
   fallbackTenantId: string,
   canManage: boolean
 ) {
   const cfg = row || {};
-  const token = typeof cfg.access_token === "string" ? cfg.access_token : "";
-  const appSecret = typeof cfg.app_secret === "string" ? cfg.app_secret : "";
+  const token = await decryptSecret(typeof cfg.access_token === "string" ? cfg.access_token : "");
+  const appSecret = await decryptSecret(typeof cfg.app_secret === "string" ? cfg.app_secret : "");
   return {
     tenant_id: cfg.tenant_id || fallbackTenantId,
     enabled: Boolean(cfg.enabled),
@@ -209,6 +340,75 @@ function mapMetaWebhookStatus(rawStatus?: string): string {
   if (s === "read") return "READ";
   if (s === "failed") return "FAILED";
   return s ? s.toUpperCase() : "SENT";
+}
+
+const ATTENDANT_PERMS = new Set([
+  "create_entry",
+  "view_entries",
+  "view_pickup_reminders",
+  "register_delivery",
+  "print_ticket",
+  "view_customers",
+  "create_customer",
+  "edit_customer",
+  "orders_view",
+  "orders_create",
+  "orders_print",
+  "cash_register_operate",
+  "cash_register_sangria",
+  "cash_register_close"
+]);
+
+const TECH_PERMS = new Set([
+  "technical_workbench",
+  "register_weight",
+  "register_diagnosis",
+  "update_tech_status",
+  "technical_update",
+  "view_entries",
+  "orders_view"
+]);
+
+async function hasProfilePermission(
+  admin: any,
+  profile: any,
+  perm: string
+): Promise<boolean> {
+  if (!profile || profile.is_active === false) return false;
+  if (profile.role === "SUPER_ADMIN" || profile.role === "ADMINISTRADOR") return true;
+
+  if (profile.custom_permissions && typeof profile.custom_permissions[perm] === "boolean") {
+    return profile.custom_permissions[perm];
+  }
+
+  if (profile.group_id) {
+    const { data: grp } = await admin
+      .from("permission_groups")
+      .select("permissions")
+      .eq("id", profile.group_id)
+      .or(`tenant_id.eq.${profile.tenant_id},is_system_default.eq.true`)
+      .limit(1)
+      .maybeSingle();
+
+    if (grp?.permissions && typeof grp.permissions[perm] === "boolean") {
+      return grp.permissions[perm];
+    }
+  }
+
+  if (profile.role === "ATENDENTE") return ATTENDANT_PERMS.has(perm);
+  if (profile.role === "TECNICO") return TECH_PERMS.has(perm);
+  return false;
+}
+
+async function hasAnyProfilePermission(
+  admin: any,
+  profile: any,
+  perms: string[]
+): Promise<boolean> {
+  for (const p of perms) {
+    if (await hasProfilePermission(admin, profile, p)) return true;
+  }
+  return false;
 }
 
 async function hasWhatsAppApiEntitlement(admin: any, tenantId: string): Promise<boolean> {
@@ -316,6 +516,7 @@ Deno.serve(async (req: Request) => {
     const sigHeader = (req.headers.get("x-hub-signature-256") || "").trim();
     const sigMatch = SIGNATURE_HEADER_RE.exec(sigHeader);
     if (!sigMatch) {
+      logSecurityEvent("webhook_signature_missing", {});
       return jsonResponse(
         req,
         { ok: false, error: "Cabeçalho X-Hub-Signature-256 ausente ou malformado." },
@@ -347,8 +548,8 @@ Deno.serve(async (req: Request) => {
         .in("phone_number_id", Array.from(candidatePhoneIds));
 
       for (const row of configs || []) {
-        const secretToUse =
-          (typeof row.app_secret === "string" && row.app_secret.trim()) || globalFallbackSecret;
+        const rowSecret = await decryptSecret(typeof row.app_secret === "string" ? row.app_secret : "");
+        const secretToUse = rowSecret || globalFallbackSecret;
         if (!secretToUse) continue;
         const okSig = await verifyMetaHmacSha256(rawBytes, secretToUse, sigHex);
         if (okSig) {
@@ -363,6 +564,9 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!anyVerified) {
+      logSecurityEvent("webhook_signature_invalid", {
+        phoneIdsCount: candidatePhoneIds.size
+      });
       return jsonResponse(req, { ok: false, error: "Assinatura X-Hub-Signature-256 inválida." }, 403);
     }
 
@@ -407,6 +611,7 @@ Deno.serve(async (req: Request) => {
 
   // Reject disallowed browser Origins for client API actions
   if (!originAllowed) {
+    logSecurityEvent("origin_rejected", { origin: rawOrigin });
     return jsonResponse(req, { ok: false, error: "Origem não autorizada." }, 403);
   }
 
@@ -436,7 +641,7 @@ Deno.serve(async (req: Request) => {
 
   const { data: profile, error: profErr } = await admin
     .from("profiles")
-    .select("id, tenant_id, role, full_name, is_active, active_session_token, custom_permissions")
+    .select("id, tenant_id, role, group_id, full_name, is_active, active_session_token, custom_permissions")
     .eq("id", verifiedUserId)
     .maybeSingle();
 
@@ -446,8 +651,8 @@ Deno.serve(async (req: Request) => {
 
   const sessionToken = (req.headers.get("x-agilos-session-token") || "").trim();
   if (
-    sessionToken &&
-    (!profile.active_session_token || !timingSafeEqualStrings(profile.active_session_token, sessionToken))
+    profile.active_session_token &&
+    (!sessionToken || !timingSafeEqualStrings(profile.active_session_token, sessionToken))
   ) {
     return jsonResponse(req, { ok: false, error: "Sessão expirada ou conectada em outro dispositivo." }, 401);
   }
@@ -467,10 +672,7 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  const canManage =
-    profile.role === "SUPER_ADMIN" ||
-    profile.role === "ADMINISTRADOR" ||
-    Boolean(profile.custom_permissions?.manage_company);
+  const canManage = await hasProfilePermission(admin, profile, "manage_company");
 
   const action = typeof body?.action === "string" ? body.action.trim() : "";
 
@@ -482,7 +684,7 @@ Deno.serve(async (req: Request) => {
       .eq("tenant_id", tenantId)
       .maybeSingle();
 
-    if (!cfg) {
+    if (!cfg && canManage) {
       const { data: inserted } = await admin
         .from("whatsapp_tenant_configs")
         .upsert(
@@ -497,23 +699,36 @@ Deno.serve(async (req: Request) => {
       cfg = inserted || null;
     }
 
-    const orderId = typeof body?.service_order_id === "string" ? body.service_order_id.trim() : "";
-    let logsQuery = admin
-      .from("whatsapp_message_logs")
-      .select("*")
-      .eq("tenant_id", tenantId)
-      .order("created_at", { ascending: false })
-      .limit(orderId ? 20 : 30);
+    const canViewLogs =
+      canManage ||
+      (await hasAnyProfilePermission(admin, profile, [
+        "view_entries",
+        "orders_view",
+        "view_customers"
+      ]));
 
-    if (orderId && UUID_RE.test(orderId)) {
-      logsQuery = logsQuery.eq("service_order_id", orderId);
+    let logs: any[] = [];
+    if (canViewLogs) {
+      const orderId = typeof body?.service_order_id === "string" ? body.service_order_id.trim() : "";
+      let logsQuery = admin
+        .from("whatsapp_message_logs")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(orderId ? 20 : 30);
+
+      if (orderId && UUID_RE.test(orderId)) {
+        logsQuery = logsQuery.eq("service_order_id", orderId);
+      }
+
+      const { data: fetchedLogs } = await logsQuery;
+      logs = fetchedLogs || [];
     }
 
-    const { data: logs } = await logsQuery;
     return jsonResponse(req, {
       ok: true,
-      config: sanitizeConfigForClient(cfg, webhookUrl, tenantId, canManage),
-      logs: logs || []
+      config: await sanitizeConfigForClient(cfg, webhookUrl, tenantId, canManage),
+      logs
     });
   }
 
@@ -592,11 +807,19 @@ Deno.serve(async (req: Request) => {
 
     const incomingToken = typeof body?.access_token === "string" ? body.access_token.trim() : "";
     const clearToken = Boolean(body?.clear_access_token);
-    const nextToken = clearToken ? "" : incomingToken || existing?.access_token || "";
+    const nextToken = clearToken
+      ? ""
+      : incomingToken
+        ? await encryptSecret(incomingToken)
+        : existing?.access_token || "";
 
     const incomingSecret = typeof body?.app_secret === "string" ? body.app_secret.trim() : "";
     const clearSecret = Boolean(body?.clear_app_secret);
-    const nextSecret = clearSecret ? "" : incomingSecret || existing?.app_secret || "";
+    const nextSecret = clearSecret
+      ? ""
+      : incomingSecret
+        ? await encryptSecret(incomingSecret)
+        : existing?.app_secret || "";
 
     const upsertRow = {
       tenant_id: tenantId,
@@ -647,12 +870,17 @@ Deno.serve(async (req: Request) => {
       .single();
 
     if (saveErr) {
-      return jsonResponse(req, { ok: false, error: saveErr.message || "Falha ao salvar configurações." }, 500);
+      return internalErrorResponse(
+        req,
+        "whatsapp_save_config_failed",
+        saveErr.message,
+        "Falha ao salvar configurações."
+      );
     }
 
     return jsonResponse(req, {
       ok: true,
-      config: sanitizeConfigForClient(saved, webhookUrl, tenantId, canManage)
+      config: await sanitizeConfigForClient(saved, webhookUrl, tenantId, canManage)
     });
   }
 
@@ -660,6 +888,12 @@ Deno.serve(async (req: Request) => {
   if (action === "test_connection") {
     if (!canManage) {
       return jsonResponse(req, { ok: false, error: "Apenas administradores podem testar a conexão." }, 403);
+    }
+
+    const testAllowed = await enforceRateLimit(admin, `wa_test:${tenantId}`, 10, 600);
+    if (!testAllowed) {
+      logSecurityEvent("whatsapp_rate_limited", { action: "test_connection", tenantId });
+      return jsonResponse(req, { ok: false, error: "Muitos testes consecutivos. Aguarde alguns minutos." }, 429);
     }
 
     const { data: cfg } = await admin
@@ -672,16 +906,17 @@ Deno.serve(async (req: Request) => {
       (typeof body?.phone_number_id === "string" && body.phone_number_id.trim()) ||
       cfg?.phone_number_id ||
       "";
-    const accessToken =
+    const storedAccessToken = await decryptSecret(cfg?.access_token);
+    const rawAccessToken =
       (typeof body?.access_token === "string" && body.access_token.trim()) ||
-      cfg?.access_token ||
+      storedAccessToken ||
       "";
     const apiVersion =
       (typeof body?.api_version === "string" && body.api_version.trim()) ||
       cfg?.api_version ||
       "v21.0";
 
-    if (!phoneNumberId || !accessToken) {
+    if (!phoneNumberId || !rawAccessToken) {
       return jsonResponse(
         req,
         { ok: false, error: "Informe o Phone Number ID e o Access Token da Meta para testar." },
@@ -700,7 +935,7 @@ Deno.serve(async (req: Request) => {
       `https://graph.facebook.com/${apiVersion}/${phoneNumberId}?fields=display_phone_number,verified_name,quality_rating`,
       {
         headers: {
-          Authorization: `Bearer ${accessToken}`
+          Authorization: `Bearer ${rawAccessToken}`
         }
       }
     );
@@ -716,6 +951,7 @@ Deno.serve(async (req: Request) => {
     const nowIso = new Date().toISOString();
     const verifiedPhone = verifyData?.display_phone_number || null;
     const verifiedName = verifyData?.verified_name || null;
+    const encryptedAccessToken = await encryptSecret(rawAccessToken);
 
     const { data: updatedCfg } = await admin
       .from("whatsapp_tenant_configs")
@@ -723,7 +959,7 @@ Deno.serve(async (req: Request) => {
         {
           tenant_id: tenantId,
           phone_number_id: phoneNumberId,
-          access_token: accessToken,
+          access_token: encryptedAccessToken,
           api_version: apiVersion,
           webhook_verify_token: cfg?.webhook_verify_token || randomHexToken(),
           verified_phone_display: verifiedPhone,
@@ -769,7 +1005,7 @@ Deno.serve(async (req: Request) => {
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${accessToken}`,
+            Authorization: `Bearer ${rawAccessToken}`,
             "Content-Type": "application/json"
           },
           body: JSON.stringify(payload)
@@ -804,7 +1040,7 @@ Deno.serve(async (req: Request) => {
       quality_rating: verifyData?.quality_rating || null,
       meta_message_id: testMessageId,
       error: testSendError,
-      config: sanitizeConfigForClient(updatedCfg || cfg, webhookUrl, tenantId, canManage)
+      config: await sanitizeConfigForClient(updatedCfg || cfg, webhookUrl, tenantId, canManage)
     });
   }
 
@@ -812,6 +1048,91 @@ Deno.serve(async (req: Request) => {
   if (action === "send_order_notification") {
     const eventType = typeof body?.event_type === "string" ? body.event_type.trim().toUpperCase() : "";
     const forceManual = Boolean(body?.force_manual);
+    const serviceOrderId =
+      typeof body?.service_order_id === "string" ? body.service_order_id.trim() : "";
+
+    const allowedPerms =
+      eventType === "QUALITY_REVIEW"
+        ? ["manage_company", "technical_workbench", "update_tech_status", "technical_update", "register_delivery"]
+        : ["manage_company", "create_entry", "orders_create", "register_delivery", "view_pickup_reminders", "manage_pickup_reminders"];
+
+    if (!(await hasAnyProfilePermission(admin, profile, allowedPerms))) {
+      logSecurityEvent("whatsapp_forbidden_send", { userId: profile.id, tenantId, eventType });
+      return jsonResponse(
+        req,
+        { ok: false, error: "Sem permissão para disparar notificações WhatsApp para este evento." },
+        403
+      );
+    }
+
+    if (!serviceOrderId || !UUID_RE.test(serviceOrderId)) {
+      return jsonResponse(
+        req,
+        { ok: false, error: "service_order_id inválido ou ausente." },
+        400
+      );
+    }
+
+    const tenantSendAllowed = await enforceRateLimit(admin, `wa_tenant:${tenantId}`, 60, 60);
+    const orderEventMax = forceManual && canManage ? 5 : 1;
+    const orderEventWin = forceManual && canManage ? 300 : 60;
+    const orderSendAllowed = await enforceRateLimit(
+      admin,
+      `wa_order:${tenantId}:${serviceOrderId}:${eventType}`,
+      orderEventMax,
+      orderEventWin
+    );
+    if (!tenantSendAllowed || !orderSendAllowed) {
+      logSecurityEvent("whatsapp_rate_limited", {
+        action: "send_order_notification",
+        tenantId,
+        serviceOrderId,
+        eventType
+      });
+      return jsonResponse(
+        req,
+        { ok: false, error: "Limite de envios WhatsApp excedido. Aguarde antes de reenviar." },
+        429
+      );
+    }
+
+    const { data: orderRow } = await admin
+      .from("service_orders")
+      .select("id, tenant_id, customer_id, order_number")
+      .eq("id", serviceOrderId)
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+
+    if (!orderRow) {
+      return jsonResponse(
+        req,
+        { ok: false, error: "Ordem de serviço não encontrada para esta empresa." },
+        404
+      );
+    }
+
+    const { data: customerRow } = await admin
+      .from("customers")
+      .select("id, name, phone, whatsapp_opt_in")
+      .eq("id", orderRow.customer_id)
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+
+    if (!customerRow) {
+      return jsonResponse(
+        req,
+        { ok: false, error: "Cliente da ordem de serviço não encontrado." },
+        404
+      );
+    }
+
+    if (customerRow.whatsapp_opt_in === false && !(forceManual && canManage)) {
+      return jsonResponse(req, {
+        ok: false,
+        skipped: true,
+        reason: "Cliente optou por não receber mensagens automáticas via WhatsApp."
+      });
+    }
 
     const { data: cfg } = await admin
       .from("whatsapp_tenant_configs")
@@ -819,7 +1140,8 @@ Deno.serve(async (req: Request) => {
       .eq("tenant_id", tenantId)
       .maybeSingle();
 
-    if (!cfg || !cfg.enabled || !cfg.phone_number_id || !cfg.access_token) {
+    const decryptedSendToken = await decryptSecret(cfg?.access_token);
+    if (!cfg || !cfg.enabled || !cfg.phone_number_id || !decryptedSendToken) {
       return jsonResponse(req, {
         ok: false,
         skipped: true,
@@ -852,7 +1174,7 @@ Deno.serve(async (req: Request) => {
     };
 
     const templateName =
-      (typeof body?.template_name_override === "string" && body.template_name_override.trim()) ||
+      (canManage && typeof body?.template_name_override === "string" && body.template_name_override.trim()) ||
       templateNameMap[eventType] ||
       "agilos_os_pronta";
 
@@ -865,7 +1187,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, { ok: false, error: "Nome de template inválido." }, 400);
     }
 
-    const e164 = normalizeBrazilWhatsAppE164(body?.recipient_phone);
+    const e164 = normalizeBrazilWhatsAppE164(customerRow.phone);
     if (!e164) {
       return jsonResponse(req, {
         ok: false,
@@ -891,7 +1213,7 @@ Deno.serve(async (req: Request) => {
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${cfg.access_token}`,
+          Authorization: `Bearer ${decryptedSendToken}`,
           "Content-Type": "application/json"
         },
         body: JSON.stringify(metaPayload)
@@ -906,9 +1228,9 @@ Deno.serve(async (req: Request) => {
 
     await admin.from("whatsapp_message_logs").insert({
       tenant_id: tenantId,
-      service_order_id: body?.service_order_id || null,
-      order_number: body?.order_number || null,
-      customer_name: body?.customer_name || null,
+      service_order_id: orderRow.id,
+      order_number: orderRow.order_number,
+      customer_name: customerRow.name,
       recipient_phone: e164,
       event_type: eventType,
       template_name: templateName,

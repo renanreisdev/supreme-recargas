@@ -53,6 +53,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import { AppStore, SEGMENT_PRESETS, BUSINESS_PRESETS, SYSTEM_MODULES } from '@/lib/store';
 import { formatCurrency, formatDate, getRoleBadgeConfig, cn, sanitizeSingleSpaceInput } from '@/lib/utils';
+import { generateTemporaryPassword } from '@/lib/security';
 import { toast } from '@/lib/toast';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -136,7 +137,7 @@ export default function SuperAdminPage() {
   const [newBusinessSegment, setNewBusinessSegment] = useState<BusinessSegment>('RECARGA_CARTUCHOS');
   const [newPlanId, setNewPlanId] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
-  const [newAdminPass, setNewAdminPass] = useState('Mudar@123');
+  const [newAdminPass, setNewAdminPass] = useState('');
 
   // Edit Company Form State
   const [editCorpName, setEditCorpName] = useState('');
@@ -292,7 +293,7 @@ export default function SuperAdminPage() {
     if (userCompanyFilter !== 'ALL' && u.tenant_id !== userCompanyFilter) return false;
     if (userRoleFilter !== 'ALL' && u.role !== userRoleFilter) return false;
 
-    const isOnline = Boolean(u.active_session_token);
+    const isOnline = Boolean(u.active_session_token || u.active_session_at);
     if (userStatusFilter === 'ONLINE' && !isOnline) return false;
     if (userStatusFilter === 'ACTIVE' && u.is_active === false) return false;
     if (userStatusFilter === 'BLOCKED' && u.is_active !== false) return false;
@@ -344,7 +345,7 @@ export default function SuperAdminPage() {
     setUserFormName('');
     setUserFormEmail('');
     setUserFormPhone('');
-    setUserFormPassword('Mudar@123');
+    setUserFormPassword(generateTemporaryPassword());
     setUserFormRole('ATENDENTE');
     setUserFormTenantId(companies[0]?.id || '');
     setUserFormMustChange(true);
@@ -568,6 +569,7 @@ export default function SuperAdminPage() {
     }
 
     try {
+      const effectiveAdminPass = newAdminEmail ? (newAdminPass.trim() || generateTemporaryPassword()) : '';
       AppStore.addCompany(
         {
           corporate_name: newCorpName || newTradeName,
@@ -586,7 +588,7 @@ export default function SuperAdminPage() {
         newAdminEmail ? {
           fullName: newResponsible || `Admin ${newTradeName}`,
           email: newAdminEmail,
-          password: newAdminPass || 'Mudar@123',
+          password: effectiveAdminPass,
           phone: newPhone || newWhatsapp
         } : undefined,
         newPlanId,
@@ -596,7 +598,11 @@ export default function SuperAdminPage() {
 
       loadPlatformData();
       setShowAddTenantModal(false);
-      showToast(`Empresa "${newTradeName}" cadastrada com sucesso no segmento ${BUSINESS_PRESETS[newBusinessSegment]?.name || 'Geral'}!`);
+      showToast(
+        newAdminEmail && !newAdminPass.trim()
+          ? `Empresa "${newTradeName}" cadastrada! Senha inicial do admin: ${effectiveAdminPass}`
+          : `Empresa "${newTradeName}" cadastrada com sucesso no segmento ${BUSINESS_PRESETS[newBusinessSegment]?.name || 'Geral'}!`
+      );
 
       // Reset form
       setNewCorpName('');
@@ -609,7 +615,7 @@ export default function SuperAdminPage() {
       setNewResponsible('');
       setNewBusinessSegment('RECARGA_CARTUCHOS');
       setNewAdminEmail('');
-      setNewAdminPass('Mudar@123');
+      setNewAdminPass('');
     } catch (err: any) {
       showToast(err?.message || 'Erro ao cadastrar empresa.', 'error');
     }
@@ -1737,7 +1743,7 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
                     filteredUsers.map(u => {
                       const roleBadge = getRoleBadgeConfig(u.role);
                       const company = companies.find(c => c.id === u.tenant_id);
-                      const isOnline = Boolean(u.active_session_token);
+                      const isOnline = Boolean(u.active_session_token || u.active_session_at);
                       const isUserActive = u.is_active !== false;
 
                       return (
@@ -2456,10 +2462,10 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-slate-500 mb-1 block">Senha Inicial (Padrão: Mudar@123)</label>
+                    <label className="text-[11px] text-slate-500 mb-1 block">Senha Inicial (gerada automaticamente se vazia)</label>
                     <Input
                       type="password"
-                      placeholder="Mudar@123"
+                      placeholder="Mínimo 8 caracteres (auto se vazia)"
                       value={newAdminPass}
                       onChange={e => setNewAdminPass(e.target.value)}
                       className="text-xs bg-white dark:bg-slate-900"
@@ -3190,7 +3196,7 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
                       setUserFormName('');
                       setUserFormEmail('');
                       setUserFormPhone('');
-                      setUserFormPassword('Mudar@123');
+                      setUserFormPassword(generateTemporaryPassword());
                       setUserFormRole('ATENDENTE');
                       setUserFormTenantId(targetId);
                       setUserFormMustChange(true);
@@ -3220,7 +3226,7 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
                               <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold', roleCfg.className)}>
                                 {roleCfg.label}
                               </span>
-                              {u.active_session_token && (
+                              {(u.active_session_token || u.active_session_at) && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                   Online
@@ -3370,7 +3376,7 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
                     minLength={8}
                     value={userFormPassword}
                     onChange={e => setUserFormPassword(e.target.value)}
-                    placeholder="Mudar@123"
+                    placeholder="Mínimo 8 caracteres"
                     className="text-xs"
                   />
                 </div>

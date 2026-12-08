@@ -816,7 +816,7 @@ export async function dispatchOrderPrint(
     if (options.onOpenBrowser) {
       options.onOpenBrowser(browserUrl);
     } else if (typeof window !== 'undefined') {
-      window.open(browserUrl, '_blank');
+      window.open(browserUrl, '_blank', 'noopener,noreferrer');
     }
   };
 

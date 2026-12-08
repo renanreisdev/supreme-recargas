@@ -7,6 +7,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { AuditLog } from '@/types';
 import { formatDateTime, sanitizeSingleSpaceInput } from '@/lib/utils';
+import { escapeCsvCell } from '@/lib/reports-export';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -57,10 +58,16 @@ export default function AuditLogsPage() {
   }, [searchTerm, selectedAction]);
 
   const handleExportCSV = () => {
-    let csv = 'DataHora;Usuario;Acao;Recurso;Detalhes\n';
+    let csv = '\uFEFFDataHora;Usuario;Acao;Recurso;Detalhes\n';
     filteredLogs.forEach(l => {
       const dt = new Date(l.created_at).toLocaleString('pt-BR');
-      csv += `"${dt}";"${l.user_name || ''}";"${l.action}";"${l.resource}";"${l.details.replace(/"/g, '""')}"\n`;
+      csv += [
+        escapeCsvCell(dt),
+        escapeCsvCell(l.user_name || ''),
+        escapeCsvCell(l.action),
+        escapeCsvCell(l.resource),
+        escapeCsvCell(l.details),
+      ].join(';') + '\n';
     });
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

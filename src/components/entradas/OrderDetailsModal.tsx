@@ -36,6 +36,7 @@ import {
 } from '@/lib/whatsapp-official';
 import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
 import { toast } from '@/lib/toast';
+import { isSafeImageDataUrl } from '@/lib/security';
 import { buildDeliveryOrderBreakdown } from '@/lib/delivery-summary';
 import {
   buildOrderTimeline,
@@ -328,7 +329,7 @@ export function OrderDetailsModal({
                     });
                     const waUrl = buildWhatsAppWebUrl(order.customer?.phone, message);
                     if (waUrl) {
-                      window.open(waUrl, '_blank');
+                      window.open(waUrl, '_blank', 'noopener,noreferrer');
                     }
                   }}
                   className="text-xs font-semibold h-8 rounded-xl px-2.5 gap-1.5 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
@@ -572,13 +573,13 @@ export function OrderDetailsModal({
                                     </div>
                                   )}
 
-                                  {photos.length > 0 && (
+                                  {photos.some(photo => isSafeImageDataUrl(photo?.data_url)) && (
                                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                                       <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
                                         <Camera className="w-3.5 h-3.5 text-slate-400" />
-                                        <span>Fotos ({photos.length}):</span>
+                                        <span>Fotos ({photos.filter(photo => isSafeImageDataUrl(photo?.data_url)).length}):</span>
                                       </span>
-                                      {photos.map(photo => (
+                                      {photos.filter(photo => isSafeImageDataUrl(photo?.data_url)).map(photo => (
                                         <button
                                           key={photo.id}
                                           type="button"
@@ -896,7 +897,7 @@ export function OrderDetailsModal({
       </div>
 
       {/* Photo Lightbox */}
-      {lightboxPhoto && (
+      {lightboxPhoto && isSafeImageDataUrl(lightboxPhoto.url) && (
         <div
           onClick={e => {
             e.stopPropagation();

@@ -180,7 +180,7 @@ export function SyncSettingsTab({
     persistCurrentConfig('HYBRID_LAN_HUB');
     setMode('HYBRID_LAN_HUB');
     const url = kind === 'setup' ? '/downloads/AgilOS-Hub-Setup.exe' : '/downloads/AgilOS-Hub.exe';
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
     toast.success(
       kind === 'setup'
         ? 'Download do AgilOS-Hub-Setup.exe iniciado! Execute no PC servidor e depois clique em Parear Hub Local.'

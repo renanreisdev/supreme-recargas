@@ -184,9 +184,15 @@ func TestHubNativeFlowPairingAuthSequenceAndTLS(t *testing.T) {
 	reqRemotePage.RemoteAddr = "192.168.1.50:12345"
 	recRemotePage := httptest.NewRecorder()
 	hub.ServeHTTP(recRemotePage, reqRemotePage)
+	if recRemotePage.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for remote unauthenticated GET /, got %d", recRemotePage.Code)
+	}
 	remoteHTML := recRemotePage.Body.String()
-	if strings.Contains(remoteHTML, "Configurar / Alterar Token") || strings.Contains(remoteHTML, "tok_novo") {
-		t.Fatalf("expected remote status page NOT to expose token or form")
+	if strings.Contains(remoteHTML, "Configurar / Alterar Token") || strings.Contains(remoteHTML, "tok_novo") || strings.Contains(remoteHTML, "Nova Loja") {
+		t.Fatalf("expected remote status page NOT to expose token, form, or company metadata")
+	}
+	if !strings.Contains(recLocalPage.Header().Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatalf("expected full CSP header on status page")
 	}
 }
 
@@ -589,5 +595,69 @@ func TestHubSecurityCORSAndPrinterSSRF(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for SSRF printer target %s:%d, got %d (%s)", target.host, target.port, rec.Code, rec.Body.String())
 		}
+	}
+
+	// 5. Cross-tenant mutation/snapshot rejected with 403 and empty wipe rejected with 409
+	crossMut := httptest.NewRequest(http.MethodPost, "/api/sync/mutate", bytes.NewBufferString(`{"mutation":{"id":"m-x","table":"service_orders","action":"INSERT","tenant_id":"other-tenant","payload":{"id":"os-x","tenant_id":"other-tenant"}}}`))
+	crossMut.Header.Set("X-AgilOS-Token", "tok_sec_123")
+	recCrossMut := httptest.NewRecorder()
+	hub.ServeHTTP(recCrossMut, crossMut)
+	if recCrossMut.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-tenant mutate, got %d", recCrossMut.Code)
+	}
+
+	crossSnap := httptest.NewRequest(http.MethodPost, "/api/sync/snapshot", bytes.NewBufferString(`{"snapshot":{"serviceOrders":[{"id":"os-x","tenant_id":"other-tenant"}]}}`))
+	crossSnap.Header.Set("X-AgilOS-Token", "tok_sec_123")
+	recCrossSnap := httptest.NewRecorder()
+	hub.ServeHTTP(recCrossSnap, crossSnap)
+	if recCrossSnap.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-tenant snapshot, got %d", recCrossSnap.Code)
+	}
+
+	seedSnap := httptest.NewRequest(http.MethodPost, "/api/sync/snapshot", bytes.NewBufferString(`{"snapshot":{"serviceOrders":[{"id":"os-1","tenant_id":"t-sec","order_year":2026,"order_sequence":1}]}}`))
+	seedSnap.Header.Set("X-AgilOS-Token", "tok_sec_123")
+	recSeedSnap := httptest.NewRecorder()
+	hub.ServeHTTP(recSeedSnap, seedSnap)
+	if recSeedSnap.Code != http.StatusOK {
+		t.Fatalf("expected 200 seeding snapshot, got %d", recSeedSnap.Code)
+	}
+
+	wipeSnap := httptest.NewRequest(http.MethodPost, "/api/sync/snapshot", bytes.NewBufferString(`{"snapshot":{"serviceOrders":[]}}`))
+	wipeSnap.Header.Set("X-AgilOS-Token", "tok_sec_123")
+	recWipeSnap := httptest.NewRecorder()
+	hub.ServeHTTP(recWipeSnap, wipeSnap)
+	if recWipeSnap.Code != http.StatusConflict {
+		t.Fatalf("expected 409 blocking unexpected empty snapshot wipe, got %d", recWipeSnap.Code)
+	}
+
+	spoofedWipe := httptest.NewRequest(http.MethodPost, "/api/sync/snapshot", bytes.NewBufferString(`{"allowEmptyOverwrite":true,"snapshot":{"serviceOrders":[]}}`))
+	spoofedWipe.RemoteAddr = "192.168.1.50:43210"
+	spoofedWipe.Header.Set("X-AgilOS-Token", "tok_sec_123")
+	spoofedWipe.Header.Set("X-AgilOS-Role", "ADMINISTRADOR")
+	recSpoofedWipe := httptest.NewRecorder()
+	hub.ServeHTTP(recSpoofedWipe, spoofedWipe)
+	if recSpoofedWipe.Code != http.StatusConflict {
+		t.Fatalf("expected 409 blocking remote wipe even with spoofed X-AgilOS-Role, got %d", recSpoofedWipe.Code)
+	}
+
+	// 6. Single-use SSE stream ticket
+	ticketReq := httptest.NewRequest(http.MethodPost, "/api/sync/stream-ticket", nil)
+	ticketReq.Header.Set("X-AgilOS-Token", "tok_sec_123")
+	ticketRec := httptest.NewRecorder()
+	hub.ServeHTTP(ticketRec, ticketReq)
+	if ticketRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 issuing stream ticket, got %d", ticketRec.Code)
+	}
+	var ticketOut map[string]any
+	_ = json.Unmarshal(ticketRec.Body.Bytes(), &ticketOut)
+	ticket, _ := ticketOut["ticket"].(string)
+	if len(ticket) < 16 {
+		t.Fatalf("expected hex ticket, got %q", ticket)
+	}
+	if !hub.consumeStreamTicket(ticket) {
+		t.Fatalf("expected first consumeStreamTicket to succeed")
+	}
+	if hub.consumeStreamTicket(ticket) {
+		t.Fatalf("expected second consumeStreamTicket to fail (single-use)")
 	}
 }

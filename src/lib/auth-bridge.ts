@@ -56,9 +56,19 @@ function getAuthEndpointConfig(): { endpointUrl: string; anonKey: string } | nul
   };
 }
 
+function getStoredSessionToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem('supreme_session_token');
+  } catch {
+    return null;
+  }
+}
+
 async function postAuthBridge<T = any>(
   payload: Record<string, unknown>,
-  bearerJwt?: string
+  bearerJwt?: string,
+  extraHeaders?: Record<string, string>
 ): Promise<T> {
   const cfg = getAuthEndpointConfig();
   if (!cfg) {
@@ -70,7 +80,8 @@ async function postAuthBridge<T = any>(
     headers: {
       'Content-Type': 'application/json',
       apikey: cfg.anonKey,
-      Authorization: `Bearer ${bearerJwt || cfg.anonKey}`
+      Authorization: `Bearer ${bearerJwt || cfg.anonKey}`,
+      ...(extraHeaders || {})
     },
     body: JSON.stringify(payload)
   });
@@ -120,6 +131,17 @@ export async function registerCompanyViaAuthBridge(params: {
   });
 }
 
+export async function requestPasswordResetViaAuthBridge(params: {
+  email: string;
+  redirectTo?: string;
+}): Promise<{ ok: boolean; message?: string }> {
+  return postAuthBridge<{ ok: boolean; message?: string }>({
+    action: 'request_password_reset',
+    email: params.email,
+    redirectTo: params.redirectTo
+  });
+}
+
 export async function syncUserAuthViaBridge(params: {
   targetUserId: string;
   email?: string;
@@ -133,12 +155,14 @@ export async function syncUserAuthViaBridge(params: {
   const jwt = data?.session?.access_token;
   if (!jwt) return { ok: false, error: 'Sessão JWT indisponível.' };
 
+  const sessionToken = getStoredSessionToken();
   return postAuthBridge<{ ok: boolean; error?: string }>(
     {
       action: 'sync_user_auth',
       ...params
     },
-    jwt
+    jwt,
+    sessionToken ? { 'x-agilos-session-token': sessionToken } : undefined
   );
 }
 
@@ -147,8 +171,13 @@ export async function logoutViaAuthBridge(): Promise<void> {
   try {
     const { data } = await supabase.auth.getSession();
     const jwt = data?.session?.access_token;
+    const sessionToken = getStoredSessionToken();
     if (jwt) {
-      await postAuthBridge({ action: 'logout' }, jwt).catch(() => {});
+      await postAuthBridge(
+        { action: 'logout' },
+        jwt,
+        sessionToken ? { 'x-agilos-session-token': sessionToken } : undefined
+      ).catch(() => {});
     }
   } catch {
     // ignore network errors on logout

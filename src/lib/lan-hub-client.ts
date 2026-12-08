@@ -28,7 +28,7 @@ export function getTerminalSyncConfig(): TerminalSyncConfig {
         };
       }
     }
-  } catch {}
+  } catch { }
 
   const created: TerminalSyncConfig = {
     terminalId: randomShortId(),
@@ -43,13 +43,13 @@ export function saveTerminalSyncConfig(config: Partial<TerminalSyncConfig>): Ter
   const current = typeof window === 'undefined'
     ? { terminalId: 'server_ssr', terminalLabel: 'Servidor' }
     : (() => {
-        try {
-          const raw = localStorage.getItem(TERMINAL_CONFIG_KEY);
-          return raw ? JSON.parse(raw) : { terminalId: randomShortId(), terminalLabel: 'Computador 01' };
-        } catch {
-          return { terminalId: randomShortId(), terminalLabel: 'Computador 01' };
-        }
-      })();
+      try {
+        const raw = localStorage.getItem(TERMINAL_CONFIG_KEY);
+        return raw ? JSON.parse(raw) : { terminalId: randomShortId(), terminalLabel: 'Computador 01' };
+      } catch {
+        return { terminalId: randomShortId(), terminalLabel: 'Computador 01' };
+      }
+    })();
 
   const updated: TerminalSyncConfig = {
     terminalId: current.terminalId || randomShortId(),
@@ -60,7 +60,7 @@ export function saveTerminalSyncConfig(config: Partial<TerminalSyncConfig>): Ter
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(TERMINAL_CONFIG_KEY, JSON.stringify(updated));
-    } catch {}
+    } catch { }
   }
   return updated;
 }
@@ -289,16 +289,52 @@ class LanHubClient {
   }
 
   private openStream() {
+    void this.openStreamAsync();
+  }
+
+  private async openStreamAsync() {
     if (!this.activeUrl || typeof EventSource === 'undefined') return;
+    const targetUrl = this.activeUrl;
+    const targetToken = this.activeToken;
     const term = getTerminalSyncConfig();
+
     const qs = new URLSearchParams({
-      token: this.activeToken || '',
       terminalId: term.terminalId,
       terminalLabel: term.terminalLabel
     });
 
+    let ticketObtained = false;
+    if (targetToken) {
+      try {
+        const ticketRes = await fetch(`${targetUrl}/api/sync/stream-ticket`, {
+          method: 'POST',
+          headers: { 'X-AgilOS-Token': targetToken }
+        });
+        if (this.activeUrl !== targetUrl) return;
+        if (ticketRes.ok) {
+          const ticketData = await ticketRes.json().catch(() => ({}));
+          if (ticketData?.ticket) {
+            qs.set('ticket', String(ticketData.ticket));
+            ticketObtained = true;
+          }
+        } else if (ticketRes.status !== 404) {
+          this.connected = false;
+          this.emitStatus();
+          return;
+        }
+      } catch {
+        // Fallback para versões antigas do Hub apenas se o endpoint de ticket não responder
+      }
+    }
+
+    if (!ticketObtained && targetToken) {
+      qs.set('token', targetToken);
+    }
+
+    if (this.activeUrl !== targetUrl) return;
+
     try {
-      const es = new EventSource(`${this.activeUrl}/api/sync/stream?${qs.toString()}`);
+      const es = new EventSource(`${targetUrl}/api/sync/stream?${qs.toString()}`);
       this.eventSource = es;
 
       es.addEventListener('connected', (msg: any) => {
@@ -310,7 +346,7 @@ class LanHubClient {
           this.reconnectDelayMs = 3000;
           this.emitStatus();
           this.pullInitialState();
-        } catch {}
+        } catch { }
       });
 
       es.addEventListener('mutation', (msg: any) => {
@@ -321,7 +357,7 @@ class LanHubClient {
             this.onEventCb(payload);
           }
           this.emitStatus();
-        } catch {}
+        } catch { }
       });
 
       es.addEventListener('snapshot', () => {
@@ -333,7 +369,7 @@ class LanHubClient {
         this.emitStatus();
         try {
           es.close();
-        } catch {}
+        } catch { }
         this.eventSource = null;
 
         if (!this.reconnectTimer && this.activeUrl) {
@@ -363,7 +399,7 @@ class LanHubClient {
         this.onSnapshotCb(data);
         this.emitStatus();
       }
-    } catch {}
+    } catch { }
   }
 
   async pushMutation(mutation: any, entitySnapshot?: any): Promise<boolean> {
@@ -419,7 +455,7 @@ class LanHubClient {
     if (this.eventSource) {
       try {
         this.eventSource.close();
-      } catch {}
+      } catch { }
       this.eventSource = null;
     }
     this.connected = false;

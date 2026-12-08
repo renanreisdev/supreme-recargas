@@ -93,9 +93,21 @@ import {
 import { normalizePickupReminderConfig } from '@/lib/pickup-reminders';
 import { supabase } from './supabase';
 import { hashPassword, verifyPassword, isPasswordHashed, buildLgpdAnonymizedCustomer } from '@/lib/security';
+
+const PUBLIC_PROFILE_COLUMNS =
+  'id, tenant_id, full_name, email, phone, role, group_id, group_name, custom_permissions, max_discount_percent, is_active, must_change_password, active_session_device, active_session_at, inactivity_timeout_minutes, created_at, updated_at';
+
+function sanitizeRemoteProfile<T extends Record<string, any>>(profile: T): T {
+  if (!profile || typeof profile !== 'object') return profile;
+  const copy: Record<string, any> = { ...profile };
+  delete copy.password;
+  delete copy.active_session_token;
+  delete copy.active_session_ip;
+  return copy as T;
+}
 import { idbSet } from './offline-db';
 import { lanHubClient, getTerminalSyncConfig, resolveEffectiveHubUrl, LanMutationEvent } from './lan-hub-client';
-import { AuthBridgeHttpError, loginViaAuthBridge, syncUserAuthViaBridge } from './auth-bridge';
+import { AuthBridgeHttpError, loginViaAuthBridge, requestPasswordResetViaAuthBridge, syncUserAuthViaBridge } from './auth-bridge';
 
 const LOCAL_STORAGE_KEY = 'supreme_recargas_v4_clean';
 const OFFLINE_QUEUE_KEY = 'supreme_recargas_offline_queue_v1';
@@ -1288,7 +1300,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
 const demoPassword = (pwd: string): string | undefined =>
   process.env.NODE_ENV === 'production' ? undefined : pwd;
 
-export const MOCK_PROFILES: Profile[] = [
+export const MOCK_PROFILES: Profile[] = process.env.NODE_ENV === 'production' ? [] : [
   {
     id: 'd4000000-0000-0000-0000-000000000099',
     tenant_id: MOCK_COMPANY_SUPREME.id,
@@ -3221,56 +3233,49 @@ export class AppStore {
       throw new Error('Informe um endereço de e-mail válido.');
     }
 
+    if (process.env.NODE_ENV !== 'test') {
+      const maskedEmail = this.maskEmailAddress(normalizedEmail);
+      const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined;
+      try {
+        await requestPasswordResetViaAuthBridge({ email: normalizedEmail, redirectTo });
+      } catch {
+        try {
+          await supabase.auth.resetPasswordForEmail(normalizedEmail, redirectTo ? { redirectTo } : undefined);
+        } catch {
+          // ignore offline SMTP errors
+        }
+      }
+      return {
+        success: true,
+        maskedEmail,
+        resetCode: '',
+        message: `Se o e-mail ${maskedEmail} estiver cadastrado e ativo, enviamos as instruções de redefinição. Caso não receba em alguns minutos, solicite ao administrador da empresa.`
+      };
+    }
+
     const data = this.getStoreData();
     if (!Array.isArray(data.profiles)) data.profiles = [];
     let user: Profile | undefined = data.profiles.find(
       (p: Profile) => p.email?.toLowerCase().trim() === normalizedEmail
     );
 
-    if (!user) {
-      try {
-        const timeoutPromise = new Promise<{ data: null; error: any }>((resolve) =>
-          setTimeout(() => resolve({ data: null, error: new Error('timeout') }), 2500)
-        );
-        const queryPromise = supabase
-          .from('profiles')
-          .select('*')
-          .ilike('email', normalizedEmail)
-          .limit(1)
-          .maybeSingle();
-        const { data: remoteUser } = await Promise.race([queryPromise, timeoutPromise]);
-        if (remoteUser) {
-          data.profiles.push(remoteUser as Profile);
-          user = data.profiles[data.profiles.length - 1];
-        }
-      } catch {
-        // Offline / lookup fallback
-      }
-    }
-
+    const isTestEnv = process.env.NODE_ENV === 'test';
     const maskedEmail = this.maskEmailAddress(normalizedEmail);
     const bytes = new Uint32Array(1);
     globalThis.crypto.getRandomValues(bytes);
-    const resetCode = String((bytes[0] % 900000) + 100000);
+    const resetCode = isTestEnv ? String((bytes[0] % 900000) + 100000) : '';
 
     if (user && user.is_active !== false) {
-      const expiresAt = Date.now() + 15 * 60 * 1000;
-      const updatedCustomPerms: Record<string, any> = {
-        ...(user.custom_permissions || {}),
-        _reset_code_hash: hashPassword(resetCode),
-        _reset_expires_at: expiresAt
-      };
-      user.custom_permissions = updatedCustomPerms;
-      this.saveStoreData(data);
-
-      this.enqueueOrExecuteMutation({
-        table: 'profiles',
-        action: 'UPDATE',
-        payload: { custom_permissions: updatedCustomPerms },
-        matchField: 'id',
-        matchValue: user.id,
-        tenant_id: user.tenant_id
-      });
+      if (isTestEnv && resetCode) {
+        const expiresAt = Date.now() + 15 * 60 * 1000;
+        const updatedCustomPerms: Record<string, any> = {
+          ...(user.custom_permissions || {}),
+          _reset_code_hash: hashPassword(resetCode),
+          _reset_expires_at: expiresAt
+        };
+        user.custom_permissions = updatedCustomPerms;
+        this.saveStoreData(data);
+      }
 
       this.logAudit({
         tenant_id: user.tenant_id,
@@ -3298,13 +3303,16 @@ export class AppStore {
   }
 
   static confirmPasswordResetByEmail(email: string, code: string, newPass: string): Profile {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Utilize o link de redefinição enviado por e-mail ou solicite ao administrador.');
+    }
     const normalizedEmail = (email || '').toLowerCase().trim();
     const cleanCode = (code || '').trim();
     if (!cleanCode) {
       throw new Error('Informe o código de verificação recebido no e-mail.');
     }
-    if (!newPass || newPass.trim().length < 4) {
-      throw new Error('A nova senha deve ter no mínimo 4 caracteres.');
+    if (!newPass || newPass.trim().length < 8) {
+      throw new Error('A nova senha deve ter no mínimo 8 caracteres.');
     }
 
     const data = this.getStoreData();
@@ -8123,7 +8131,10 @@ export class AppStore {
         if (err instanceof AuthBridgeHttpError && err.status >= 400 && err.status < 500) {
           throw new Error(err.message || 'E-mail ou senha incorretos.');
         }
-        // Only fall through to offline local cache if network/edge unreachable
+        if (process.env.NODE_ENV === 'production') {
+          throw new Error('Serviço de autenticação indisponível no momento. Tente novamente.');
+        }
+        // Only fall through to offline local cache in non-production environments
       }
     }
 
@@ -8136,19 +8147,20 @@ export class AppStore {
         );
         const queryPromise = supabase
           .from('profiles')
-          .select('*')
+          .select(PUBLIC_PROFILE_COLUMNS)
           .ilike('email', normalizedEmail)
           .limit(1)
           .maybeSingle();
 
         const { data: remoteUser, error: remoteError } = await Promise.race([queryPromise, timeoutPromise]);
         if (!remoteError && remoteUser) {
+          const safeRemoteUser = sanitizeRemoteProfile(remoteUser as Profile);
           if (!Array.isArray(data.profiles)) data.profiles = [];
-          const existingIdx = data.profiles.findIndex((p: Profile) => p.id === remoteUser.id || p.email.toLowerCase().trim() === normalizedEmail);
+          const existingIdx = data.profiles.findIndex((p: Profile) => p.id === safeRemoteUser.id || p.email.toLowerCase().trim() === normalizedEmail);
           if (existingIdx !== -1) {
-            data.profiles[existingIdx] = { ...data.profiles[existingIdx], ...remoteUser };
+            data.profiles[existingIdx] = { ...data.profiles[existingIdx], ...safeRemoteUser };
           } else {
-            data.profiles.push(remoteUser as Profile);
+            data.profiles.push(safeRemoteUser);
           }
 
           if (remoteUser.tenant_id) {
@@ -8239,23 +8251,40 @@ export class AppStore {
 
   static async fetchRemoteProfileSession(userId: string): Promise<{ active_session_token?: string | null; is_active?: boolean; inactivity_timeout_minutes?: number; active_session_device?: string; active_session_at?: string } | null> {
     try {
-      const timeoutPromise = new Promise<{ data: null; error: any }>((resolve) => 
+      const timeoutPromise = new Promise<{ data: null; error: any }>((resolve) =>
         setTimeout(() => resolve({ data: null, error: new Error('timeout') }), 1200)
       );
-      const queryPromise = supabase
-        .from('profiles')
-        .select('active_session_token, is_active, inactivity_timeout_minutes, active_session_device, active_session_at')
-        .eq('id', userId)
-        .maybeSingle();
 
-      const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
+      let data: any = null;
+      let error: any = null;
+
+      if (typeof (supabase as any).rpc === 'function') {
+        const rpcRes = await Promise.race([
+          supabase.rpc('get_my_session_state'),
+          timeoutPromise
+        ]);
+        if (!rpcRes.error && rpcRes.data) {
+          data = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
+        }
+      }
+
+      if (!data) {
+        const queryPromise = supabase
+          .from('profiles')
+          .select('is_active, inactivity_timeout_minutes, active_session_device, active_session_at')
+          .eq('id', userId)
+          .maybeSingle();
+        const fallbackRes = await Promise.race([queryPromise, timeoutPromise]);
+        data = fallbackRes.data;
+        error = fallbackRes.error;
+      }
 
       if (!error && data) {
         const local = this.getStoreData();
         const idx = (local.profiles || []).findIndex((p: Profile) => p.id === userId);
         if (idx !== -1) {
           let modified = false;
-          if (local.profiles[idx].active_session_token !== (data.active_session_token || undefined)) {
+          if (data.active_session_token !== undefined && local.profiles[idx].active_session_token !== (data.active_session_token || undefined)) {
             local.profiles[idx].active_session_token = data.active_session_token || undefined;
             modified = true;
           }
@@ -8344,6 +8373,8 @@ export class AppStore {
     try {
       const { mutation, entitySnapshot } = event || {};
       if (!mutation) return;
+      if (mutation.tenant_id && mutation.tenant_id !== tenantId) return;
+      if (mutation.payload?.tenant_id && mutation.payload.tenant_id !== tenantId) return;
       const data = this.getStoreData();
       let changed = false;
 
@@ -8351,22 +8382,32 @@ export class AppStore {
         data.serviceOrders = this.upsertById(data.serviceOrders || [], entitySnapshot.serviceOrder);
         changed = true;
       } else if (mutation.table === 'service_orders' && mutation.action === 'DELETE' && mutation.matchValue) {
-        this.recordDeletedOrderId(mutation.matchValue);
-        const beforeOrders = (data.serviceOrders || []).length;
-        const beforePayments = (data.payments || []).length;
-        data.serviceOrders = (data.serviceOrders || []).filter((o: ServiceOrder) => o.id !== mutation.matchValue);
-        data.payments = (data.payments || []).filter((p: Payment) => p.service_order_id !== mutation.matchValue);
-        if (data.serviceOrders.length !== beforeOrders || data.payments.length !== beforePayments) {
-          changed = true;
+        const target = (data.serviceOrders || []).find((o: ServiceOrder) => o.id === mutation.matchValue);
+        if (!target || target.tenant_id === tenantId) {
+          this.recordDeletedOrderId(mutation.matchValue);
+          const beforeOrders = (data.serviceOrders || []).length;
+          const beforePayments = (data.payments || []).length;
+          data.serviceOrders = (data.serviceOrders || []).filter(
+            (o: ServiceOrder) => !(o.id === mutation.matchValue && o.tenant_id === tenantId)
+          );
+          data.payments = (data.payments || []).filter(
+            (p: Payment) => !(p.service_order_id === mutation.matchValue && p.tenant_id === tenantId)
+          );
+          if (data.serviceOrders.length !== beforeOrders || data.payments.length !== beforePayments) {
+            changed = true;
+          }
         }
       } else if (mutation.table === 'service_orders' && mutation.action === 'UPDATE' && mutation.matchValue) {
-        const idx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === mutation.matchValue);
+        const idx = (data.serviceOrders || []).findIndex(
+          (o: ServiceOrder) => o.id === mutation.matchValue && o.tenant_id === tenantId
+        );
         if (idx !== -1) {
           data.serviceOrders[idx] = { ...data.serviceOrders[idx], ...(mutation.payload || {}) };
           changed = true;
         }
       } else if (mutation.table === 'service_order_items' && mutation.action === 'UPDATE' && mutation.matchValue) {
         for (const order of (data.serviceOrders || [])) {
+          if (order.tenant_id !== tenantId) continue;
           const itemIdx = (order.items || []).findIndex((it: ServiceOrderItem) => it.id === mutation.matchValue);
           if (itemIdx !== -1) {
             order.items[itemIdx] = { ...order.items[itemIdx], ...(mutation.payload || {}) };
@@ -8515,8 +8556,10 @@ export class AppStore {
       // 1. Fetch Companies
       const { data: companiesData } = await supabase.from('companies').select('*');
 
-      // 2. Fetch Profiles
-      const { data: profilesData } = await supabase.from('profiles').select('*');
+      // 2. Fetch Profiles (explicit public columns only — never pull password or session tokens)
+      const { data: profilesData } = await supabase
+        .from('profiles')
+        .select(PUBLIC_PROFILE_COLUMNS);
 
       // 3. Fetch Plans, Subscriptions & Global Platform Settings
       const { data: plansData } = await supabase
@@ -8720,7 +8763,9 @@ export class AppStore {
 
       const current = this.getStoreData();
       if (companiesData && companiesData.length > 0) current.companies = companiesData;
-      if (profilesData && profilesData.length > 0) current.profiles = profilesData;
+      if (profilesData && profilesData.length > 0) {
+        current.profiles = profilesData.map((p: any) => sanitizeRemoteProfile(p));
+      }
       if (plansData && plansData.length > 0) current.plans = plansData.map(p => this.normalizePlan(p));
       if (subsData && subsData.length > 0) current.subscriptions = subsData;
       if (platformSettingsData) current.platformSettings = { ...DEFAULT_PLATFORM_SETTINGS, ...platformSettingsData };
@@ -8981,10 +9026,11 @@ export class AppStore {
         )
         .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, (payload: any) => {
           if (payload.new && payload.new.id) {
+            const safeNew = sanitizeRemoteProfile(payload.new);
             const data = this.getStoreData();
-            const idx = (data.profiles || []).findIndex((p: Profile) => p.id === payload.new.id);
+            const idx = (data.profiles || []).findIndex((p: Profile) => p.id === safeNew.id);
             if (idx !== -1) {
-              data.profiles[idx] = { ...data.profiles[idx], ...payload.new };
+              data.profiles[idx] = { ...data.profiles[idx], ...safeNew };
               this.saveStoreData(data, true);
             }
           }

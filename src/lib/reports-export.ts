@@ -1,12 +1,14 @@
 import { ServiceOrder } from '@/types';
 import { formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig } from '@/lib/utils';
 
-function escapeCsvCell(value: unknown): string {
+export function escapeCsvCell(value: unknown): string {
   const raw = String(value ?? '').replace(/\r?\n/g, ' ');
-  if (raw.includes(';') || raw.includes('"') || raw.includes(',')) {
-    return `"${raw.replace(/"/g, '""')}"`;
+  const trimmedStart = raw.trimStart();
+  const neutralized = /^[=+\-@\t\r]/.test(trimmedStart) ? `'${raw}` : raw;
+  if (neutralized.includes(';') || neutralized.includes('"') || neutralized.includes(',')) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
   }
-  return raw;
+  return neutralized;
 }
 
 function formatDecimalPtBr(value: number): string {

@@ -165,6 +165,11 @@ export default function CatalogAndModelsPage() {
   const handleCsvModelsFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error('Arquivo CSV excede o limite máximo de 2 MB.');
+      e.target.value = '';
+      return;
+    }
     setImportModelsFileName(file.name);
 
     const reader = new FileReader();
@@ -174,6 +179,10 @@ export default function CatalogAndModelsPage() {
       const lines = text.split(/\r?\n/).filter(line => line.trim().length > 0);
       if (lines.length < 2) {
         toast.error('O arquivo selecionado está vazio ou não possui linhas de dados.');
+        return;
+      }
+      if (lines.length - 1 > 2000) {
+        toast.error('O CSV excede o limite máximo de 2.000 linhas por importação.');
         return;
       }
       const delimiter = lines[0].includes(';') ? ';' : ',';
