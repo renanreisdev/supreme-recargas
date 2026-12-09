@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/subtle"
@@ -20,13 +21,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const appVersion = "1.2.2"
+const appVersion = "1.4.0"
 
 type HubConfig struct {
 	TenantID    string `json:"tenantId"`
@@ -85,6 +87,7 @@ type HubServer struct {
 	streamTickets             map[string]time.Time
 	startedAt                 time.Time
 	httpsReady                bool
+	serviceMode               bool
 	allowLoopbackPrintForTest bool
 	onConfigChanged           func()
 }
@@ -153,18 +156,100 @@ func (h *HubServer) trayTooltip() string {
 	return line
 }
 
-func defaultDataDir() string {
-	if env := strings.TrimSpace(os.Getenv("AGILOS_HUB_DATA_DIR")); env != "" {
+func isDirWritable(dir string) bool {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return false
+	}
+	if err := os.MkdirAll(clean, 0o755); err != nil {
+		return false
+	}
+	probe := filepath.Join(clean, ".agilos-write-check.tmp")
+	if err := os.WriteFile(probe, []byte("ok"), 0o600); err != nil {
+		return false
+	}
+	_ = os.Remove(probe)
+	return true
+}
+
+func resolveDataDir(goos string, envLookup func(string) string, isWritable func(string) bool) string {
+	if env := strings.TrimSpace(envLookup("AGILOS_HUB_DATA_DIR")); env != "" {
 		return env
 	}
-	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
-		return filepath.Join(localAppData, "AgilOS-Hub")
+	if goos == "windows" {
+		programData := strings.TrimSpace(envLookup("PROGRAMDATA"))
+		if programData == "" {
+			programData = strings.TrimSpace(envLookup("ALLUSERSPROFILE"))
+		}
+		if programData != "" {
+			candidate := filepath.Join(programData, "AgilOS-Hub")
+			if isWritable == nil || isWritable(candidate) {
+				return candidate
+			}
+		}
+		if localAppData := strings.TrimSpace(envLookup("LOCALAPPDATA")); localAppData != "" {
+			return filepath.Join(localAppData, "AgilOS-Hub")
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "."
 	}
 	return filepath.Join(home, ".agilos-hub")
+}
+
+func defaultDataDir() string {
+	return resolveDataDir(runtime.GOOS, os.Getenv, isDirWritable)
+}
+
+func migrateLegacyDataDir(legacyDir, targetDir string) (int, error) {
+	legacyClean := strings.TrimSpace(legacyDir)
+	targetClean := strings.TrimSpace(targetDir)
+	if legacyClean == "" || targetClean == "" {
+		return 0, nil
+	}
+	if strings.EqualFold(filepath.Clean(legacyClean), filepath.Clean(targetClean)) {
+		return 0, nil
+	}
+
+	targetCfg := filepath.Join(targetClean, "hub-config.json")
+	if _, err := os.Stat(targetCfg); err == nil {
+		return 0, nil
+	}
+	legacyCfg := filepath.Join(legacyClean, "hub-config.json")
+	if _, err := os.Stat(legacyCfg); err != nil {
+		return 0, nil
+	}
+
+	if err := os.MkdirAll(targetClean, 0o755); err != nil {
+		return 0, err
+	}
+
+	files := []string{
+		"hub-config.json",
+		"hub-data.json",
+		"hub-mutations.ndjson",
+		"hub-cert.pem",
+		"hub-key.pem",
+	}
+
+	migrated := 0
+	for _, name := range files {
+		src := filepath.Join(legacyClean, name)
+		dst := filepath.Join(targetClean, name)
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		raw, err := os.ReadFile(src)
+		if err != nil {
+			continue
+		}
+		if err := writeFileAtomic(dst, raw); err != nil {
+			return migrated, err
+		}
+		migrated++
+	}
+	return migrated, nil
 }
 
 func getEnvInt(key string, fallback int) int {
@@ -388,9 +473,12 @@ func certCoversAllIPs(cert *x509.Certificate, requiredIPs []string) bool {
 }
 
 func ensureSelfSignedCert(dataDir string) (tls.Certificate, error) {
+	return ensureSelfSignedCertWithIPs(dataDir, getLanIPv4Addresses())
+}
+
+func ensureSelfSignedCertWithIPs(dataDir string, lanIPs []string) (tls.Certificate, error) {
 	keyPath := filepath.Join(dataDir, "hub-key.pem")
 	certPath := filepath.Join(dataDir, "hub-cert.pem")
-	lanIPs := getLanIPv4Addresses()
 
 	if _, err := os.Stat(keyPath); err == nil {
 		if _, err2 := os.Stat(certPath); err2 == nil {
@@ -452,6 +540,75 @@ func ensureSelfSignedCert(dataDir string) (tls.Certificate, error) {
 	_ = writeFileAtomic(certPath, certPEM)
 
 	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
+type dynamicCertManager struct {
+	mu        sync.Mutex
+	dataDir   string
+	cert      *tls.Certificate
+	leaf      *x509.Certificate
+	lastCheck time.Time
+	getIPs    func() []string
+}
+
+func newDynamicCertManager(dataDir string) (*dynamicCertManager, error) {
+	return newDynamicCertManagerWithIPs(dataDir, getLanIPv4Addresses)
+}
+
+func newDynamicCertManagerWithIPs(dataDir string, getIPs func() []string) (*dynamicCertManager, error) {
+	if getIPs == nil {
+		getIPs = getLanIPv4Addresses
+	}
+	initialIPs := getIPs()
+	cert, err := ensureSelfSignedCertWithIPs(dataDir, initialIPs)
+	if err != nil {
+		return nil, err
+	}
+	var leaf *x509.Certificate
+	if len(cert.Certificate) > 0 {
+		leaf, _ = x509.ParseCertificate(cert.Certificate[0])
+	}
+	certCopy := cert
+	return &dynamicCertManager{
+		dataDir:   dataDir,
+		cert:      &certCopy,
+		leaf:      leaf,
+		lastCheck: time.Now(),
+		getIPs:    getIPs,
+	}, nil
+}
+
+func (m *dynamicCertManager) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.cert != nil && time.Since(m.lastCheck) < 15*time.Second {
+		return m.cert, nil
+	}
+
+	lanIPs := m.getIPs()
+	if m.cert != nil && m.leaf != nil && certCoversAllIPs(m.leaf, lanIPs) {
+		m.lastCheck = time.Now()
+		return m.cert, nil
+	}
+
+	refreshed, err := ensureSelfSignedCertWithIPs(m.dataDir, lanIPs)
+	if err != nil {
+		if m.cert != nil {
+			return m.cert, nil
+		}
+		return nil, err
+	}
+	var leaf *x509.Certificate
+	if len(refreshed.Certificate) > 0 {
+		leaf, _ = x509.ParseCertificate(refreshed.Certificate[0])
+	}
+	certCopy := refreshed
+	m.cert = &certCopy
+	m.leaf = leaf
+	m.lastCheck = time.Now()
+	log.Printf("[Hub LAN] Certificado HTTPS atualizado para IPs da rede: %v", lanIPs)
+	return m.cert, nil
 }
 
 func constantTimeEqual(a, b string) bool {
@@ -892,6 +1049,7 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 	cfg := h.config
 	st := h.state
 	httpsReady := h.httpsReady
+	serviceMode := h.serviceMode
 	h.mu.RUnlock()
 
 	ips := getLanIPv4Addresses()
@@ -923,9 +1081,13 @@ func (h *HubServer) handleStatusPage(w http.ResponseWriter, r *http.Request) {
 	if paired {
 		statusBadge = `<span style="background:#10b981;color:#052e16;padding:3px 10px;border-radius:999px;font-weight:700;font-size:12px;">PAREADO & ATIVO</span>`
 	}
+	modeBadge := `<span style="background:#334155;color:#e2e8f0;padding:3px 10px;border-radius:999px;font-weight:700;font-size:12px;margin-left:6px;">MODO DESKTOP</span>`
+	if serviceMode {
+		modeBadge = `<span style="background:#6366f1;color:#ffffff;padding:3px 10px;border-radius:999px;font-weight:700;font-size:12px;margin-left:6px;">SERVIÇO WINDOWS (ATIVO NO BOOT)</span>`
+	}
 
 	tokenCardHtml := fmt.Sprintf(`<div class="card" style="font-size:13px;color:#94a3b8;">
-  Alterações manuais de token devem ser feitas no próprio computador servidor acessando <code>http://localhost:%d</code> (ou pelo ícone do Agil OS na bandeja do Windows).
+  Alterações manuais de token devem ser feitas no próprio computador servidor acessando <code>http://localhost:%d</code> no navegador.
 </div>`, cfg.Port)
 
 	if isLocal {
@@ -983,7 +1145,7 @@ input{width:100%%;box-sizing:border-box;background:#0f172a;border:1px solid #334
 <body>
 <div class="card">
   <h1>Agil OS — Hub Local LAN v%s</h1>
-  <div style="margin-bottom:12px;">%s</div>
+  <div style="margin-bottom:12px;">%s%s</div>
   <p>Empresa: <strong>%s</strong></p>
   <p>Revisão atual: <code>#%d</code> • Última OS sequencial: <code>%d-%06d</code></p>
   <p><strong>Endereços de acesso:</strong></p>
@@ -1043,6 +1205,7 @@ function saveTokenConfig(e) {
 		appVersion,
 		appVersion,
 		statusBadge,
+		modeBadge,
 		html.EscapeString(cfg.CompanyName),
 		st.Revision,
 		st.LastOrderYear,
@@ -1059,6 +1222,7 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := h.config
 	st := h.state
 	httpsReady := h.httpsReady
+	serviceMode := h.serviceMode
 	h.mu.RUnlock()
 
 	paired := strings.TrimSpace(cfg.Token) != ""
@@ -1073,6 +1237,7 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"engine":            "go-native",
 			"paired":            paired,
 			"printingSupported": true,
+			"serviceMode":       serviceMode,
 			"port":              cfg.Port,
 			"httpsPort":         cfg.HTTPSPort,
 			"httpsEnabled":      httpsReady,
@@ -1088,6 +1253,7 @@ func (h *HubServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"engine":            "go-native",
 		"paired":            paired,
 		"printingSupported": true,
+		"serviceMode":       serviceMode,
 		"tenantId":          cfg.TenantID,
 		"companyName":       cfg.CompanyName,
 		"port":              cfg.Port,
@@ -1678,21 +1844,34 @@ func setupFileLogger(dataDir string) {
 	log.SetOutput(io.MultiWriter(os.Stderr, f))
 }
 
-func main() {
-	dataDir := defaultDataDir()
-	setupFileLogger(dataDir)
+type portBusyError struct {
+	port int
+	err  error
+}
 
+func (e *portBusyError) Error() string {
+	return fmt.Sprintf("porta %d em uso: %v", e.port, e.err)
+}
+
+type hubRuntime struct {
+	hub      *HubServer
+	httpSrv  *http.Server
+	httpsSrv *http.Server
+}
+
+func startHubRuntime(dataDir string, serviceMode bool) (*hubRuntime, error) {
 	hub, err := newHubServer(dataDir)
 	if err != nil {
-		log.Fatalf("[Hub LAN] Falha ao iniciar diretorio de dados %s: %v", dataDir, err)
+		return nil, fmt.Errorf("falha ao iniciar diretorio de dados %s: %w", dataDir, err)
 	}
+	hub.mu.Lock()
+	hub.serviceMode = serviceMode
+	hub.mu.Unlock()
 
 	httpAddr := fmt.Sprintf("0.0.0.0:%d", hub.config.Port)
 	lnHTTP, errHTTP := net.Listen("tcp", httpAddr)
 	if errHTTP != nil {
-		log.Printf("[Hub LAN] Hub ja esta rodando na porta %d (%v) — abrindo painel local.", hub.config.Port, errHTTP)
-		openInBrowser(fmt.Sprintf("http://localhost:%d", hub.config.Port))
-		return
+		return nil, &portBusyError{port: hub.config.Port, err: errHTTP}
 	}
 
 	httpSrv := &http.Server{
@@ -1702,7 +1881,7 @@ func main() {
 
 	var httpsSrv *http.Server
 	if strings.TrimSpace(os.Getenv("AGILOS_DISABLE_HTTPS")) != "1" {
-		cert, errCert := ensureSelfSignedCert(dataDir)
+		certMgr, errCert := newDynamicCertManager(dataDir)
 		if errCert != nil {
 			log.Printf("[Hub LAN] Aviso ao gerar certificado HTTPS: %v", errCert)
 		} else {
@@ -1711,8 +1890,8 @@ func main() {
 				Addr:    httpsAddr,
 				Handler: hub,
 				TLSConfig: &tls.Config{
-					Certificates: []tls.Certificate{cert},
-					MinVersion:   tls.VersionTLS12,
+					GetCertificate: certMgr.GetCertificate,
+					MinVersion:     tls.VersionTLS12,
 				},
 			}
 			lnTLS, errListen := net.Listen("tcp", httpsAddr)
@@ -1733,20 +1912,79 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("[Hub LAN] HTTP ativo em http://localhost:%d (Dados: %s)", hub.config.Port, dataDir)
+		log.Printf("[Hub LAN] HTTP ativo em http://localhost:%d (Dados: %s, ServiceMode: %t)", hub.config.Port, dataDir, serviceMode)
 		if errServe := httpSrv.Serve(lnHTTP); errServe != nil && !errors.Is(errServe, http.ErrServerClosed) {
-			log.Fatalf("[Hub LAN] Erro no servidor HTTP (%s): %v", httpAddr, errServe)
+			log.Printf("[Hub LAN] Erro no servidor HTTP (%s): %v", httpAddr, errServe)
 		}
 	}()
 
-	stopCh := make(chan struct{})
-	runTrayOrWait(hub, stopCh)
+	return &hubRuntime{
+		hub:      hub,
+		httpSrv:  httpSrv,
+		httpsSrv: httpsSrv,
+	}, nil
+}
 
-	hub.mu.Lock()
-	_ = hub.saveStateLocked()
-	hub.mu.Unlock()
-	_ = httpSrv.Close()
-	if httpsSrv != nil {
-		_ = httpsSrv.Close()
+func (rt *hubRuntime) stop() {
+	if rt == nil {
+		return
 	}
+	if rt.hub != nil {
+		rt.hub.mu.Lock()
+		_ = rt.hub.saveStateLocked()
+		rt.hub.mu.Unlock()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	if rt.httpSrv != nil {
+		if err := rt.httpSrv.Shutdown(ctx); err != nil {
+			_ = rt.httpSrv.Close()
+		}
+	}
+	if rt.httpsSrv != nil {
+		if err := rt.httpsSrv.Shutdown(ctx); err != nil {
+			_ = rt.httpsSrv.Close()
+		}
+	}
+}
+
+func main() {
+	dataDir := defaultDataDir()
+	setupFileLogger(dataDir)
+
+	if runtime.GOOS == "windows" && strings.TrimSpace(os.Getenv("AGILOS_HUB_DATA_DIR")) == "" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			legacyDir := filepath.Join(localAppData, "AgilOS-Hub")
+			if count, err := migrateLegacyDataDir(legacyDir, dataDir); err != nil {
+				log.Printf("[Hub LAN] Aviso na migração de dados de %s para %s: %v", legacyDir, dataDir, err)
+			} else if count > 0 {
+				log.Printf("[Hub LAN] %d arquivo(s) migrado(s) de %s para %s", count, legacyDir, dataDir)
+			}
+		}
+	}
+
+	if shouldRunAsWindowsService(os.Args) {
+		log.Printf("[Hub LAN] Iniciando como Serviço do Windows (AgilOSLanHub)...")
+		if err := runAsWindowsService(dataDir); err != nil {
+			log.Fatalf("[Hub LAN] Falha no Serviço do Windows: %v", err)
+		}
+		return
+	}
+
+	rt, err := startHubRuntime(dataDir, false)
+	if err != nil {
+		var busy *portBusyError
+		if errors.As(err, &busy) {
+			log.Printf("[Hub LAN] Hub ja esta rodando na porta %d (%v) — abrindo painel local.", busy.port, busy.err)
+			openInBrowser(fmt.Sprintf("http://localhost:%d", busy.port))
+			return
+		}
+		log.Fatalf("[Hub LAN] %v", err)
+	}
+
+	stopCh := make(chan struct{})
+	runTrayOrWait(rt.hub, stopCh)
+	rt.stop()
 }

@@ -45,7 +45,8 @@ import {
   Wifi,
   Filter,
   Calendar,
-  MessageCircle
+  MessageCircle,
+  Mail
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import Link from 'next/link';
@@ -89,9 +90,10 @@ import {
   resolveReceiptStyleConfig,
   syncLegacyFlagsFromLayoutRows
 } from '@/lib/receipt-layout';
-import { Profile, UserRole, CompanySettings, PermissionGroup, Company, Plan, ReceiptCopyConfig, PrintDispatchMode, DirectPrinterMode, ReceiptStyleConfig, ReceiptElementId } from '@/types';
+import { Profile, UserRole, CompanySettings, PermissionGroup, Company, Plan, ReceiptCopyConfig, PrintDispatchMode, DirectPrinterMode, ReceiptStyleConfig, ReceiptElementId, ExternalPaymentMethodMode } from '@/types';
 import { toast } from '@/lib/toast';
 import { generateTemporaryPassword } from '@/lib/security';
+import { canManageUserEmail, normalizeUserEmail, validateUserEmail } from '@/lib/user-email';
 
 interface PermissionOption {
   key: string;
@@ -131,6 +133,7 @@ const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'cash_register_close', label: 'Realizar Fechamento de Caixa', description: 'Permite encerrar turnos do caixa e registrar conferência da gaveta', category: 'Financeiro & Caixa' },
   { key: 'cash_register_view_expected', label: 'Ver Saldo Esperado Antes do Fechamento', description: 'Permite ver o saldo calculado pelo sistema no caixa (quando desmarcado, força fechamento cego)', category: 'Financeiro & Caixa' },
   { key: 'view_audit_logs', label: 'Auditoria de Ações', description: 'Permite consultar o registro histórico de operações de todos os usuários', category: 'Gestão' },
+  { key: 'manage_users', label: 'Gerenciar Usuários & E-mails da Equipe', description: 'Permite cadastrar colaboradores, alterar e-mail de acesso, redefinir senhas e desconectar sessões de funcionários', category: 'Gestão' },
   { key: 'manage_company', label: 'Gerenciar Empresa & Permissões', description: 'Permite alterar dados da empresa e permissões dos usuários', category: 'Gestão' },
   { key: 'manage_pickup_reminders', label: 'Configurar Régua de OS Não Retiradas', description: 'Permite alterar dias para o 1º alerta, recorrência, prazo crítico e modo de envio (Manual ou API Automática)', category: 'Gestão' },
 ];
@@ -310,6 +313,7 @@ function CompanySettingsContent() {
   const [defaultCashRegisterFloat, setDefaultCashRegisterFloat] = useState<string>(String(settings.default_cash_register_float ?? 0));
   const [externalPaymentMode, setExternalPaymentMode] = useState<boolean>(settings.external_payment_mode ?? false);
   const [requireNfceOnExternalDelivery, setRequireNfceOnExternalDelivery] = useState<boolean>(settings.require_nfce_on_external_delivery ?? false);
+  const [externalPaymentMethodMode, setExternalPaymentMethodMode] = useState<ExternalPaymentMethodMode>(settings.external_payment_method_mode || 'NONE');
   const [serviceChangeMode, setServiceChangeMode] = useState<'REPLACE' | 'KEEP_CANCELLED'>(settings.service_change_mode || 'REPLACE');
   const [waiveVerificationIfRefilled, setWaiveVerificationIfRefilled] = useState<boolean>(settings.waive_verification_if_refilled ?? true);
   const [defaultScreenFilters, setDefaultScreenFilters] = useState<ResolvedScreenFilters>(() =>
@@ -376,6 +380,13 @@ function CompanySettingsContent() {
   const [adminNewPass, setAdminNewPass] = useState('');
   const [resetSuccess, setResetSuccess] = useState(false);
 
+  // Change User Email Modal State
+  const [userToChangeEmail, setUserToChangeEmail] = useState<Profile | null>(null);
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [confirmUserEmail, setConfirmUserEmail] = useState('');
+  const [emailChangeError, setEmailChangeError] = useState('');
+  const [isChangingEmail, setIsChangingEmail] = useState(false);
+
   // Global Dialog Modal (Replaces standard browser alerts & confirms)
   const [dialogModal, setDialogModal] = useState<DialogModalProps | null>(null);
 
@@ -408,6 +419,7 @@ function CompanySettingsContent() {
     setDefaultCashRegisterFloat(String(sets.default_cash_register_float ?? 0));
     setExternalPaymentMode(sets.external_payment_mode ?? false);
     setRequireNfceOnExternalDelivery(sets.require_nfce_on_external_delivery ?? false);
+    setExternalPaymentMethodMode(sets.external_payment_method_mode || 'NONE');
     setServiceChangeMode(sets.service_change_mode || 'REPLACE');
     setWaiveVerificationIfRefilled(sets.waive_verification_if_refilled ?? true);
     setDefaultScreenFilters(mergeScreenFilterDefaults(sets.default_screen_filters));
@@ -532,6 +544,7 @@ function CompanySettingsContent() {
       default_cash_register_float: Math.max(0, parseFloat(defaultCashRegisterFloat) || 0),
       external_payment_mode: externalPaymentMode,
       require_nfce_on_external_delivery: requireNfceOnExternalDelivery,
+      external_payment_method_mode: externalPaymentMethodMode,
       service_change_mode: serviceChangeMode,
       waive_verification_if_refilled: waiveVerificationIfRefilled,
       default_screen_filters: defaultScreenFilters
@@ -844,6 +857,69 @@ function CompanySettingsContent() {
     }
   };
 
+  const handleOpenChangeEmail = (u: Profile) => {
+    setUserToChangeEmail(u);
+    setNewUserEmail('');
+    setConfirmUserEmail('');
+    setEmailChangeError('');
+  };
+
+  const handleCloseChangeEmail = () => {
+    if (isChangingEmail) return;
+    setUserToChangeEmail(null);
+    setNewUserEmail('');
+    setConfirmUserEmail('');
+    setEmailChangeError('');
+  };
+
+  const handleChangeUserEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userToChangeEmail || !currentUser) return;
+
+    setEmailChangeError('');
+    const validation = validateUserEmail(newUserEmail);
+    if (!validation.valid) {
+      setEmailChangeError(validation.error || 'Informe um endereço de e-mail válido.');
+      return;
+    }
+
+    if (validation.normalized !== normalizeUserEmail(confirmUserEmail)) {
+      setEmailChangeError('A confirmação do novo e-mail não coincide.');
+      return;
+    }
+
+    if (validation.normalized === normalizeUserEmail(userToChangeEmail.email)) {
+      setEmailChangeError('O novo e-mail é igual ao e-mail atual do colaborador.');
+      return;
+    }
+
+    setIsChangingEmail(true);
+    try {
+      await AppStore.changeUserEmailAsync({
+        targetUserId: userToChangeEmail.id,
+        newEmail: validation.normalized,
+        actor: currentUser,
+        hasManageUsersPermission: canManageUsers
+      });
+
+      toast.success(`E-mail de "${userToChangeEmail.full_name}" alterado para ${validation.normalized}!`);
+      loadData();
+      if (userToChangeEmail.id === currentUser.id) {
+        refreshUser();
+      }
+      setUserToChangeEmail(null);
+      setNewUserEmail('');
+      setConfirmUserEmail('');
+      setEmailChangeError('');
+    } catch (err: any) {
+      const msg = err?.message || 'Erro ao alterar e-mail do usuário.';
+      setEmailChangeError(msg);
+      toast.error(msg);
+    } finally {
+      setIsChangingEmail(false);
+    }
+  };
+
   // Open Individual Permissions Modal
   const handleOpenPermissions = (u: Profile) => {
     setEditingUser(u);
@@ -942,10 +1018,12 @@ function CompanySettingsContent() {
     return u.group_name || (u.role === 'ADMINISTRADOR' ? 'Administradores' : u.role === 'TECNICO' ? 'Técnicos de Bancada' : 'Atendimento & Balcão');
   };
 
-  const canAccessEmpresa = currentUser?.role === 'SUPER_ADMIN' ||
-                           currentUser?.role === 'ADMINISTRADOR' ||
-                           hasPermission('manage_company') ||
-                           hasPermission('manage_users');
+  const canManageUsers = currentUser?.role === 'SUPER_ADMIN' ||
+                         currentUser?.role === 'ADMINISTRADOR' ||
+                         hasPermission('manage_company') ||
+                         hasPermission('manage_users');
+
+  const canAccessEmpresa = canManageUsers;
 
   if (!canAccessEmpresa) {
     return (
@@ -1174,7 +1252,7 @@ function CompanySettingsContent() {
               </p>
             </div>
 
-            {hasPermission('manage_company') && (
+            {canManageUsers && (
               <Button
                 size="sm"
                 onClick={() => setShowAddModal(true)}
@@ -1197,7 +1275,7 @@ function CompanySettingsContent() {
                   <th className="p-3.5">Grupo de Permissões</th>
                   <th className="p-3.5">Status</th>
                   <th className="p-3.5">Sessão / Dispositivo</th>
-                  {hasPermission('manage_company') && <th className="p-3.5 text-right">Ações</th>}
+                  {canManageUsers && <th className="p-3.5 text-right">Ações</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1206,6 +1284,8 @@ function CompanySettingsContent() {
                   const isCurrent = u.id === currentUser.id;
                   const groupName = getGroupNameForUser(u);
                   const isOnline = Boolean(u.active_session_token);
+                  const emailPerm = canManageUserEmail(currentUser, u, canManageUsers);
+                  const showEmailButton = canManageUsers && !(u.role === 'SUPER_ADMIN' && currentUser.role !== 'SUPER_ADMIN');
 
                   return (
                     <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/40 transition-colors">
@@ -1261,7 +1341,7 @@ function CompanySettingsContent() {
                             <div className="text-[10px] text-slate-500 max-w-[160px] truncate" title={u.active_session_device}>
                               {u.active_session_device || 'Web'}
                             </div>
-                            {hasPermission('manage_company') && !isCurrent && (
+                            {canManageUsers && !isCurrent && (
                               <button
                                 onClick={() => handleTerminateSession(u)}
                                 className="text-[10px] text-rose-600 hover:text-rose-800 dark:text-rose-400 dark:hover:text-rose-200 font-bold underline ml-1 cursor-pointer"
@@ -1278,7 +1358,7 @@ function CompanySettingsContent() {
                         )}
                       </td>
 
-                      {hasPermission('manage_company') && (
+                      {canManageUsers && (
                         <td className="p-3.5 text-right">
                           <div className="flex items-center justify-end gap-1">
                             {hasRbacModule && (
@@ -1291,6 +1371,20 @@ function CompanySettingsContent() {
                               >
                                 <Shield className="w-3 h-3 text-purple-600" />
                                 <span>Permissões</span>
+                              </Button>
+                            )}
+
+                            {showEmailButton && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!emailPerm.allowed}
+                                onClick={() => handleOpenChangeEmail(u)}
+                                className="h-7 text-[11px] px-2 rounded-lg gap-1 border-slate-200 dark:border-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                                title={emailPerm.allowed ? 'Alterar E-mail de Acesso' : emailPerm.reason}
+                              >
+                                <Mail className="w-3 h-3 text-blue-600" />
+                                <span>E-mail</span>
                               </Button>
                             )}
 
@@ -2223,22 +2317,44 @@ function CompanySettingsContent() {
               </label>
 
               {externalPaymentMode && (
-                <label className="flex items-start gap-3 p-3 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/25 cursor-pointer hover:border-sky-400 transition-colors ml-3">
-                  <input
-                    type="checkbox"
-                    checked={requireNfceOnExternalDelivery}
-                    onChange={e => setRequireNfceOnExternalDelivery(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 rounded text-sky-600 focus:ring-sky-500"
-                  />
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-xs text-sky-950 dark:text-sky-100">
-                      Tornar obrigatório o preenchimento do Número da NFC-e na baixa da OS
+                <div className="space-y-3 ml-3">
+                  <label className="flex items-start gap-3 p-3 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/25 cursor-pointer hover:border-sky-400 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={requireNfceOnExternalDelivery}
+                      onChange={e => setRequireNfceOnExternalDelivery(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded text-sky-600 focus:ring-sky-500"
+                    />
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-xs text-sky-950 dark:text-sky-100">
+                        Tornar obrigatório o preenchimento do Número da NFC-e na baixa da OS
+                      </div>
+                      <p className="text-[11px] text-sky-800/80 dark:text-sky-300/80 leading-relaxed">
+                        Quando marcado, ordens com valor maior que R$ 0,00 baixadas em outro PDV exigem informar o número da NFC-e antes de finalizar. Quando desmarcado, o campo continua disponível na tela de baixa como opcional.
+                      </p>
                     </div>
-                    <p className="text-[11px] text-sky-800/80 dark:text-sky-300/80 leading-relaxed">
-                      Quando marcado, ordens com valor maior que R$ 0,00 baixadas em outro PDV exigem informar o número da NFC-e antes de finalizar. Quando desmarcado, o campo continua disponível na tela de baixa como opcional.
-                    </p>
+                  </label>
+
+                  <div className="p-3 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/25 space-y-2">
+                    <div>
+                      <label className="font-bold text-xs text-sky-950 dark:text-sky-100 block">
+                        Anotar Forma de Pagamento na Baixa Externa (para Relatórios)
+                      </label>
+                      <p className="text-[11px] text-sky-800/80 dark:text-sky-300/80 leading-relaxed mt-0.5">
+                        Permite registrar a forma de pagamento (PIX, Dinheiro, Cartão ou pagamento dividido) apenas para alimentar o resumo dos Relatórios Financeiros, sem abrir ou movimentar o Frente de Caixa do AgilOS.
+                      </p>
+                    </div>
+                    <Select
+                      value={externalPaymentMethodMode}
+                      onChange={e => setExternalPaymentMethodMode(e.target.value as ExternalPaymentMethodMode)}
+                      className="text-xs rounded-xl bg-white dark:bg-slate-900 border-sky-300 dark:border-sky-800 font-semibold"
+                    >
+                      <option value="NONE">Não solicitar — Baixa rápida somente operacional (padrão)</option>
+                      <option value="OPTIONAL">Opcional — Permitir marcar a forma de pagamento (PIX, Dinheiro, Cartão ou dividido)</option>
+                      <option value="REQUIRED">Obrigatório — Exigir informar a forma de pagamento na baixa externa</option>
+                    </Select>
                   </div>
-                </label>
+                </div>
               )}
 
               {externalPaymentMode && cashRegisterPolicy !== 'DISABLED' && (
@@ -3972,6 +4088,116 @@ function CompanySettingsContent() {
                 </Button>
                 <Button type="submit" size="sm" className="bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs">
                   Redefinir Senha
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ALTERAR E-MAIL DE ACESSO DO USUÁRIO */}
+      {userToChangeEmail && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                <Mail className="w-4 h-4 text-blue-600" />
+                <span>Alterar E-mail de Acesso</span>
+              </h3>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={isChangingEmail}
+                onClick={handleCloseChangeEmail}
+                className="h-7 w-7 p-0 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+
+            <form onSubmit={handleChangeUserEmailSubmit} className="space-y-3">
+              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {userToChangeEmail.full_name}
+                  </span>
+                  <Badge className={cn(getRoleBadgeConfig(userToChangeEmail.role).className, 'text-[10px] font-bold shrink-0')}>
+                    {getRoleBadgeConfig(userToChangeEmail.role).label}
+                  </Badge>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  E-mail atual:{' '}
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                    {userToChangeEmail.email}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold mb-1 block text-slate-700 dark:text-slate-300">
+                  Novo E-mail de Acesso *
+                </label>
+                <Input
+                  type="email"
+                  required
+                  disabled={isChangingEmail}
+                  value={newUserEmail}
+                  onChange={e => {
+                    setNewUserEmail(e.target.value);
+                    if (emailChangeError) setEmailChangeError('');
+                  }}
+                  placeholder="colaborador@empresa.com.br"
+                  className="text-xs rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold mb-1 block text-slate-700 dark:text-slate-300">
+                  Confirmar Novo E-mail *
+                </label>
+                <Input
+                  type="email"
+                  required
+                  disabled={isChangingEmail}
+                  value={confirmUserEmail}
+                  onChange={e => {
+                    setConfirmUserEmail(e.target.value);
+                    if (emailChangeError) setEmailChangeError('');
+                  }}
+                  placeholder="Repita o novo e-mail"
+                  className="text-xs rounded-xl"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-500 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60 rounded-xl p-2.5 leading-relaxed">
+                O colaborador continuará utilizando a senha atual e passará a acessar o sistema com o novo e-mail.
+                {userToChangeEmail.id !== currentUser?.id && ' Se houver sessão ativa em outro dispositivo, ela será desconectada por segurança.'}
+              </p>
+
+              {emailChangeError && (
+                <div className="p-2.5 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                  {emailChangeError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isChangingEmail}
+                  onClick={handleCloseChangeEmail}
+                  className="rounded-xl text-xs"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={isChangingEmail}
+                  className="bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs"
+                >
+                  {isChangingEmail ? 'Salvando...' : 'Salvar Novo E-mail'}
                 </Button>
               </div>
             </form>

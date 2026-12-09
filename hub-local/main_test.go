@@ -661,3 +661,196 @@ func TestHubSecurityCORSAndPrinterSSRF(t *testing.T) {
 		t.Fatalf("expected second consumeStreamTicket to fail (single-use)")
 	}
 }
+
+func TestResolveDataDirAndLegacyMigration(t *testing.T) {
+	// 1. AGILOS_HUB_DATA_DIR override wins over everything
+	overrideDir := resolveDataDir("windows", func(k string) string {
+		if k == "AGILOS_HUB_DATA_DIR" {
+			return `C:\CustomHub`
+		}
+		return `C:\ProgramData`
+	}, nil)
+	if overrideDir != `C:\CustomHub` {
+		t.Fatalf("expected AGILOS_HUB_DATA_DIR override, got %q", overrideDir)
+	}
+
+	// 2. Windows prefers PROGRAMDATA\AgilOS-Hub when writable
+	pdDir := resolveDataDir("windows", func(k string) string {
+		switch k {
+		case "PROGRAMDATA":
+			return `C:\ProgramData`
+		case "LOCALAPPDATA":
+			return `C:\Users\Admin\AppData\Local`
+		default:
+			return ""
+		}
+	}, func(dir string) bool { return true })
+	if pdDir != filepath.Join(`C:\ProgramData`, "AgilOS-Hub") {
+		t.Fatalf("expected ProgramData path, got %q", pdDir)
+	}
+
+	// 3. Windows falls back to ALLUSERSPROFILE if PROGRAMDATA is empty
+	allUsersDir := resolveDataDir("windows", func(k string) string {
+		if k == "ALLUSERSPROFILE" {
+			return `C:\ProgramDataAlt`
+		}
+		return ""
+	}, func(dir string) bool { return true })
+	if allUsersDir != filepath.Join(`C:\ProgramDataAlt`, "AgilOS-Hub") {
+		t.Fatalf("expected ALLUSERSPROFILE path, got %q", allUsersDir)
+	}
+
+	// 4. Windows falls back to LOCALAPPDATA if ProgramData is not writable (non-admin portable)
+	fallbackDir := resolveDataDir("windows", func(k string) string {
+		switch k {
+		case "PROGRAMDATA":
+			return `C:\ProgramData`
+		case "LOCALAPPDATA":
+			return `C:\Users\User\AppData\Local`
+		default:
+			return ""
+		}
+	}, func(dir string) bool { return false })
+	if fallbackDir != filepath.Join(`C:\Users\User\AppData\Local`, "AgilOS-Hub") {
+		t.Fatalf("expected LOCALAPPDATA fallback path, got %q", fallbackDir)
+	}
+
+	// 5. Legacy migration copies files cleanly and never overwrites an existing target config
+	root := t.TempDir()
+	legacy := filepath.Join(root, "legacy")
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyFiles := map[string]string{
+		"hub-config.json":      `{"token":"tok_legacy","tenantId":"t1"}`,
+		"hub-data.json":        `{"revision":42}`,
+		"hub-mutations.ndjson": "{\"revision\":42}\n",
+		"hub-cert.pem":         "CERT",
+		"hub-key.pem":          "KEY",
+	}
+	for name, content := range legacyFiles {
+		if err := os.WriteFile(filepath.Join(legacy, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	count, err := migrateLegacyDataDir(legacy, target)
+	if err != nil {
+		t.Fatalf("migrateLegacyDataDir failed: %v", err)
+	}
+	if count != len(legacyFiles) {
+		t.Fatalf("expected %d migrated files, got %d", len(legacyFiles), count)
+	}
+	for name, expected := range legacyFiles {
+		got, err := os.ReadFile(filepath.Join(target, name))
+		if err != nil {
+			t.Fatalf("missing migrated file %s: %v", name, err)
+		}
+		if string(got) != expected {
+			t.Fatalf("unexpected content for %s: got %q want %q", name, string(got), expected)
+		}
+	}
+
+	// Modify target config and verify re-running migration does not overwrite it
+	if err := os.WriteFile(filepath.Join(target, "hub-config.json"), []byte(`{"token":"tok_new"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secondCount, err := migrateLegacyDataDir(legacy, target)
+	if err != nil {
+		t.Fatalf("second migrateLegacyDataDir failed: %v", err)
+	}
+	if secondCount != 0 {
+		t.Fatalf("expected 0 migrated files when target config exists, got %d", secondCount)
+	}
+	afterRaw, _ := os.ReadFile(filepath.Join(target, "hub-config.json"))
+	if string(afterRaw) != `{"token":"tok_new"}` {
+		t.Fatalf("expected target config to be preserved, got %q", string(afterRaw))
+	}
+}
+
+func TestDynamicCertManagerRefreshesWhenLanIPAppearsAfterBoot(t *testing.T) {
+	tmpDir := t.TempDir()
+	currentIPs := []string{}
+
+	mgr, err := newDynamicCertManagerWithIPs(tmpDir, func() []string {
+		return currentIPs
+	})
+	if err != nil {
+		t.Fatalf("newDynamicCertManagerWithIPs failed: %v", err)
+	}
+
+	cert1, err := mgr.GetCertificate(nil)
+	if err != nil || cert1 == nil {
+		t.Fatalf("initial GetCertificate failed: %v", err)
+	}
+	leaf1, err := x509.ParseCertificate(cert1.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if certCoversAllIPs(leaf1, []string{"192.168.50.10"}) {
+		t.Fatalf("initial cert should not yet cover 192.168.50.10 before DHCP assigns it")
+	}
+
+	// Simulate DHCP assigning a LAN IP after service started at boot
+	currentIPs = []string{"192.168.50.10"}
+	mgr.mu.Lock()
+	mgr.lastCheck = time.Now().Add(-1 * time.Minute)
+	mgr.mu.Unlock()
+
+	cert2, err := mgr.GetCertificate(nil)
+	if err != nil || cert2 == nil {
+		t.Fatalf("refreshed GetCertificate failed: %v", err)
+	}
+	leaf2, err := x509.ParseCertificate(cert2.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !certCoversAllIPs(leaf2, []string{"192.168.50.10"}) {
+		t.Fatalf("expected refreshed cert to include SAN IP 192.168.50.10, got %v", leaf2.IPAddresses)
+	}
+}
+
+func TestHealthAndStatusPageExposeServiceMode(t *testing.T) {
+	tmpDir := t.TempDir()
+	hub, err := newHubServer(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.serviceMode = true
+	hub.config.Token = "tok_svc_123"
+
+	// Unauthenticated /api/health
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	recUnauth := httptest.NewRecorder()
+	hub.ServeHTTP(recUnauth, reqUnauth)
+	var outUnauth map[string]any
+	if err := json.Unmarshal(recUnauth.Body.Bytes(), &outUnauth); err != nil {
+		t.Fatal(err)
+	}
+	if svc, ok := outUnauth["serviceMode"].(bool); !ok || !svc {
+		t.Fatalf("expected serviceMode=true on unauth /api/health, got %#v", outUnauth["serviceMode"])
+	}
+
+	// Authenticated /api/health
+	reqAuth := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	reqAuth.Header.Set("X-AgilOS-Token", "tok_svc_123")
+	recAuth := httptest.NewRecorder()
+	hub.ServeHTTP(recAuth, reqAuth)
+	var outAuth map[string]any
+	if err := json.Unmarshal(recAuth.Body.Bytes(), &outAuth); err != nil {
+		t.Fatal(err)
+	}
+	if svc, ok := outAuth["serviceMode"].(bool); !ok || !svc {
+		t.Fatalf("expected serviceMode=true on auth /api/health, got %#v", outAuth["serviceMode"])
+	}
+
+	// Local status page badge
+	reqStatus := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqStatus.RemoteAddr = "127.0.0.1:51234"
+	recStatus := httptest.NewRecorder()
+	hub.ServeHTTP(recStatus, reqStatus)
+	if !strings.Contains(recStatus.Body.String(), "SERVIÇO WINDOWS") {
+		t.Fatalf("expected status page to display SERVIÇO WINDOWS badge")
+	}
+}

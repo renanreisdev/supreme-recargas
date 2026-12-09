@@ -22,6 +22,7 @@ import {
   ZoomIn
 } from 'lucide-react';
 import {
+  AuditLog,
   Company,
   CompanySettings,
   ServiceOrder,
@@ -42,6 +43,7 @@ import {
   buildOrderTimeline,
   collectOrderPayments,
   extractItemWeightMetrics,
+  mergeOrderTimelineLogs,
   OrderTimelineTone
 } from '@/lib/order-analysis';
 import {
@@ -107,6 +109,33 @@ export function OrderDetailsModal({
   const [waConfig, setWaConfig] = useState<WhatsAppOfficialConfigView | null>(null);
   const [waLogs, setWaLogs] = useState<WhatsAppMessageLog[]>([]);
   const [isSendingWaApi, setIsSendingWaApi] = useState(false);
+  const [remoteTimelineLogs, setRemoteTimelineLogs] = useState<AuditLog[]>([]);
+  const [isLoadingTimeline, setIsLoadingTimeline] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !order?.id) {
+      setRemoteTimelineLogs([]);
+      setIsLoadingTimeline(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingTimeline(true);
+    AppStore.fetchServiceOrderTimelineAsync(order.id)
+      .then(logs => {
+        if (!cancelled) {
+          setRemoteTimelineLogs(logs);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingTimeline(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, order?.id, order?.updated_at, order?.status]);
 
   useEffect(() => {
     if (!isOpen || !order) {
@@ -161,7 +190,7 @@ export function OrderDetailsModal({
 
   const breakdown = buildDeliveryOrderBreakdown(order, catalogServices, workflowStates);
   const payments = collectOrderPayments(order, tenantPayments);
-  const timeline = buildOrderTimeline(order, auditLogs);
+  const timeline = buildOrderTimeline(order, mergeOrderTimelineLogs(remoteTimelineLogs, auditLogs));
 
   const statusConfig = getStatusBadgeConfig(order.status);
   const finConfig = getPaymentStatusBadge(order.financial_status);
@@ -717,22 +746,30 @@ export function OrderDetailsModal({
                   </div>
                   {payments.length > 0 ? (
                     <div className="space-y-1.5">
-                      {payments.map(pay => (
-                        <div key={pay.id} className="text-xs flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-bold text-slate-800 dark:text-slate-100">
-                              {getPaymentMethodLabel(pay.payment_method)}
+                      {payments.map(pay => {
+                        const isExternalRecorded = Boolean(pay.notes?.toLowerCase().includes('baixa externa'));
+                        return (
+                          <div key={pay.id} className="text-xs flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-800 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
+                                <span>{getPaymentMethodLabel(pay.payment_method)}</span>
+                                {isExternalRecorded && (
+                                  <Badge className="bg-sky-100 text-sky-800 border border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800 text-[9.5px] font-bold px-1.5 py-0">
+                                    Outro PDV
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                {formatDateTime(pay.paid_at || pay.created_at)}
+                                {pay.received_by_name ? ` (${pay.received_by_name})` : ''}
+                              </div>
                             </div>
-                            <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                              {formatDateTime(pay.paid_at || pay.created_at)}
-                              {pay.received_by_name ? ` (${pay.received_by_name})` : ''}
-                            </div>
+                            <span className="font-extrabold text-emerald-600 dark:text-emerald-400 shrink-0">
+                              {formatCurrency(pay.amount)}
+                            </span>
                           </div>
-                          <span className="font-extrabold text-emerald-600 dark:text-emerald-400 shrink-0">
-                            {formatCurrency(pay.amount)}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : effectiveSettings.external_payment_mode ? (
                     <p className="text-[11px] text-slate-600 dark:text-slate-300">
@@ -775,10 +812,17 @@ export function OrderDetailsModal({
 
               {/* Order Timeline Card */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 p-4 space-y-3 shadow-xs">
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-emerald-600" />
-                  <span>Linha do Tempo da OS ({timeline.length})</span>
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-emerald-600" />
+                    <span>Linha do Tempo da OS ({timeline.length})</span>
+                  </h3>
+                  {isLoadingTimeline && (
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Carregando histórico...
+                    </span>
+                  )}
+                </div>
 
                 {timeline.length === 0 ? (
                   <p className="text-xs text-slate-400">Nenhum evento registrado para esta OS.</p>

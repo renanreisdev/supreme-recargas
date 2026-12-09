@@ -1,9 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   buildOrderTimeline,
   collectOrderPayments,
-  extractItemWeightMetrics
+  extractItemWeightMetrics,
+  mergeOrderTimelineLogs
 } from '@/lib/order-analysis';
+import { AppStore } from '@/lib/store';
+import { supabase } from '@/lib/supabase';
 import { AuditLog, Payment, ServiceOrder, ServiceOrderItem } from '@/types';
 
 const baseOrder: ServiceOrder = {
@@ -177,5 +182,140 @@ describe('Utilitários de Análise Completa da OS (Raio-X)', () => {
       'Entregue e baixada'
     ]);
     expect(timeline.map(e => e.tone)).toEqual(['blue', 'purple', 'amber', 'emerald']);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('4. mergeOrderTimelineLogs mescla logs remotos da RPC com logs locais sem duplicar e buildOrderTimeline reconhece service_order_item_services e novas ações', () => {
+    const orderWithServices: ServiceOrder = {
+      ...baseOrder,
+      items: [
+        {
+          ...(baseOrder.items![0]),
+          services: [
+            {
+              id: 'srv-item-77',
+              tenant_id: 'tenant-1',
+              service_order_item_id: 'item-1',
+              service_id: 'srv-1',
+              quantity: 1,
+              unit_price: 35,
+              discount_amount: 0,
+              surcharge_amount: 0,
+              total_amount: 35,
+              status: 'CONCLUIDO'
+            }
+          ]
+        }
+      ]
+    };
+
+    const remoteLogs: AuditLog[] = [
+      {
+        id: 'log-open',
+        tenant_id: 'tenant-1',
+        user_name: 'Ana Paula',
+        action: 'CRIACAO_ORDEM_SERVICO',
+        resource: 'service_orders',
+        resource_id: 'os-100',
+        details: 'OS 2026-000142 aberta',
+        created_at: '2026-12-04T09:15:00.000Z'
+      },
+      {
+        id: 'log-srv-courtesy',
+        tenant_id: 'tenant-1',
+        user_name: 'Ana Paula',
+        action: 'CORTESIA_SERVICO',
+        resource: 'service_order_item_services',
+        resource_id: 'srv-item-77',
+        details: 'Cortesia aplicada',
+        created_at: '2026-12-04T10:00:00.000Z'
+      },
+      {
+        id: 'log-quality-accept',
+        tenant_id: 'tenant-1',
+        user_name: 'Cliente (Portal Público)',
+        action: 'ACEITE_QUALIDADE_CLIENTE',
+        resource: 'service_order_items',
+        resource_id: 'item-1',
+        details: 'Cliente aceitou qualidade',
+        created_at: '2026-12-04T12:00:00.000Z'
+      }
+    ];
+
+    const localOptimisticLogs: AuditLog[] = [
+      remoteLogs[0], // duplicado do cache local
+      {
+        id: 'log-quality-reject',
+        tenant_id: 'tenant-1',
+        user_name: 'Cliente (Portal Público)',
+        action: 'RECUSA_QUALIDADE_CLIENTE',
+        resource: 'service_order_items',
+        resource_id: 'item-1',
+        details: 'Cliente recusou qualidade',
+        created_at: '2026-12-04T12:30:00.000Z'
+      }
+    ];
+
+    // Cenário Balcão: cache local vazio, apenas retorno da RPC
+    const balcaoMerged = mergeOrderTimelineLogs(remoteLogs, []);
+    expect(balcaoMerged).toHaveLength(3);
+
+    // Mesclado com log local otimista sem duplicar id='log-open'
+    const merged = mergeOrderTimelineLogs(remoteLogs, localOptimisticLogs);
+    expect(merged).toHaveLength(4);
+
+    const timeline = buildOrderTimeline(orderWithServices, merged);
+    expect(timeline.map(e => e.title)).toEqual([
+      'OS aberta',
+      'Cortesia atualizada',
+      'Qualidade aprovada pelo cliente',
+      'Qualidade recusada pelo cliente',
+      'Entregue e baixada'
+    ]);
+    expect(timeline.map(e => e.tone)).toEqual(['blue', 'amber', 'emerald', 'rose', 'emerald']);
+  });
+
+  it('5. AppStore.fetchServiceOrderTimelineAsync chama RPC get_service_order_timeline e trata falhas com segurança', async () => {
+    const rpcSpy = vi.spyOn(supabase, 'rpc').mockResolvedValue({
+      data: [
+        {
+          id: 'tl-1',
+          tenant_id: 'tenant-1',
+          action: 'DIAGNOSTICO_TECNICO',
+          resource: 'service_order_items',
+          resource_id: 'item-1',
+          user_name: 'Técnico João',
+          details: 'OS #2026-000142 - Teste OK',
+          created_at: '2026-12-04T11:00:00.000Z'
+        }
+      ],
+      error: null
+    } as any);
+
+    const logs = await AppStore.fetchServiceOrderTimelineAsync('os-100');
+    expect(rpcSpy).toHaveBeenCalledWith('get_service_order_timeline', { p_order_id: 'os-100' });
+    expect(logs).toHaveLength(1);
+    expect(logs[0].action).toBe('DIAGNOSTICO_TECNICO');
+    expect(logs[0].user_name).toBe('Técnico João');
+
+    rpcSpy.mockResolvedValueOnce({ data: null, error: { message: 'forbidden' } } as any);
+    expect(await AppStore.fetchServiceOrderTimelineAsync('os-100')).toEqual([]);
+  });
+
+  it('6. Migration 0035 define RPC SECURITY DEFINER restrita à OS do tenant e sem relaxar RLS de audit_logs', () => {
+    const sql = fs.readFileSync(
+      path.join(process.cwd(), 'supabase', 'migrations', '0035_service_order_timeline_rpc.sql'),
+      'utf8'
+    );
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.get_service_order_timeline(p_order_id UUID)');
+    expect(sql).toContain('SECURITY DEFINER');
+    expect(sql).toContain("al.resource::TEXT IN ('service_orders', 'service_order_items', 'service_order_item_services')");
+    expect(sql).toContain('REVOKE ALL ON FUNCTION public.get_service_order_timeline(UUID) FROM PUBLIC, anon;');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.get_service_order_timeline(UUID) TO authenticated;');
+    expect(sql).not.toContain('ALTER POLICY');
+    expect(sql).not.toContain('audit_logs_select_authorized');
   });
 });

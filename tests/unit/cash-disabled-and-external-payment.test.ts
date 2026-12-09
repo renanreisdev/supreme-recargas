@@ -240,4 +240,229 @@ describe('Caixa Desativado, Baixa Somente Operacional & Relatório por Forma de 
     expect(() => AppStore.assertCashRegisterAllowsPayment(tenantId, 'user-1')).not.toThrow();
     expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
   });
+
+  it('persiste external_payment_method_mode (NONE / OPTIONAL / REQUIRED) e registra diff na auditoria', () => {
+    const initial = AppStore.getSettings(tenantId);
+    expect(initial.external_payment_method_mode).toBe('NONE');
+
+    const opt = AppStore.updateSettings(
+      tenantId,
+      { external_payment_mode: true, external_payment_method_mode: 'OPTIONAL' },
+      'Admin'
+    );
+    expect(opt.external_payment_method_mode).toBe('OPTIONAL');
+
+    const req = AppStore.updateSettings(
+      tenantId,
+      { external_payment_mode: true, external_payment_method_mode: 'REQUIRED' },
+      'Admin'
+    );
+    expect(req.external_payment_method_mode).toBe('REQUIRED');
+
+    const logs = AppStore.getAuditLogs(tenantId);
+    expect(logs.some(l => l.details.includes('Forma de pagamento na baixa externa (relatórios): Opcional'))).toBe(true);
+    expect(logs.some(l => l.details.includes('Forma de pagamento na baixa externa (relatórios): Obrigatória'))).toBe(true);
+  });
+
+  it('baixa externa com OPTIONAL e forma anotada (única ou dividida) grava payments sem abrir caixa mesmo com AUTO_OPEN/REQUIRE_OPEN', () => {
+    AppStore.updateSettings(
+      tenantId,
+      {
+        cash_register_policy: 'REQUIRE_OPEN',
+        external_payment_mode: true,
+        external_payment_method_mode: 'OPTIONAL'
+      },
+      'Admin'
+    );
+
+    const order1 = AppStore.addServiceOrder(
+      {
+        tenant_id: tenantId,
+        customer_id: 'cust-1',
+        opened_by: 'user-1',
+        items: [
+          {
+            model_id: modelBrother.id,
+            internal_identifier: 'TN-EXT-1',
+            services: [{ service_id: srvRecarga.id, quantity: 1, unit_price: 80 }]
+          }
+        ]
+      },
+      'Atendente'
+    );
+
+    // Opcional sem informar forma de pagamento -> conclui sem gravar payments
+    const deliveredWithoutMethod = AppStore.deliverServiceOrder(
+      order1.id,
+      {
+        receiver_name: 'Cliente Sem Forma',
+        external_payment_confirmed: true,
+        payments: []
+      },
+      'Atendente',
+      'user-1'
+    );
+    expect(deliveredWithoutMethod.status).toBe('ENTREGUE');
+    expect(deliveredWithoutMethod.financial_status).toBe('PAGO');
+    expect(AppStore.getPayments(tenantId)).toHaveLength(0);
+    expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
+
+    const order2 = AppStore.addServiceOrder(
+      {
+        tenant_id: tenantId,
+        customer_id: 'cust-1',
+        opened_by: 'user-1',
+        items: [
+          {
+            model_id: modelBrother.id,
+            internal_identifier: 'TN-EXT-2',
+            services: [{ service_id: srvRecarga.id, quantity: 1, unit_price: 80 }]
+          }
+        ]
+      },
+      'Atendente'
+    );
+
+    // Opcional informando pagamento dividido -> grava payments com nota externa e NÃO abre caixa
+    const deliveredSplit = AppStore.deliverServiceOrder(
+      order2.id,
+      {
+        receiver_name: 'Cliente Dividido',
+        external_payment_confirmed: true,
+        payments: [
+          { payment_method: 'PIX', amount: 50 },
+          { payment_method: 'CARTAO_DEBITO', amount: 30 }
+        ]
+      },
+      'Atendente',
+      'user-1'
+    );
+    expect(deliveredSplit.status).toBe('ENTREGUE');
+    expect(deliveredSplit.financial_status).toBe('PAGO');
+    expect(deliveredSplit.paid_amount).toBe(80);
+    expect(deliveredSplit.remaining_amount).toBe(0);
+
+    const recorded = AppStore.getPayments(tenantId);
+    expect(recorded).toHaveLength(2);
+    expect(recorded.map(p => `${p.payment_method}:${p.amount}`)).toEqual(['PIX:50', 'CARTAO_DEBITO:30']);
+    expect(recorded.every(p => p.notes?.includes('baixa externa'))).toBe(true);
+    expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
+  });
+
+  it('baixa externa com REQUIRED exige forma de pagamento quando há saldo > 0, mas libera cortesia/valor zerado e OS já quitada', () => {
+    AppStore.updateSettings(
+      tenantId,
+      {
+        cash_register_policy: 'DISABLED',
+        external_payment_mode: true,
+        external_payment_method_mode: 'REQUIRED'
+      },
+      'Admin'
+    );
+
+    const order = AppStore.addServiceOrder(
+      {
+        tenant_id: tenantId,
+        customer_id: 'cust-1',
+        opened_by: 'user-1',
+        items: [
+          {
+            model_id: modelBrother.id,
+            internal_identifier: 'TN-EXT-REQ-1',
+            services: [{ service_id: srvRecarga.id, quantity: 1, unit_price: 80 }]
+          }
+        ]
+      },
+      'Atendente'
+    );
+
+    expect(() =>
+      AppStore.deliverServiceOrder(
+        order.id,
+        {
+          receiver_name: 'Cliente Teste',
+          external_payment_confirmed: true,
+          payments: []
+        },
+        'Atendente',
+        'user-1'
+      )
+    ).toThrow('Informe a forma de pagamento para concluir a baixa desta OS.');
+
+    const deliveredOk = AppStore.deliverServiceOrder(
+      order.id,
+      {
+        receiver_name: 'Cliente Teste',
+        external_payment_confirmed: true,
+        payments: [{ payment_method: 'CARTAO_CREDITO', amount: 80 }]
+      },
+      'Atendente',
+      'user-1'
+    );
+    expect(deliveredOk.status).toBe('ENTREGUE');
+    expect(deliveredOk.financial_status).toBe('PAGO');
+    expect(AppStore.getPayments(tenantId)).toHaveLength(1);
+    expect(AppStore.getPayments(tenantId)[0].payment_method).toBe('CARTAO_CREDITO');
+
+    // Cortesia / valor zerado não deve exigir forma de pagamento
+    const zeroOrder = AppStore.addServiceOrder(
+      {
+        tenant_id: tenantId,
+        customer_id: 'cust-1',
+        opened_by: 'user-1',
+        items: [
+          {
+            model_id: modelBrother.id,
+            internal_identifier: 'TN-EXT-REQ-ZERO',
+            services: [{ service_id: srvRecarga.id, quantity: 1, unit_price: 80 }]
+          }
+        ]
+      },
+      'Atendente'
+    );
+    const deliveredZero = AppStore.deliverServiceOrder(
+      zeroOrder.id,
+      {
+        receiver_name: 'Cliente Cortesia',
+        external_payment_confirmed: true,
+        is_zero_value: true,
+        apply_discount: 80,
+        payments: []
+      },
+      'Atendente',
+      'user-1'
+    );
+    expect(deliveredZero.status).toBe('ENTREGUE');
+    expect(deliveredZero.total_amount).toBe(0);
+
+    // OS já quitada adiantado não deve exigir nova forma de pagamento
+    const prepaidOrder = AppStore.addServiceOrder(
+      {
+        tenant_id: tenantId,
+        customer_id: 'cust-1',
+        opened_by: 'user-1',
+        initial_payment: { amount: 80, payment_method: 'PIX' },
+        items: [
+          {
+            model_id: modelBrother.id,
+            internal_identifier: 'TN-EXT-REQ-PAID',
+            services: [{ service_id: srvRecarga.id, quantity: 1, unit_price: 80 }]
+          }
+        ]
+      },
+      'Atendente'
+    );
+    const deliveredPrepaid = AppStore.deliverServiceOrder(
+      prepaidOrder.id,
+      {
+        receiver_name: 'Cliente Adiantado',
+        external_payment_confirmed: true,
+        payments: []
+      },
+      'Atendente',
+      'user-1'
+    );
+    expect(deliveredPrepaid.status).toBe('ENTREGUE');
+    expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
+  });
 });

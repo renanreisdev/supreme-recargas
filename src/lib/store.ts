@@ -108,6 +108,7 @@ function sanitizeRemoteProfile<T extends Record<string, any>>(profile: T): T {
 import { idbSet } from './offline-db';
 import { lanHubClient, getTerminalSyncConfig, resolveEffectiveHubUrl, LanMutationEvent } from './lan-hub-client';
 import { AuthBridgeHttpError, loginViaAuthBridge, requestPasswordResetViaAuthBridge, syncUserAuthViaBridge } from './auth-bridge';
+import { canManageUserEmail, normalizeUserEmail, validateUserEmail } from '@/lib/user-email';
 
 const LOCAL_STORAGE_KEY = 'supreme_recargas_v4_clean';
 const OFFLINE_QUEUE_KEY = 'supreme_recargas_offline_queue_v1';
@@ -1201,6 +1202,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       view_financial_reports: true,
       view_audit_logs: true,
       manage_company: true,
+      manage_users: true,
       cash_register_operate: true,
       cash_register_sangria: true,
       cash_register_close: true,
@@ -1243,6 +1245,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       view_financial_reports: false,
       view_audit_logs: false,
       manage_company: false,
+      manage_users: false,
       cash_register_operate: true,
       cash_register_sangria: true,
       cash_register_close: true,
@@ -1285,6 +1288,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       view_financial_reports: false,
       view_audit_logs: false,
       manage_company: false,
+      manage_users: false,
       cash_register_operate: false,
       cash_register_sangria: false,
       cash_register_close: false,
@@ -1578,6 +1582,7 @@ export const MOCK_COMPANY_SETTINGS: CompanySettings = {
   default_cash_register_float: 0,
   external_payment_mode: false,
   require_nfce_on_external_delivery: false,
+  external_payment_method_mode: 'NONE',
   sync_operation_mode: 'CLOUD_ONLY',
   lan_hub_url: '',
   lan_hub_token: '',
@@ -3043,6 +3048,7 @@ export class AppStore {
 
     const newUser: Profile = {
       ...user,
+      email: normalizeUserEmail(user.email),
       id: generateUUID(),
       password: finalPassword,
       must_change_password: mustChange,
@@ -3080,6 +3086,9 @@ export class AppStore {
     if (idx === -1) throw new Error('Usuário não encontrado');
     const old = data.profiles[idx];
     const sanitizedUpdates = { ...updates };
+    if (sanitizedUpdates.email !== undefined) {
+      sanitizedUpdates.email = normalizeUserEmail(sanitizedUpdates.email);
+    }
     if (sanitizedUpdates.password && !isPasswordHashed(sanitizedUpdates.password)) {
       sanitizedUpdates.password = hashPassword(sanitizedUpdates.password);
     }
@@ -3126,6 +3135,95 @@ export class AppStore {
     });
 
     return updated;
+  }
+
+  static async changeUserEmailAsync(params: {
+    targetUserId: string;
+    newEmail: string;
+    actor: Profile;
+    hasManageUsersPermission: boolean;
+  }): Promise<Profile> {
+    const validation = validateUserEmail(params.newEmail);
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Informe um endereço de e-mail válido.');
+    }
+
+    const initialData = this.getStoreData();
+    const target = (initialData.profiles || []).find((p: Profile) => p.id === params.targetUserId);
+    if (!target) {
+      throw new Error('Usuário não encontrado.');
+    }
+
+    const perm = canManageUserEmail(params.actor, target, params.hasManageUsersPermission);
+    if (!perm.allowed) {
+      throw new Error(perm.reason || 'Sem permissão para alterar o e-mail deste usuário.');
+    }
+
+    const previousEmail = normalizeUserEmail(target.email);
+    if (validation.normalized === previousEmail) {
+      throw new Error('O novo e-mail é igual ao e-mail atual do colaborador.');
+    }
+
+    const localConflict = (initialData.profiles || []).find(
+      (p: Profile) => p.id !== target.id && normalizeUserEmail(p.email) === validation.normalized
+    );
+    if (localConflict) {
+      throw new Error('Este endereço de e-mail já está em uso por outro usuário.');
+    }
+
+    let bridgeRes: { ok: boolean; emailChanged?: boolean; user?: Profile; error?: string };
+    try {
+      bridgeRes = await syncUserAuthViaBridge({
+        targetUserId: target.id,
+        email: validation.normalized
+      });
+    } catch (err: any) {
+      if (err instanceof AuthBridgeHttpError) {
+        throw err;
+      }
+      throw new Error('Não foi possível conectar ao servidor para alterar o e-mail. Verifique sua conexão e tente novamente.');
+    }
+
+    if (!bridgeRes?.ok) {
+      throw new Error(bridgeRes?.error || 'Não foi possível atualizar o e-mail de acesso.');
+    }
+
+    const freshData = this.getStoreData();
+    const idx = (freshData.profiles || []).findIndex((p: Profile) => p.id === target.id);
+    if (idx === -1) {
+      throw new Error('Usuário não encontrado.');
+    }
+
+    const isSelf = params.actor.id === target.id;
+    const updatedUser: Profile = {
+      ...freshData.profiles[idx],
+      ...(bridgeRes.user ? sanitizeRemoteProfile(bridgeRes.user) : {}),
+      email: validation.normalized
+    };
+    if (!isSelf) {
+      updatedUser.active_session_token = undefined;
+      updatedUser.active_session_device = undefined;
+      updatedUser.active_session_ip = undefined;
+      updatedUser.active_session_at = undefined;
+    }
+
+    freshData.profiles[idx] = updatedUser;
+
+    if (!Array.isArray(freshData.auditLogs)) freshData.auditLogs = [];
+    freshData.auditLogs.unshift({
+      id: generateUUID(),
+      tenant_id: target.tenant_id,
+      user_id: params.actor.id,
+      user_name: params.actor.full_name || 'Administrador',
+      action: 'ALTERACAO_EMAIL_USUARIO',
+      resource: 'profiles',
+      resource_id: target.id,
+      details: `Alterado e-mail de acesso do usuário "${target.full_name}" de "${target.email}" para "${validation.normalized}"`,
+      created_at: new Date().toISOString()
+    });
+
+    this.saveStoreData(freshData);
+    return updatedUser;
   }
 
   static deleteUser(id: string, performedByName?: string): boolean {
@@ -6204,6 +6302,12 @@ export class AppStore {
     const cleanNfce = deliveryData.nfce_number?.trim() || undefined;
     const tenantSettings = this.getSettings(order.tenant_id);
 
+    const addedSurcharge = Math.max(0, Number(deliveryData.apply_surcharge) || 0);
+    const remainingBeforeCheckout = Math.max(
+      0,
+      (Number(order.total_amount) || 0) + addedSurcharge - (Number(order.paid_amount) || 0)
+    );
+
     if (
       deliveryData.external_payment_confirmed &&
       !deliveryData.is_zero_value &&
@@ -6214,13 +6318,27 @@ export class AppStore {
       throw new Error('Informe o número da NFC-e para concluir a baixa desta OS.');
     }
 
-    const positivePayments = (!deliveryData.is_zero_value && !deliveryData.external_payment_confirmed && Array.isArray(deliveryData.payments))
-      ? deliveryData.payments.filter(p => p.amount > 0)
+    const positivePayments = (!deliveryData.is_zero_value && Array.isArray(deliveryData.payments))
+      ? deliveryData.payments.filter(p => Number(p.amount) > 0)
       : [];
 
-    if (positivePayments.length > 0) {
+    if (
+      deliveryData.external_payment_confirmed &&
+      !deliveryData.is_zero_value &&
+      tenantSettings.external_payment_method_mode === 'REQUIRED' &&
+      remainingBeforeCheckout > 0 &&
+      positivePayments.length === 0
+    ) {
+      throw new Error('Informe a forma de pagamento para concluir a baixa desta OS.');
+    }
+
+    if (positivePayments.length > 0 && !deliveryData.external_payment_confirmed) {
       this.assertCashRegisterAllowsPayment(order.tenant_id, operatorId);
     }
+
+    const paymentNote = deliveryData.external_payment_confirmed
+      ? 'Forma de pagamento anotada na baixa externa (outro PDV)'
+      : 'Pagamento recebido na entrega / checkout';
 
     // Register Payments
     let totalPaidInCheckout = 0;
@@ -6238,6 +6356,7 @@ export class AppStore {
           received_by: operatorId,
           received_by_name: operatorName,
           paid_at: deliveredAt,
+          notes: paymentNote,
           created_at: deliveredAt
         };
         data.payments.push(payObj);
@@ -6245,7 +6364,6 @@ export class AppStore {
       }
     }
 
-    const addedSurcharge = Math.max(0, Number(deliveryData.apply_surcharge) || 0);
     if (addedSurcharge > 0) {
       order.surcharge_amount = (Number(order.surcharge_amount) || 0) + addedSurcharge;
     }
@@ -6317,16 +6435,18 @@ export class AppStore {
     this.saveStoreData(data);
 
     // Registra movimentações no caixa após persistir a baixa no store para evitar overwrite em localStorage
-    for (const pay of checkoutPayments) {
-      this.recordOrderPaymentToCashRegister(
-        order.tenant_id,
-        order.id,
-        order.order_number,
-        pay.amount,
-        pay.payment_method,
-        operatorId,
-        operatorName
-      );
+    if (!deliveryData.external_payment_confirmed) {
+      for (const pay of checkoutPayments) {
+        this.recordOrderPaymentToCashRegister(
+          order.tenant_id,
+          order.id,
+          order.order_number,
+          pay.amount,
+          pay.payment_method,
+          operatorId,
+          operatorName
+        );
+      }
     }
 
     // Persist delivery to Supabase Database
@@ -6376,11 +6496,17 @@ export class AppStore {
           payment_method: pay.payment_method,
           received_by: pay.received_by,
           paid_at: pay.paid_at,
-          notes: 'Pagamento recebido na entrega / checkout'
+          notes: pay.notes || paymentNote
         },
         tenant_id: pay.tenant_id
       });
     }
+
+    const paymentAuditSummary = deliveryData.external_payment_confirmed
+      ? checkoutPayments.length > 0
+        ? `Recebimento Outro PDV (${checkoutPayments.map(p => `${p.payment_method}: R$ ${p.amount.toFixed(2)}`).join(', ')})`
+        : `Recebimento Outro PDV: R$ ${Number(order.total_amount || 0).toFixed(2)}`
+      : `Valor recebido: R$ ${totalPaidInCheckout.toFixed(2)}`;
 
     this.logAudit({
       tenant_id: order.tenant_id,
@@ -6388,7 +6514,7 @@ export class AppStore {
       action: 'ENTREGA_ORDEM_SERVICO',
       resource: 'service_orders',
       resource_id: orderId,
-      details: `Entregue OS nº ${order.order_number} para ${deliveryData.receiver_name}. Valor recebido: R$ ${totalPaidInCheckout.toFixed(2)}${cleanNfce ? ` | NFC-e #${cleanNfce}` : ''}`
+      details: `Entregue OS nº ${order.order_number} para ${deliveryData.receiver_name}. ${paymentAuditSummary}${cleanNfce ? ` | NFC-e #${cleanNfce}` : ''}`
     });
 
     return order;
@@ -6953,6 +7079,10 @@ export class AppStore {
       default_cash_register_float: s.default_cash_register_float ?? 0,
       external_payment_mode: s.external_payment_mode ?? false,
       require_nfce_on_external_delivery: s.require_nfce_on_external_delivery ?? false,
+      external_payment_method_mode:
+        s.external_payment_method_mode === 'OPTIONAL' || s.external_payment_method_mode === 'REQUIRED'
+          ? s.external_payment_method_mode
+          : 'NONE',
       service_change_mode: s.service_change_mode || 'REPLACE',
       waive_verification_if_refilled: s.waive_verification_if_refilled ?? true,
       sync_operation_mode: s.sync_operation_mode || 'CLOUD_ONLY',
@@ -7085,6 +7215,7 @@ export class AppStore {
         default_cash_register_float: updated.default_cash_register_float ?? 0,
         external_payment_mode: updated.external_payment_mode ?? false,
         require_nfce_on_external_delivery: updated.require_nfce_on_external_delivery ?? false,
+        external_payment_method_mode: updated.external_payment_method_mode || 'NONE',
         service_change_mode: updated.service_change_mode || 'REPLACE',
         waive_verification_if_refilled: updated.waive_verification_if_refilled ?? true,
         sync_operation_mode: updated.sync_operation_mode || 'CLOUD_ONLY',
@@ -7194,6 +7325,18 @@ export class AppStore {
     }
     if (updates.require_nfce_on_external_delivery !== undefined && Boolean(updates.require_nfce_on_external_delivery) !== Boolean(old.require_nfce_on_external_delivery)) {
       diffs.push(`Obrigatoriedade de Nº NFC-e na baixa externa: ${updates.require_nfce_on_external_delivery ? 'Obrigatória' : 'Opcional'}`);
+    }
+    if (
+      updates.external_payment_method_mode !== undefined &&
+      (updates.external_payment_method_mode || 'NONE') !== (old.external_payment_method_mode || 'NONE')
+    ) {
+      const modeLabel =
+        updates.external_payment_method_mode === 'REQUIRED'
+          ? 'Obrigatória'
+          : updates.external_payment_method_mode === 'OPTIONAL'
+            ? 'Opcional'
+            : 'Não solicitar';
+      diffs.push(`Forma de pagamento na baixa externa (relatórios): ${modeLabel}`);
     }
     if (updates.service_change_mode !== undefined && updates.service_change_mode !== old.service_change_mode) {
       diffs.push(`Modo de troca de serviços na OS: ${updates.service_change_mode === 'KEEP_CANCELLED' ? 'Manter anterior Cancelado' : 'Substituir diretamente'}`);
@@ -7502,6 +7645,31 @@ export class AppStore {
     const data = this.getStoreData();
     const logs: AuditLog[] = data.auditLogs || INITIAL_AUDIT_LOGS;
     return logs.filter(l => !tenantId || !l.tenant_id || l.tenant_id === tenantId);
+  }
+
+  static async fetchServiceOrderTimelineAsync(orderId: string): Promise<AuditLog[]> {
+    const cleanId = (orderId || '').trim();
+    if (!cleanId) return [];
+    try {
+      const { data, error } = await supabase.rpc('get_service_order_timeline', {
+        p_order_id: cleanId
+      });
+      if (error || !Array.isArray(data)) {
+        return [];
+      }
+      return data.map((row: any) => ({
+        id: String(row.id || ''),
+        tenant_id: row.tenant_id || undefined,
+        user_name: row.user_name || undefined,
+        action: String(row.action || ''),
+        resource: String(row.resource || ''),
+        resource_id: row.resource_id || undefined,
+        details: String(row.details || ''),
+        created_at: String(row.created_at || new Date().toISOString())
+      }));
+    } catch {
+      return [];
+    }
   }
 
   // ==========================================================================

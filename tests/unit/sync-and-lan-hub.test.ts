@@ -748,4 +748,36 @@ describe('Nível 1 & Nível 2: Resiliência Offline, Resolução de Colisões & 
     expect(capturedItemUpdates[0].result_code).toBe('100% OK / Concluído');
     expect(capturedItemUpdates[0].result_description).toBe('Teste perfeito');
   });
+
+  it('configura instalador oficial (Inno Setup) e script fallback Windows para rodar antes do login do usuário', () => {
+    const issPath = path.resolve(process.cwd(), 'hub-local', 'installer.iss');
+    const iss = fs.readFileSync(issPath, 'utf8');
+
+    // Instala como Serviço Nativo do Windows com início automático no boot (não depender de login em HKLM\...\Run)
+    expect(iss).toContain('AgilOSLanHub');
+    expect(iss).toContain(String.raw`create {#MyServiceName} binPath= ""\""{app}\{#MyAppExeName}\"" --service"" start= auto depend= Tcpip`);
+    expect(iss).toContain(String.raw`config {#MyServiceName} binPath= ""\""{app}\{#MyAppExeName}\"" --service"" start= auto depend= Tcpip`);
+    expect(iss).toContain('failure {#MyServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/30000');
+    expect(iss).toContain('start {#MyServiceName}');
+    expect(iss).toContain('stop {#MyServiceName}');
+    expect(iss).toContain('delete {#MyServiceName}');
+    expect(iss).not.toMatch(/^\s*\[Registry\]/m);
+    expect(iss).toContain("RegDeleteValue(HKEY_LOCAL_MACHINE, 'Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'AgilOSLanHub')");
+    expect(iss).toContain("ExpandConstant('{commonappdata}\\AgilOS-Hub')");
+    expect(iss).toContain('profile=private,domain');
+    expect(iss).not.toContain('profile=any');
+
+    // Script PowerShell fallback também registra tarefa ONSTART como SYSTEM quando elevado
+    const winBat = generateWindowsHubInstaller({
+      tenantId: 'b2000000-0000-0000-0000-000000000001',
+      companyName: 'Servidor Teste',
+      token: 'tok_srv_123',
+      port: 4321,
+      httpsPort: 4322
+    });
+    const b64Matches = [...winBat.matchAll(/>> "%HUB_DIR%\\setup\.b64" echo ([A-Za-z0-9+/=]+)/g)].map(m => m[1]);
+    const decodedPs1 = Buffer.from(b64Matches.join(''), 'base64').toString('utf8');
+    expect(decodedPs1).toContain('AGILOS_HUB_DATA_DIR=%~dp0');
+    expect(decodedPs1).toContain('schtasks.exe /Create /TN "AgilOSLanHub" /SC ONSTART /RU SYSTEM /RL HIGHEST /F');
+  });
 });

@@ -342,7 +342,7 @@ export function Sidebar({
           title: 'Minha Empresa & Ajustes',
           href: '/empresa',
           icon: Building2,
-          show: hasPermission('manage_company')
+          show: hasPermission('manage_company') || hasPermission('manage_users')
         }
       ]
     }

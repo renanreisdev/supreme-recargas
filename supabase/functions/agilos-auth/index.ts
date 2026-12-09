@@ -222,6 +222,12 @@ function sanitizeProfile<T extends Record<string, any>>(profile: T | null | unde
   return safe;
 }
 
+const USER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function isValidEmail(email: string): boolean {
+  return email.length > 0 && email.length <= 255 && !/\s/.test(email) && USER_EMAIL_RE.test(email);
+}
+
 async function ensureAuthUser(
   admin: ReturnType<typeof createClient>,
   params: {
@@ -851,19 +857,37 @@ Deno.serve(async (req: Request) => {
     const isSelf = callerProfile.id === targetUserId;
     const isSuper = callerProfile.role === "SUPER_ADMIN";
 
-    let callerCanManageUsers = callerProfile.role === "ADMINISTRADOR" ||
-      Boolean(callerProfile.custom_permissions?.manage_company) ||
-      Boolean(callerProfile.custom_permissions?.manage_users);
+    let callerCanManageUsers = callerProfile.role === "ADMINISTRADOR";
+    if (!callerCanManageUsers) {
+      const customPerms = callerProfile.custom_permissions as Record<string, unknown> | null;
+      const hasManageCompanyCustom =
+        customPerms && typeof customPerms.manage_company === "boolean"
+          ? customPerms.manage_company
+          : undefined;
+      const hasManageUsersCustom =
+        customPerms && typeof customPerms.manage_users === "boolean"
+          ? customPerms.manage_users
+          : undefined;
 
-    if (!callerCanManageUsers && callerProfile.group_id && callerProfile.tenant_id) {
-      const { data: grp } = await admin
-        .from("permission_groups")
-        .select("permissions")
-        .eq("id", callerProfile.group_id)
-        .eq("tenant_id", callerProfile.tenant_id)
-        .maybeSingle();
-      if (grp?.permissions?.manage_company || grp?.permissions?.manage_users) {
+      if (hasManageCompanyCustom === true || hasManageUsersCustom === true) {
         callerCanManageUsers = true;
+      } else if (
+        callerProfile.group_id &&
+        callerProfile.tenant_id &&
+        (hasManageCompanyCustom === undefined || hasManageUsersCustom === undefined)
+      ) {
+        const { data: grp } = await admin
+          .from("permission_groups")
+          .select("permissions")
+          .eq("id", callerProfile.group_id)
+          .or(`tenant_id.eq.${callerProfile.tenant_id},is_system_default.eq.true`)
+          .maybeSingle();
+
+        const grpManageCompany = grp?.permissions?.manage_company === true && hasManageCompanyCustom !== false;
+        const grpManageUsers = grp?.permissions?.manage_users === true && hasManageUsersCustom !== false;
+        if (grpManageCompany || grpManageUsers) {
+          callerCanManageUsers = true;
+        }
       }
     }
 
@@ -926,9 +950,34 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const effectiveEmail = isSelf && !isSuper && callerProfile.role !== "ADMINISTRADOR"
-      ? targetProfile.email
-      : (nextEmail || targetProfile.email);
+    const currentEmail = String(targetProfile.email || "").trim().toLowerCase();
+    const canChangeEmail = !(isSelf && !isSuper && callerProfile.role !== "ADMINISTRADOR");
+    if (canChangeEmail && body?.email !== undefined && !isValidEmail(nextEmail)) {
+      return jsonResponse(req, { ok: false, error: "Informe um endereço de e-mail válido." }, 400);
+    }
+
+    const effectiveEmail = canChangeEmail
+      ? (nextEmail || currentEmail)
+      : currentEmail;
+    const emailChanged = Boolean(effectiveEmail && effectiveEmail !== currentEmail);
+
+    if (emailChanged) {
+      const { data: conflictProfile } = await admin
+        .from("profiles")
+        .select("id")
+        .ilike("email", effectiveEmail)
+        .neq("id", targetProfile.id)
+        .limit(1)
+        .maybeSingle();
+
+      if (conflictProfile) {
+        return jsonResponse(
+          req,
+          { ok: false, error: "Este endereço de e-mail já está em uso por outro usuário." },
+          409
+        );
+      }
+    }
 
     const ensured = await ensureAuthUser(admin, {
       id: targetProfile.id,
@@ -940,6 +989,13 @@ Deno.serve(async (req: Request) => {
     });
 
     if (!ensured.ok) {
+      if (/already|registered|exists|duplicate|unique/i.test(ensured.error || "")) {
+        return jsonResponse(
+          req,
+          { ok: false, error: "Este endereço de e-mail já está em uso por outra conta." },
+          409
+        );
+      }
       return internalErrorResponse(
         req,
         "auth_sync_user_failed",
@@ -949,6 +1005,15 @@ Deno.serve(async (req: Request) => {
     }
 
     const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (emailChanged) {
+      patch.email = effectiveEmail;
+      if (!isSelf) {
+        patch.active_session_token = null;
+        patch.active_session_device = null;
+        patch.active_session_ip = null;
+        patch.active_session_at = null;
+      }
+    }
     if (nextPassword) {
       patch.password = await hashAgilosPassword(nextPassword);
     }
@@ -956,11 +1021,52 @@ Deno.serve(async (req: Request) => {
       patch.must_change_password = mustChangePassword;
     }
 
+    let updatedProfile: Record<string, any> | null = null;
     if (Object.keys(patch).length > 1) {
-      await admin.from("profiles").update(patch).eq("id", targetProfile.id);
+      const { data: profUpdated, error: profUpdErr } = await admin
+        .from("profiles")
+        .update(patch)
+        .eq("id", targetProfile.id)
+        .select("*")
+        .single();
+
+      if (profUpdErr) {
+        if (emailChanged) {
+          await ensureAuthUser(admin, {
+            id: targetProfile.id,
+            email: targetProfile.email,
+            tenantId: targetProfile.tenant_id,
+            role: targetProfile.role,
+            isActive: targetProfile.is_active
+          }).catch(() => {});
+        }
+        return internalErrorResponse(
+          req,
+          "auth_sync_profile_update_failed",
+          profUpdErr.message,
+          "Falha ao atualizar perfil do usuário."
+        );
+      }
+      updatedProfile = profUpdated;
     }
 
-    return jsonResponse(req, { ok: true });
+    if (emailChanged) {
+      await admin.from("audit_logs").insert({
+        tenant_id: targetProfile.tenant_id,
+        user_id: callerProfile.id,
+        user_name: callerProfile.full_name,
+        action: "ALTERACAO_EMAIL_USUARIO",
+        resource: "profiles",
+        resource_id: targetProfile.id,
+        details: `Alterado e-mail de acesso do usuário "${targetProfile.full_name}" de "${targetProfile.email}" para "${effectiveEmail}"`
+      });
+    }
+
+    return jsonResponse(req, {
+      ok: true,
+      emailChanged,
+      user: sanitizeProfile(updatedProfile || { ...targetProfile, ...patch })
+    });
   }
 
   return jsonResponse(req, { ok: false, error: `Ação desconhecida: ${action}` }, 400);

@@ -960,6 +960,7 @@ $StartBatContent = @"
 @echo off
 title Agil OS - Hub Local LAN (Porta $HttpPort / $HttpsPort)
 cd /d "%~dp0"
+set "AGILOS_HUB_DATA_DIR=%~dp0"
 if exist "%~dp0runtime\\node.exe" (
   "%~dp0runtime\\node.exe" "%~dp0agilos-lan-hub.mjs"
 ) else (
@@ -967,14 +968,6 @@ if exist "%~dp0runtime\\node.exe" (
 )
 "@
 [System.IO.File]::WriteAllText($StartBat, $StartBatContent, [System.Text.Encoding]::ASCII)
-
-$StartupDir = [Environment]::GetFolderPath('Startup')
-$StartupBat = Join-Path $StartupDir 'AgilOS-LAN-Hub.bat'
-$StartupBatContent = @"
-@echo off
-start "" /min cmd /c "$StartBat"
-"@
-[System.IO.File]::WriteAllText($StartupBat, $StartupBatContent, [System.Text.Encoding]::ASCII)
 
 # Liberar firewall se possivel (silencioso sem exigir UAC)
 try {
@@ -984,8 +977,30 @@ try {
   netsh advfirewall firewall add rule name="Agil OS LAN Hub HTTPS" dir=in action=allow protocol=TCP localport=$HttpsPort profile=private,domain *> $null
 } catch {}
 
-Write-Host '[3/3] Iniciando Hub Local LAN do Agil OS...' -ForegroundColor Cyan
-Start-Process -FilePath 'cmd.exe' -ArgumentList '/k', "\`"$StartBat\`""
+Write-Host '[3/3] Configurando inicializacao e subindo Hub Local LAN...' -ForegroundColor Cyan
+$StartupDir = [Environment]::GetFolderPath('Startup')
+$StartupBat = Join-Path $StartupDir 'AgilOS-LAN-Hub.bat'
+$isAdmin = $false
+try {
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch {}
+
+if ($isAdmin) {
+  if (Test-Path $StartupBat) { Remove-Item -Force $StartupBat -ErrorAction SilentlyContinue }
+  $taskCmd = "cmd.exe /c \`"\`"$StartBat\`"\`""
+  schtasks.exe /Create /TN "AgilOSLanHub" /SC ONSTART /RU SYSTEM /RL HIGHEST /F /TR $taskCmd *> $null
+  schtasks.exe /Run /TN "AgilOSLanHub" *> $null
+  Write-Host '[OK] Tarefa de sistema AgilOSLanHub criada: Hub inicia no boot antes do login.' -ForegroundColor Green
+} else {
+  $StartupBatContent = @"
+@echo off
+start "" /min cmd /c "$StartBat"
+"@
+  [System.IO.File]::WriteAllText($StartupBat, $StartupBatContent, [System.Text.Encoding]::ASCII)
+  Write-Host '[AVISO] Executado sem Administrador: inicia apenas apos login do usuario.' -ForegroundColor Yellow
+  Write-Host '        Para rodar antes do login (servidores), use o AgilOS-Hub-Setup.exe.' -ForegroundColor Yellow
+  Start-Process -FilePath 'cmd.exe' -ArgumentList '/k', "\`"$StartBat\`""
+}
 
 $health = $null
 for ($i = 0; $i -lt 25; $i++) {

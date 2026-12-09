@@ -81,6 +81,8 @@ export type BusinessTemplateKey =
   | 'FERRAMENTAS_MOTORES' 
   | 'OFICINA_GERAL';
 
+export type ExternalPaymentMethodMode = 'NONE' | 'OPTIONAL' | 'REQUIRED';
+
 // ============================================================================
 // 1. SAAS, TENANCY & USERS
 // ============================================================================
@@ -933,6 +935,7 @@ export interface CompanySettings {
   default_cash_register_float?: number;
   external_payment_mode?: boolean;
   require_nfce_on_external_delivery?: boolean;
+  external_payment_method_mode?: ExternalPaymentMethodMode;
 
   // Modo de exibição/histórico ao trocar serviço de um item na Bancada / OS:
   service_change_mode?: ServiceChangeDisplayMode;
@@ -1091,6 +1094,7 @@ export interface LanHubHealthStatus {
   engine?: string;
   paired?: boolean;
   printingSupported?: boolean;
+  serviceMode?: boolean;
   tenantId?: string;
   companyName?: string;
   port?: number;

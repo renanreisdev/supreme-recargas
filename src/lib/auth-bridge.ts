@@ -149,14 +149,14 @@ export async function syncUserAuthViaBridge(params: {
   currentPassword?: string;
   isActive?: boolean;
   mustChangePassword?: boolean;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; emailChanged?: boolean; user?: Profile; error?: string }> {
   if (typeof window === 'undefined') return { ok: false };
   const { data } = await supabase.auth.getSession();
   const jwt = data?.session?.access_token;
   if (!jwt) return { ok: false, error: 'Sessão JWT indisponível.' };
 
   const sessionToken = getStoredSessionToken();
-  return postAuthBridge<{ ok: boolean; error?: string }>(
+  return postAuthBridge<{ ok: boolean; emailChanged?: boolean; user?: Profile; error?: string }>(
     {
       action: 'sync_user_auth',
       ...params

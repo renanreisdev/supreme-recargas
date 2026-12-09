@@ -54,6 +54,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AppStore, SEGMENT_PRESETS, BUSINESS_PRESETS, SYSTEM_MODULES } from '@/lib/store';
 import { formatCurrency, formatDate, getRoleBadgeConfig, cn, sanitizeSingleSpaceInput } from '@/lib/utils';
 import { generateTemporaryPassword } from '@/lib/security';
+import { normalizeUserEmail } from '@/lib/user-email';
 import { toast } from '@/lib/toast';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -366,7 +367,7 @@ export default function SuperAdminPage() {
     setShowUserFormModal(true);
   };
 
-  const handleSaveGlobalUser = (e: React.FormEvent) => {
+  const handleSaveGlobalUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userFormName.trim() || !userFormEmail.trim()) {
       showToast('Preencha o nome e o e-mail do usuário.', 'error');
@@ -375,11 +376,21 @@ export default function SuperAdminPage() {
 
     try {
       if (editingGlobalUser) {
+        const nextEmailNormalized = normalizeUserEmail(userFormEmail);
+        const currentEmailNormalized = normalizeUserEmail(editingGlobalUser.email);
+        if (nextEmailNormalized !== currentEmailNormalized) {
+          await AppStore.changeUserEmailAsync({
+            targetUserId: editingGlobalUser.id,
+            newEmail: nextEmailNormalized,
+            actor: currentUser,
+            hasManageUsersPermission: true
+          });
+        }
+
         AppStore.updateUser(
           editingGlobalUser.id,
           {
             full_name: userFormName.trim(),
-            email: userFormEmail.trim(),
             phone: userFormPhone.trim() || undefined,
             role: userFormRole,
             tenant_id: userFormTenantId || editingGlobalUser.tenant_id,

@@ -46,6 +46,15 @@ export interface DeliveryCheckoutModalProps {
   company?: Company;
 }
 
+const EXTERNAL_PAYMENT_METHOD_OPTIONS: Array<{ value: PaymentMethod; label: string }> = [
+  { value: 'PIX', label: 'PIX' },
+  { value: 'DINHEIRO', label: 'Dinheiro' },
+  { value: 'CARTAO_DEBITO', label: 'Débito' },
+  { value: 'CARTAO_CREDITO', label: 'Crédito' },
+  { value: 'A_PRAZO', label: 'A Prazo' },
+  { value: 'ISENTO', label: 'Isento' }
+];
+
 const STAGE_PILL_CLASSES: Record<string, string> = {
   emerald: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/60',
   rose: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/60',
@@ -79,6 +88,10 @@ export function DeliveryCheckoutModal({
   const [extraSurchargeLabel, setExtraSurchargeLabel] = useState('');
   const [showExtraSurchargeBox, setShowExtraSurchargeBox] = useState(false);
   const [useExternalPayment, setUseExternalPayment] = useState(false);
+  const [externalPaymentMethod, setExternalPaymentMethod] = useState<PaymentMethod | ''>('');
+  const [externalSplitMode, setExternalSplitMode] = useState(false);
+  const [externalSplitPayments, setExternalSplitPayments] = useState<Array<{ id: string; method: PaymentMethod; amount: number }>>([]);
+  const [externalPaymentError, setExternalPaymentError] = useState('');
   const [nfceNumber, setNfceNumber] = useState('');
   const [showServicesAdjuster, setShowServicesAdjuster] = useState(false);
   const [customPriceDrafts, setCustomPriceDrafts] = useState<Record<string, string>>({});
@@ -115,6 +128,10 @@ export function DeliveryCheckoutModal({
       setExtraSurchargeLabel('');
       setShowExtraSurchargeBox(false);
       setUseExternalPayment(Boolean(AppStore.getSettings(order.tenant_id).external_payment_mode));
+      setExternalPaymentMethod('');
+      setExternalSplitMode(false);
+      setExternalSplitPayments([]);
+      setExternalPaymentError('');
       setNfceNumber('');
       setShowServicesAdjuster(false);
       setCustomPriceDrafts({});
@@ -139,6 +156,7 @@ export function DeliveryCheckoutModal({
   const companySettings = AppStore.getSettings(currentOrder.tenant_id);
   const externalPaymentEnabled = Boolean(companySettings.external_payment_mode);
   const requireNfceOnExternalDelivery = Boolean(companySettings.require_nfce_on_external_delivery);
+  const externalPaymentMethodMode = companySettings.external_payment_method_mode || 'NONE';
 
   const catalogServices = AppStore.getServices(currentOrder.tenant_id);
   const workflowStates = AppStore.getWorkflowStates(currentOrder.tenant_id);
@@ -280,10 +298,58 @@ export function DeliveryCheckoutModal({
     }));
   };
 
+  const handleToggleExternalSplitMode = () => {
+    setExternalPaymentError('');
+    if (!externalSplitMode) {
+      setExternalSplitMode(true);
+      setExternalSplitPayments([
+        {
+          id: `ext-pay-${Date.now()}-1`,
+          method: externalPaymentMethod || 'PIX',
+          amount: modalRemainingToPay > 0 ? modalRemainingToPay : 0
+        }
+      ]);
+    } else {
+      setExternalSplitMode(false);
+    }
+  };
+
+  const handleAddExternalSplitLine = () => {
+    setExternalPaymentError('');
+    const currentSum = externalSplitPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+    const stillDue = Math.max(0, modalRemainingToPay - currentSum);
+    setExternalSplitPayments(prev => [
+      ...prev,
+      {
+        id: `ext-pay-${Date.now()}-${prev.length + 1}`,
+        method: 'DINHEIRO',
+        amount: stillDue
+      }
+    ]);
+  };
+
+  const handleRemoveExternalSplitLine = (id: string) => {
+    if (externalSplitPayments.length <= 1) return;
+    setExternalPaymentError('');
+    setExternalSplitPayments(prev => prev.filter(p => p.id !== id));
+  };
+
+  const handleUpdateExternalSplitLine = (id: string, field: 'method' | 'amount', value: string) => {
+    setExternalPaymentError('');
+    setExternalSplitPayments(prev =>
+      prev.map(p =>
+        p.id === id
+          ? { ...p, [field]: field === 'amount' ? (Number(value) || 0) : (value as PaymentMethod) }
+          : p
+      )
+    );
+  };
+
   const executeDelivery = (options: {
     applyDiscount: number;
     isZeroValue?: boolean;
     externalPaymentConfirmed?: boolean;
+    externalRecordedPayments?: Array<{ payment_method: PaymentMethod; amount: number }>;
     customNotes?: string;
   }) => {
     try {
@@ -295,9 +361,11 @@ export function DeliveryCheckoutModal({
         receiver_document: receiverDoc.trim(),
         receiver_relation: receiverRelation,
         notes: options.customNotes || deliveryNotes,
-        payments: (options.isZeroValue || options.externalPaymentConfirmed || modalRemainingToPay <= 0)
+        payments: (options.isZeroValue || modalRemainingToPay <= 0)
           ? []
-          : payments.filter(p => Number(p.amount) > 0).map(p => ({ payment_method: p.method, amount: Number(p.amount) })),
+          : options.externalPaymentConfirmed
+            ? (options.externalRecordedPayments || [])
+            : payments.filter(p => Number(p.amount) > 0).map(p => ({ payment_method: p.method, amount: Number(p.amount) })),
         apply_discount: options.applyDiscount,
         apply_surcharge: safeExtraSurcharge > 0 ? safeExtraSurcharge : undefined,
         surcharge_label: extraSurchargeLabel.trim() || undefined,
@@ -345,9 +413,46 @@ export function DeliveryCheckoutModal({
         nfceInputRef.current?.focus();
         return;
       }
+
+      let recordedExternalPayments: Array<{ payment_method: PaymentMethod; amount: number }> = [];
+      if (externalPaymentMethodMode !== 'NONE') {
+        if (externalSplitMode) {
+          const validLines = externalSplitPayments.filter(p => Number(p.amount) > 0);
+          if (externalPaymentMethodMode === 'REQUIRED' && validLines.length === 0) {
+            const msg = 'Selecione ao menos uma forma de pagamento para concluir a baixa.';
+            setExternalPaymentError(msg);
+            toast.warning(msg);
+            return;
+          }
+          if (validLines.length > 0) {
+            const splitSum = validLines.reduce((acc, p) => acc + Number(p.amount), 0);
+            if (Math.abs(splitSum - modalRemainingToPay) > 0.01) {
+              const msg = `A soma das formas anotadas deve corresponder ao saldo de ${formatCurrency(modalRemainingToPay)}.`;
+              setExternalPaymentError(msg);
+              toast.warning(msg);
+              return;
+            }
+            recordedExternalPayments = validLines.map(p => ({
+              payment_method: p.method,
+              amount: Number(p.amount)
+            }));
+          }
+        } else if (externalPaymentMethod) {
+          recordedExternalPayments = [
+            { payment_method: externalPaymentMethod, amount: modalRemainingToPay }
+          ];
+        } else if (externalPaymentMethodMode === 'REQUIRED') {
+          const msg = 'Selecione a forma de pagamento para concluir a baixa desta OS.';
+          setExternalPaymentError(msg);
+          toast.warning(msg);
+          return;
+        }
+      }
+
       executeDelivery({
         applyDiscount: 0,
         externalPaymentConfirmed: true,
+        externalRecordedPayments: recordedExternalPayments,
         customNotes: deliveryNotes
       });
       return;
@@ -886,6 +991,130 @@ export function DeliveryCheckoutModal({
                       <p className="text-[11px] text-sky-800/85 dark:text-sky-300/85">
                         Recebimento de {formatCurrency(effectiveTotal)} controlado fora do AgilOS.
                       </p>
+
+                      {externalPaymentMethodMode !== 'NONE' && (
+                        <div className="pt-2 border-t border-sky-200/80 dark:border-sky-800/60 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] font-bold text-sky-950 dark:text-sky-100">
+                                Forma de Pagamento (Relatórios)
+                                {externalPaymentMethodMode === 'REQUIRED' && (
+                                  <span className="text-red-500 font-bold ml-1">*</span>
+                                )}
+                              </span>
+                              <span
+                                className={`text-[9.5px] px-1.5 py-0.5 rounded font-bold ${
+                                  externalPaymentMethodMode === 'REQUIRED'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : 'bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300'
+                                }`}
+                              >
+                                {externalPaymentMethodMode === 'REQUIRED' ? 'Obrigatório' : 'Opcional'}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={handleToggleExternalSplitMode}
+                              className="text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:underline shrink-0"
+                            >
+                              {externalSplitMode ? 'Forma única' : '+ Dividir pagamento'}
+                            </button>
+                          </div>
+
+                          {externalSplitMode ? (
+                            <div className="space-y-2">
+                              {externalSplitPayments.map(p => (
+                                <div key={p.id} className="flex items-center gap-2">
+                                  <Select
+                                    value={p.method}
+                                    onChange={e => handleUpdateExternalSplitLine(p.id, 'method', e.target.value)}
+                                    className="h-8 text-xs rounded-xl flex-1 bg-white dark:bg-slate-900 border-sky-300 dark:border-sky-800"
+                                  >
+                                    {EXTERNAL_PAYMENT_METHOD_OPTIONS.map(opt => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </Select>
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    placeholder="Valor"
+                                    value={p.amount || ''}
+                                    onChange={e => handleUpdateExternalSplitLine(p.id, 'amount', e.target.value)}
+                                    className="h-8 text-xs rounded-xl w-24 text-right font-bold bg-white dark:bg-slate-900 border-sky-300 dark:border-sky-800"
+                                  />
+                                  {externalSplitPayments.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveExternalSplitLine(p.id)}
+                                      className="text-rose-500 hover:text-rose-700 p-1"
+                                      title="Remover linha"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                              <div className="flex items-center justify-between text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={handleAddExternalSplitLine}
+                                  className="font-bold text-sky-700 dark:text-sky-300 hover:underline"
+                                >
+                                  + Adicionar forma
+                                </button>
+                                <span className="font-bold text-sky-900 dark:text-sky-200">
+                                  Total anotado:{' '}
+                                  {formatCurrency(
+                                    externalSplitPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0)
+                                  )}{' '}
+                                  / {formatCurrency(modalRemainingToPay)}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                              {EXTERNAL_PAYMENT_METHOD_OPTIONS.map(opt => {
+                                const isSelected = externalPaymentMethod === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    onClick={() => {
+                                      setExternalPaymentError('');
+                                      setExternalPaymentMethod(prev =>
+                                        prev === opt.value && externalPaymentMethodMode === 'OPTIONAL'
+                                          ? ''
+                                          : opt.value
+                                      );
+                                    }}
+                                    className={`h-8 px-2.5 rounded-xl text-[11px] font-bold border transition-all ${
+                                      isSelected
+                                        ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-sky-200 dark:border-sky-800/80 hover:border-sky-400'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <p className="text-[10.5px] text-sky-800/75 dark:text-sky-300/75 leading-snug">
+                            Anotação apenas para controle nos Relatórios Financeiros (não abre nem movimenta o caixa no AgilOS).
+                          </p>
+
+                          {externalPaymentError && (
+                            <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                              {externalPaymentError}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="pt-1 border-t border-sky-200/80 dark:border-sky-800/60 space-y-1">
                         <label className="text-[11px] font-bold text-sky-950 dark:text-sky-100 flex items-center justify-between gap-2">

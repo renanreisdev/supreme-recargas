@@ -126,6 +126,16 @@ function mapActionToTitleAndTone(actionRaw?: string): { title: string; tone: Ord
       return { title: 'Entregue e baixada', tone: 'emerald' };
     case 'REABERTURA_ORDEM_SERVICO':
       return { title: 'OS reaberta', tone: 'rose' };
+    case 'CORTESIA_SERVICO':
+      return { title: 'Cortesia atualizada', tone: 'amber' };
+    case 'ACEITE_QUALIDADE_CLIENTE':
+      return { title: 'Qualidade aprovada pelo cliente', tone: 'emerald' };
+    case 'RECUSA_QUALIDADE_CLIENTE':
+      return { title: 'Qualidade recusada pelo cliente', tone: 'rose' };
+    case 'AVISO_RETIRADA_OS':
+      return { title: 'Aviso de retirada registrado', tone: 'blue' };
+    case 'DEVOLUCAO_PAGAMENTO':
+      return { title: 'Devolução registrada', tone: 'amber' };
     default: {
       const formatted = action
         ? action
@@ -138,6 +148,34 @@ function mapActionToTitleAndTone(actionRaw?: string): { title: string; tone: Ord
   }
 }
 
+function getTimelineLogKey(log: AuditLog): string {
+  const id = (log.id || '').trim();
+  if (id) return `id:${id}`;
+  return `cmp:${log.action || ''}|${log.created_at || ''}|${log.details || ''}`;
+}
+
+/**
+ * Merges remote RPC timeline logs with local optimistic audit logs,
+ * deduplicating entries while preserving all distinct events.
+ */
+export function mergeOrderTimelineLogs(
+  remoteLogs: AuditLog[] = [],
+  localLogs: AuditLog[] = []
+): AuditLog[] {
+  const seen = new Set<string>();
+  const merged: AuditLog[] = [];
+
+  for (const log of [...remoteLogs, ...localLogs]) {
+    if (!log) continue;
+    const key = getTimelineLogKey(log);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(log);
+  }
+
+  return merged;
+}
+
 /**
  * Builds the chronological timeline of an order from matching audit logs,
  * synthesizing opening and delivery milestones when explicit logs are missing.
@@ -148,16 +186,28 @@ export function buildOrderTimeline(
 ): OrderTimelineEvent[] {
   const items = Array.isArray(order.items) ? order.items : [];
   const itemIds = new Set(items.map(it => it.id).filter(Boolean));
+  const itemServiceIds = new Set(
+    items.flatMap(it => (Array.isArray(it.services) ? it.services.map(s => s.id) : [])).filter(Boolean)
+  );
   const orderNumber = (order.order_number || '').trim();
 
+  const seenKeys = new Set<string>();
   const matchingLogs = auditLogs.filter(log => {
-    if (log.resource_id && (log.resource_id === order.id || itemIds.has(log.resource_id))) {
-      return true;
+    if (!log) return false;
+    const matchesResource = Boolean(
+      log.resource_id &&
+        (log.resource_id === order.id ||
+          itemIds.has(log.resource_id) ||
+          itemServiceIds.has(log.resource_id))
+    );
+    const matchesOrderNumber = Boolean(orderNumber && log.details && log.details.includes(orderNumber));
+    if (!matchesResource && !matchesOrderNumber) {
+      return false;
     }
-    if (orderNumber && log.details && log.details.includes(orderNumber)) {
-      return true;
-    }
-    return false;
+    const key = getTimelineLogKey(log);
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
   });
 
   const events: OrderTimelineEvent[] = matchingLogs.map((log, idx) => {

@@ -225,6 +225,7 @@ export default function AuditLogsPage() {
               <optgroup label="Usuários & Segurança">
                 <option value="CADASTRO_USUARIO">Cadastro de Usuário</option>
                 <option value="ALTERACAO_USUARIO">Alteração de Usuário</option>
+                <option value="ALTERACAO_EMAIL_USUARIO">Alteração de E-mail de Usuário</option>
                 <option value="PERMISSOES_USUARIO">Permissões de Usuário</option>
                 <option value="ALTERACAO_SENHA">Redefinição de Senha</option>
                 <option value="EXCLUSAO_USUARIO">Exclusão de Usuário</option>
