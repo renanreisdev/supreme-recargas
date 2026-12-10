@@ -31,7 +31,7 @@ import {
   resolveRowColumnWidths
 } from '@/lib/receipt-layout';
 import { normalizeHubUrl, resolveEffectiveHubUrl } from '@/lib/lan-hub-client';
-import { formatCurrency, formatDateTime } from '@/lib/utils';
+import { formatCurrency, formatDateTime, stripLegacyExternalDeliveryTag } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
 const TERMINAL_PRINTER_KEY = 'agilos_terminal_printer_v1';
@@ -551,8 +551,9 @@ function buildCopyPayload(
       }
       case 'order_notes': {
         const noteLines: string[] = [];
+        const cleanDelivNotes = isDelivery ? stripLegacyExternalDeliveryTag(order.delivery_info?.notes) : '';
         if (order.notes) noteLines.push(`Obs. OS: ${order.notes}`);
-        if (isDelivery && order.delivery_info?.notes) noteLines.push(`Obs. Entrega: ${order.delivery_info.notes}`);
+        if (cleanDelivNotes) noteLines.push(`Obs. Entrega: ${cleanDelivNotes}`);
         if (noteLines.length === 0) return null;
         return { ...base, kind: 'text', text: noteLines.join('\n') };
       }
@@ -660,7 +661,7 @@ function buildCopyPayload(
     receiverLine,
     items,
     orderNotes: cfg.show_notes && order.notes ? order.notes : undefined,
-    deliveryNotes: cfg.show_notes && isDelivery && order.delivery_info?.notes ? order.delivery_info.notes : undefined,
+    deliveryNotes: cfg.show_notes && isDelivery ? (stripLegacyExternalDeliveryTag(order.delivery_info?.notes) || undefined) : undefined,
     showPrices: cfg.show_prices,
     subtotalText: cfg.show_prices ? formatCurrency(order.subtotal_amount) : undefined,
     discountText: cfg.show_prices && order.discount_amount > 0 ? formatCurrency(order.discount_amount) : undefined,

@@ -221,3 +221,12 @@ export function getRoleBadgeConfig(role: UserRole): { label: string; className: 
       return { label: role, className: "" };
   }
 }
+
+export function stripLegacyExternalDeliveryTag(notes?: string | null): string {
+  if (!notes) return "";
+  return notes
+    .split("|")
+    .map((part) => part.trim())
+    .filter((part) => part && !/^\[Recebimento em outro sistema \/ PDV\]$/i.test(part))
+    .join(" | ");
+}

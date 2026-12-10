@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AppStore } from '@/lib/store';
+import { stripLegacyExternalDeliveryTag } from '@/lib/utils';
 import { Service, ItemModel } from '@/types';
 
 describe('Caixa Desativado, Baixa Somente Operacional & Relatório por Forma de Pagamento', () => {
@@ -158,10 +159,43 @@ describe('Caixa Desativado, Baixa Somente Operacional & Relatório por Forma de 
     expect(delivered.financial_status).toBe('PAGO');
     expect(delivered.paid_amount).toBe(80);
     expect(delivered.remaining_amount).toBe(0);
-    expect(delivered.delivery_info?.notes).toContain('[Recebimento em outro sistema / PDV]');
-    expect(delivered.delivery_info?.notes).toContain('Pago no caixa principal da loja');
+    expect(delivered.delivery_info?.notes).toBe('Pago no caixa principal da loja');
+    expect(delivered.delivery_info?.notes).not.toContain('[Recebimento em outro sistema / PDV]');
     expect(AppStore.getActiveCashRegisters(tenantId)).toHaveLength(0);
     expect(AppStore.getPayments(tenantId)).toHaveLength(0);
+
+    // Quando não há observação digitada na baixa externa, delivery_info.notes deve ficar undefined
+    const orderNoNotes = AppStore.addServiceOrder(
+      {
+        tenant_id: tenantId,
+        customer_id: 'cust-1',
+        opened_by: 'user-1',
+        items: [
+          {
+            model_id: modelBrother.id,
+            internal_identifier: 'TN-003',
+            services: [{ service_id: srvRecarga.id, quantity: 1, unit_price: 80 }]
+          }
+        ]
+      },
+      'Atendente'
+    );
+    const deliveredNoNotes = AppStore.deliverServiceOrder(
+      orderNoNotes.id,
+      {
+        receiver_name: 'Cliente Direto',
+        external_payment_confirmed: true,
+        payments: []
+      },
+      'Atendente',
+      'user-1'
+    );
+    expect(deliveredNoNotes.delivery_info?.notes).toBeUndefined();
+
+    // Limpeza visual para OS históricas já salvas com a tag antiga
+    expect(stripLegacyExternalDeliveryTag('[Recebimento em outro sistema / PDV]')).toBe('');
+    expect(stripLegacyExternalDeliveryTag('[Recebimento em outro sistema / PDV] | Pago via Pix')).toBe('Pago via Pix');
+    expect(stripLegacyExternalDeliveryTag('[Recebimento em outro sistema / PDV] | [Acréscimo: +R$ 10,00] | Obs real')).toBe('[Acréscimo: +R$ 10,00] | Obs real');
   });
 
   it('Modo Somente Operacional (external_payment_mode=true) nunca abre caixa em pagamentos ou devoluções mesmo com cash_register_policy AUTO_OPEN', () => {

@@ -51,7 +51,8 @@ import {
   formatDateTime,
   getPaymentMethodLabel,
   getPaymentStatusBadge,
-  getStatusBadgeConfig
+  getStatusBadgeConfig,
+  stripLegacyExternalDeliveryTag
 } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -208,8 +209,9 @@ export function OrderDetailsModal({
   );
 
   const deliveredAt = order.delivery_info?.delivered_at || order.delivered_at;
+  const cleanDeliveryNotes = stripLegacyExternalDeliveryTag(order.delivery_info?.notes);
   const hasAnyObservation = Boolean(
-    order.notes?.trim() || order.internal_notes?.trim() || order.delivery_info?.notes?.trim()
+    order.notes?.trim() || order.internal_notes?.trim() || cleanDeliveryNotes
   );
 
   return (
@@ -415,9 +417,9 @@ export function OrderDetailsModal({
                       <span className="font-bold">Nota Interna:</span> {order.internal_notes.trim()}
                     </p>
                   )}
-                  {order.delivery_info?.notes?.trim() && (
+                  {cleanDeliveryNotes && (
                     <p className="text-[11px] text-amber-900 dark:text-amber-200 whitespace-pre-line pt-1 border-t border-amber-200/70 dark:border-amber-800/50">
-                      <span className="font-bold">Obs. Entrega:</span> {order.delivery_info.notes.trim()}
+                      <span className="font-bold">Obs. Entrega:</span> {cleanDeliveryNotes}
                     </p>
                   )}
                 </div>

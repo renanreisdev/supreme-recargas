@@ -26,7 +26,7 @@ import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
 import { ServiceOrder, CompanySettings } from '@/types';
-import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, sanitizeSingleSpaceInput } from '@/lib/utils';
+import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, sanitizeSingleSpaceInput, stripLegacyExternalDeliveryTag } from '@/lib/utils';
 import {
   computeDateRangeFromPreset,
   ENTRIES_DATE_FIELD_OPTIONS,
@@ -833,7 +833,10 @@ function EntriesListContent() {
                                 )}
                               </td>
                             );
-                          case 'items':
+                          case 'items': {
+                            const cleanDeliveryNotes = isDelivered
+                              ? stripLegacyExternalDeliveryTag(order.delivery_info?.notes)
+                              : '';
                             return (
                               <td key={colId} className="py-3.5 px-4">
                                 <div className="space-y-1 max-w-xs">
@@ -849,7 +852,7 @@ function EntriesListContent() {
                                       </div>
                                     );
                                   })}
-                                  {(order.notes?.trim() || (isDelivered && order.delivery_info?.notes?.trim())) && (
+                                  {(order.notes?.trim() || cleanDeliveryNotes) && (
                                     <div className="mt-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 text-[10.5px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5 leading-snug">
                                       <StickyNote className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
                                       <div className="min-w-0 space-y-0.5">
@@ -858,9 +861,9 @@ function EntriesListContent() {
                                             <span className="font-bold">Obs.:</span> {order.notes.trim()}
                                           </div>
                                         )}
-                                        {isDelivered && order.delivery_info?.notes?.trim() && (
+                                        {cleanDeliveryNotes && (
                                           <div className="whitespace-pre-line break-words text-[10px] opacity-85">
-                                            <span className="font-bold">Entrega:</span> {order.delivery_info.notes.trim()}
+                                            <span className="font-bold">Entrega:</span> {cleanDeliveryNotes}
                                           </div>
                                         )}
                                       </div>
@@ -869,6 +872,7 @@ function EntriesListContent() {
                                 </div>
                               </td>
                             );
+                          }
                           case 'opened_at':
                             return (
                               <td key={colId} className="py-3.5 px-4 text-slate-500 text-[11px] whitespace-nowrap">

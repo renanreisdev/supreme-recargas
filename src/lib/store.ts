@@ -6616,8 +6616,7 @@ export class AppStore {
     const surchargeNote = addedSurcharge > 0
       ? `[${deliveryData.surcharge_label?.trim() ? `Acréscimo (${deliveryData.surcharge_label.trim()})` : 'Valor Extra'}: +R$ ${addedSurcharge.toFixed(2).replace('.', ',')}]`
       : '';
-    const externalNote = deliveryData.external_payment_confirmed ? '[Recebimento em outro sistema / PDV]' : '';
-    const effectiveDeliveryNotes = [externalNote, surchargeNote, deliveryData.notes?.trim()].filter(Boolean).join(' | ') || undefined;
+    const effectiveDeliveryNotes = [surchargeNote, deliveryData.notes?.trim()].filter(Boolean).join(' | ') || undefined;
 
     // Register Delivery Object
     order.delivery_info = {
