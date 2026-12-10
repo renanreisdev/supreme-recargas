@@ -675,6 +675,28 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    let { data: tenantAdminGroup } = await admin
+      .from("permission_groups")
+      .select("id, name")
+      .eq("tenant_id", companyId)
+      .eq("default_role", "ADMINISTRADOR")
+      .order("is_system_default", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!tenantAdminGroup) {
+      await admin.rpc("seed_default_permission_groups_for_tenant", { p_tenant_id: companyId }).catch(() => {});
+      const { data: retryGroup } = await admin
+        .from("permission_groups")
+        .select("id, name")
+        .eq("tenant_id", companyId)
+        .eq("default_role", "ADMINISTRADOR")
+        .order("is_system_default", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      tenantAdminGroup = retryGroup || null;
+    }
+
     const hashedPwd = await hashAgilosPassword(adminPassword);
     const { data: profile, error: profErr } = await admin
       .from("profiles")
@@ -686,8 +708,8 @@ Deno.serve(async (req: Request) => {
         phone,
         password: hashedPwd,
         role: "ADMINISTRADOR",
-        group_id: "default-admin-group",
-        group_name: "Administrador (Acesso Total)",
+        group_id: tenantAdminGroup?.id || null,
+        group_name: tenantAdminGroup?.name || "Administrador",
         max_discount_percent: 100,
         is_active: true,
         must_change_password: false,

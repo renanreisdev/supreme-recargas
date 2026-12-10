@@ -1302,6 +1302,41 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
   }
 ];
 
+export function buildDefaultPermissionGroupsForTenant(tenantId: string): PermissionGroup[] {
+  const adminBase = DEFAULT_PERMISSION_GROUPS[0];
+  const attendantBase = DEFAULT_PERMISSION_GROUPS[1];
+  const techBase = DEFAULT_PERMISSION_GROUPS[2];
+  return [
+    {
+      ...adminBase,
+      id: `default-admin-${tenantId}`,
+      tenant_id: tenantId,
+      name: 'Administrador',
+      is_system_default: true,
+      default_inactivity_timeout_minutes: 0,
+      permissions: { ...(adminBase?.permissions || {}) }
+    },
+    {
+      ...attendantBase,
+      id: `default-attendant-${tenantId}`,
+      tenant_id: tenantId,
+      name: 'Atendente',
+      is_system_default: true,
+      default_inactivity_timeout_minutes: 0,
+      permissions: { ...(attendantBase?.permissions || {}) }
+    },
+    {
+      ...techBase,
+      id: `default-tech-${tenantId}`,
+      tenant_id: tenantId,
+      name: 'Técnico',
+      is_system_default: true,
+      default_inactivity_timeout_minutes: 0,
+      permissions: { ...(techBase?.permissions || {}) }
+    }
+  ];
+}
+
 // SECURITY: demo credentials are only available outside production builds.
 // In production, profiles must come from the database with hashed passwords.
 const demoPassword = (pwd: string): string | undefined =>
@@ -2067,6 +2102,45 @@ export class AppStore {
     } catch {}
   }
 
+  private static isRemoteAuthBridgeAvailable(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      process.env.NODE_ENV !== 'test' &&
+      Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL) &&
+      Boolean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
+    );
+  }
+
+  private static isPermanentPermissionError(err: any): boolean {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || err || '');
+    return (
+      code === '42501' ||
+      /Auto-escalonamento|altera[çc][aã]o pr[oó]pria de credenciais|row-level security|permission denied/i.test(msg)
+    );
+  }
+
+  private static readonly AUTH_MANAGED_PROFILE_KEYS = new Set([
+    'password',
+    'must_change_password',
+    'email',
+    'active_session_token',
+    'active_session_device',
+    'active_session_ip',
+    'active_session_at',
+    'updated_at'
+  ]);
+
+  private static isAuthManagedProfileMutation(
+    mutation: Pick<OfflineMutation, 'table' | 'action' | 'payload'>
+  ): boolean {
+    if (mutation.table !== 'profiles' || mutation.action !== 'UPDATE') return false;
+    if (!mutation.payload || typeof mutation.payload !== 'object' || Array.isArray(mutation.payload)) return false;
+    const keys = Object.keys(mutation.payload);
+    if (keys.length === 0) return false;
+    return keys.every(k => this.AUTH_MANAGED_PROFILE_KEYS.has(k));
+  }
+
   static async enqueueOrExecuteMutation(mutation: Omit<OfflineMutation, 'id' | 'created_at' | 'retry_count'>) {
     const fullMutation: OfflineMutation = {
       ...mutation,
@@ -2097,6 +2171,22 @@ export class AppStore {
             if (resolved.resolved) {
               return;
             }
+          }
+          if (this.isPermanentPermissionError(res.error)) {
+            if (this.isAuthManagedProfileMutation(fullMutation)) {
+              console.warn('Auth-managed profile mutation rejected by direct RLS/trigger (discarded from offline queue):', res.error);
+              return;
+            }
+            console.warn(`Permanent permission error mutating ${fullMutation.table}, moving directly to CONFLICT:`, res.error);
+            const queue = this.getOfflineQueue();
+            queue.push({
+              ...fullMutation,
+              retry_count: 1,
+              status: 'CONFLICT',
+              last_error: res.error?.message || String(res.error)
+            });
+            this.saveOfflineQueue(queue);
+            return;
           }
           console.warn(`Mutation to ${fullMutation.table} failed, enqueueing offline:`, res.error);
           const queue = this.getOfflineQueue();
@@ -2137,6 +2227,31 @@ export class AppStore {
     for (let idx = 0; idx < queue.length; idx++) {
       const item = queue[idx];
 
+      // Mutações legadas de credenciais/sessão em profiles que já são tratadas pelo agilos-auth
+      // são descartadas automaticamente se tiverem falhado pelo trigger de auto-alteração
+      if (
+        this.isAuthManagedProfileMutation(item) &&
+        /Auto-escalonamento|altera[çc][aã]o pr[oó]pria de credenciais/i.test(String(item.last_error || ''))
+      ) {
+        processed++;
+        continue;
+      }
+
+      // Recuperação única de mutações antigas de permissões/grupo de Admin que ficaram em CONFLICT (10x)
+      // antes da Migration 0037
+      if (
+        item.table === 'profiles' &&
+        item.action === 'UPDATE' &&
+        item.status === 'CONFLICT' &&
+        (item.retry_count || 0) >= 10 &&
+        !this.isAuthManagedProfileMutation(item) &&
+        /Auto-escalonamento|altera[çc][aã]o pr[oó]pria de credenciais/i.test(String(item.last_error || ''))
+      ) {
+        item.status = 'PENDING';
+        item.retry_count = 0;
+        item.last_error = undefined;
+      }
+
       // Mutações antigas de item_models que falharam por colunas inexistentes (custom_attributes/barcode/PGRST204)
       // são recuperadas automaticamente após a sanitização do payload
       if (
@@ -2167,6 +2282,18 @@ export class AppStore {
         }
 
         if (res?.error) {
+          if (this.isPermanentPermissionError(res.error)) {
+            if (this.isAuthManagedProfileMutation(item)) {
+              processed++;
+              continue;
+            }
+            item.retry_count = (item.retry_count || 0) + 1;
+            item.last_error = res.error?.message || String(res.error);
+            item.status = 'CONFLICT';
+            remaining.push(item);
+            failed++;
+            continue;
+          }
           item.retry_count = (item.retry_count || 0) + 1;
           item.last_error = res.error?.message || String(res.error);
           if (item.retry_count >= 10) {
@@ -2261,6 +2388,15 @@ export class AppStore {
     if (!Array.isArray(data.companies)) data.companies = [];
     data.companies.push(newCompany);
 
+    const tenantDefaultGroups = buildDefaultPermissionGroupsForTenant(companyId);
+    if (!Array.isArray(data.permissionGroups)) data.permissionGroups = [];
+    for (const grp of tenantDefaultGroups) {
+      if (!data.permissionGroups.some((g: PermissionGroup) => g.id === grp.id)) {
+        data.permissionGroups.push(grp);
+      }
+    }
+
+    const adminGroup = tenantDefaultGroups[0];
     let adminProfile: Profile | null = null;
     if (initialAdmin && initialAdmin.email) {
       adminProfile = {
@@ -2276,6 +2412,8 @@ export class AppStore {
           return hashPassword(initialAdmin.password);
         })(),
         role: 'ADMINISTRADOR',
+        group_id: adminGroup.id,
+        group_name: adminGroup.name,
         is_active: true,
         created_at: new Date().toISOString()
       };
@@ -3098,17 +3236,27 @@ export class AppStore {
     const updated = { ...old, ...sanitizedUpdates };
     data.profiles[idx] = updated;
     this.saveStoreData(data);
-    this.enqueueOrExecuteMutation({ table: 'profiles', action: 'UPDATE', payload: sanitizedUpdates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+
+    const directDbUpdates: Record<string, any> = { ...sanitizedUpdates };
+    if (this.isRemoteAuthBridgeAvailable()) {
+      delete directDbUpdates.password;
+      delete directDbUpdates.email;
+      delete directDbUpdates.must_change_password;
+    }
+    if (Object.keys(directDbUpdates).length > 0) {
+      this.enqueueOrExecuteMutation({ table: 'profiles', action: 'UPDATE', payload: directDbUpdates, matchField: 'id', matchValue: id, tenant_id: old.tenant_id });
+    }
 
     if (
       typeof window !== 'undefined' &&
-      (updates.password !== undefined || updates.email !== undefined || updates.is_active !== undefined)
+      (updates.password !== undefined || updates.email !== undefined || updates.is_active !== undefined || updates.must_change_password !== undefined)
     ) {
       void syncUserAuthViaBridge({
         targetUserId: id,
         email: updates.email,
         password: updates.password,
-        isActive: updates.is_active
+        isActive: updates.is_active,
+        mustChangePassword: updates.must_change_password
       }).catch(() => {});
     }
 
@@ -3250,7 +3398,13 @@ export class AppStore {
     return true;
   }
 
-  static changeUserPassword(id: string, newPass: string, performedByName?: string, resetMustChange: boolean = false): Profile {
+  static changeUserPassword(
+    id: string,
+    newPass: string,
+    performedByName?: string,
+    resetMustChange: boolean = false,
+    currentPassword?: string
+  ): Profile {
     const data = this.getStoreData();
     const idx = data.profiles.findIndex((p: Profile) => p.id === id);
     if (idx === -1) throw new Error('Usuário não encontrado');
@@ -3261,21 +3415,25 @@ export class AppStore {
       user.must_change_password = false;
     }
     this.saveStoreData(data);
-    this.enqueueOrExecuteMutation({
-      table: 'profiles',
-      action: 'UPDATE',
-      payload: {
-        password: hashedPassword,
-        ...(resetMustChange ? { must_change_password: false } : {})
-      },
-      matchField: 'id',
-      matchValue: id,
-      tenant_id: user.tenant_id
-    });
+
+    if (!this.isRemoteAuthBridgeAvailable()) {
+      this.enqueueOrExecuteMutation({
+        table: 'profiles',
+        action: 'UPDATE',
+        payload: {
+          password: hashedPassword,
+          ...(resetMustChange ? { must_change_password: false } : {})
+        },
+        matchField: 'id',
+        matchValue: id,
+        tenant_id: user.tenant_id
+      });
+    }
 
     if (typeof window !== 'undefined') {
       void syncUserAuthViaBridge({
         targetUserId: id,
+        currentPassword,
         password: newPass,
         mustChangePassword: resetMustChange ? false : undefined
       }).catch(() => {});
@@ -3313,7 +3471,7 @@ export class AppStore {
       throw new Error('A senha atual informada está incorreta.');
     }
 
-    return this.changeUserPassword(id, newPass, user.full_name, true);
+    return this.changeUserPassword(id, newPass, user.full_name, true, currentPass);
   }
 
   private static maskEmailAddress(email: string): string {
@@ -3452,16 +3610,24 @@ export class AppStore {
   }
 
   static updateUserPermissions(
-    id: string, 
-    permissions: Record<string, boolean>, 
-    performedByName?: string, 
+    id: string,
+    permissions: Record<string, boolean>,
+    performedByName?: string,
     maxDiscountPercent?: number,
-    inactivityTimeoutMinutes?: number
+    inactivityTimeoutMinutes?: number,
+    groupUpdate?: {
+      group_id: string;
+      group_name: string;
+      role?: UserRole;
+    }
   ): Profile {
     const data = this.getStoreData();
     const idx = data.profiles.findIndex((p: Profile) => p.id === id);
     if (idx === -1) throw new Error('Usuário não encontrado');
     const oldUser = data.profiles[idx];
+    const prevGroupId = oldUser.group_id;
+    const prevGroupName = oldUser.group_name;
+    const prevRole = oldUser.role;
     const newPermCount = Object.values(permissions || {}).filter(Boolean).length;
 
     data.profiles[idx].custom_permissions = permissions;
@@ -3471,17 +3637,37 @@ export class AppStore {
     if (inactivityTimeoutMinutes !== undefined) {
       data.profiles[idx].inactivity_timeout_minutes = inactivityTimeoutMinutes;
     }
+    if (groupUpdate) {
+      data.profiles[idx].group_id = groupUpdate.group_id;
+      data.profiles[idx].group_name = groupUpdate.group_name;
+      if (groupUpdate.role !== undefined && groupUpdate.role !== prevRole) {
+        data.profiles[idx].role = groupUpdate.role;
+      }
+    }
     this.saveStoreData(data);
-    
+
     const dbUpdates: any = {
       custom_permissions: permissions
     };
     if (maxDiscountPercent !== undefined) dbUpdates.max_discount_percent = maxDiscountPercent;
     if (inactivityTimeoutMinutes !== undefined) dbUpdates.inactivity_timeout_minutes = inactivityTimeoutMinutes;
-    
+    if (groupUpdate) {
+      dbUpdates.group_id = groupUpdate.group_id;
+      dbUpdates.group_name = groupUpdate.group_name;
+      if (groupUpdate.role !== undefined && groupUpdate.role !== prevRole) {
+        dbUpdates.role = groupUpdate.role;
+      }
+    }
+
     this.enqueueOrExecuteMutation({ table: 'profiles', action: 'UPDATE', payload: dbUpdates, matchField: 'id', matchValue: id, tenant_id: oldUser.tenant_id });
 
     const extraNotes: string[] = [];
+    if (groupUpdate && (groupUpdate.group_id !== prevGroupId || groupUpdate.group_name !== prevGroupName)) {
+      extraNotes.push(`Grupo: "${prevGroupName || 'Nenhum'}" → "${groupUpdate.group_name}"`);
+    }
+    if (groupUpdate?.role !== undefined && groupUpdate.role !== prevRole) {
+      extraNotes.push(`Função: ${prevRole} → ${groupUpdate.role}`);
+    }
     if (maxDiscountPercent !== undefined) extraNotes.push(`Limite Desconto: ${maxDiscountPercent}%`);
     if (inactivityTimeoutMinutes !== undefined) extraNotes.push(`Timeout Inatividade: ${inactivityTimeoutMinutes === 0 ? 'Desativado' : `${inactivityTimeoutMinutes}min`}`);
 
@@ -8149,14 +8335,16 @@ export class AppStore {
     if (user.password && !isPasswordHashed(user.password)) {
       const upgradeHash = hashPassword(pass);
       user.password = upgradeHash;
-      this.enqueueOrExecuteMutation({
-        table: 'profiles',
-        action: 'UPDATE',
-        payload: { password: upgradeHash },
-        matchField: 'id',
-        matchValue: user.id,
-        tenant_id: user.tenant_id
-      });
+      if (!this.isRemoteAuthBridgeAvailable()) {
+        this.enqueueOrExecuteMutation({
+          table: 'profiles',
+          action: 'UPDATE',
+          payload: { password: upgradeHash },
+          matchField: 'id',
+          matchValue: user.id,
+          tenant_id: user.tenant_id
+        });
+      }
     }
 
     const sessionToken = generateUUID();
@@ -8175,12 +8363,14 @@ export class AppStore {
       this.saveStoreData(data);
     }
 
-    supabase.from('profiles').update({
-      active_session_token: sessionToken,
-      active_session_device: sessionDevice,
-      active_session_ip: sessionIp,
-      active_session_at: sessionAt
-    }).eq('id', user.id).then();
+    if (!this.isRemoteAuthBridgeAvailable()) {
+      supabase.from('profiles').update({
+        active_session_token: sessionToken,
+        active_session_device: sessionDevice,
+        active_session_ip: sessionIp,
+        active_session_at: sessionAt
+      }).eq('id', user.id).then();
+    }
 
     this.logAudit({
       tenant_id: user.tenant_id,
@@ -8758,7 +8948,7 @@ export class AppStore {
       const { data: permGroupsData } = await supabase
         .from('permission_groups')
         .select('*')
-        .or(`tenant_id.eq.${targetTenant},is_system_default.eq.true`);
+        .eq('tenant_id', targetTenant);
 
       // 6. Fetch Customers
       const { data: customersData } = await supabase

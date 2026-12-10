@@ -166,6 +166,7 @@ function CompanySettingsContent() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingUser, setEditingUser] = useState<Profile | null>(null);
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
+  const [editUserGroupId, setEditUserGroupId] = useState<string>('');
   const [userPermissions, setUserPermissions] = useState<Record<string, boolean>>({});
   const [userMaxDiscount, setUserMaxDiscount] = useState<number>(10);
   const [userInactivityTimeout, setUserInactivityTimeout] = useState<number>(0);
@@ -684,6 +685,23 @@ function CompanySettingsContent() {
 
   if (!currentUser) return null;
 
+  const isActorAdminOrSuper =
+    currentUser?.role === 'ADMINISTRADOR' || currentUser?.role === 'SUPER_ADMIN';
+
+  const assignablePermissionGroups = permissionGroups.filter(
+    g => isActorAdminOrSuper || g.default_role !== 'ADMINISTRADOR'
+  );
+
+  const handleOpenAddUserModal = () => {
+    const defaultGroup =
+      assignablePermissionGroups.find(g => g.default_role === 'ATENDENTE') ||
+      assignablePermissionGroups[0];
+    if (defaultGroup) {
+      setSelectedGroupId(defaultGroup.id);
+    }
+    setShowAddModal(true);
+  };
+
   // Add User Handler with Group Association
   const handleAddUser = (e: React.FormEvent) => {
     e.preventDefault();
@@ -697,8 +715,18 @@ function CompanySettingsContent() {
       return;
     }
 
-    const group = permissionGroups.find(g => g.id === selectedGroupId) || permissionGroups[0];
-    const userRole: UserRole = group?.default_role || 'ATENDENTE';
+    const group =
+      assignablePermissionGroups.find(g => g.id === selectedGroupId) ||
+      assignablePermissionGroups[0];
+    if (!group) {
+      toast.error('Nenhum grupo de permissões disponível para o seu nível de acesso.');
+      return;
+    }
+    if (!isActorAdminOrSuper && group.default_role === 'ADMINISTRADOR') {
+      toast.error('Somente Administrador ou Super Admin pode cadastrar outro Administrador.');
+      return;
+    }
+    const userRole: UserRole = group.default_role || 'ATENDENTE';
     const effectivePass = password.trim() || generateTemporaryPassword();
 
     try {
@@ -934,27 +962,81 @@ function CompanySettingsContent() {
     }
   };
 
-  // Open Individual Permissions Modal
-  const handleOpenPermissions = (u: Profile) => {
-    setEditingUser(u);
-    
-    const userGroup = permissionGroups.find(g => g.id === u.group_id);
-    const groupPerms = userGroup?.permissions || {};
+  const canEditUserGroupAndPermissions = (target: Profile): { allowed: boolean; reason?: string } => {
+    if (!canManageUsers) {
+      return { allowed: false, reason: 'Sem permissão para gerenciar usuários.' };
+    }
+    if (target.role === 'SUPER_ADMIN' && currentUser.role !== 'SUPER_ADMIN') {
+      return { allowed: false, reason: 'Somente Super Admin pode alterar um perfil Super Admin.' };
+    }
+    if (target.role === 'ADMINISTRADOR' && !isActorAdminOrSuper) {
+      return { allowed: false, reason: 'Somente Administrador pode alterar o grupo ou permissões de outro Administrador.' };
+    }
+    if (target.id === currentUser.id && !isActorAdminOrSuper) {
+      return { allowed: false, reason: 'Por segurança, solicite a um Administrador para alterar seu próprio grupo ou permissões.' };
+    }
+    return { allowed: true };
+  };
 
+  const getAvailableGroupsForUserEdit = (target: Profile): PermissionGroup[] => {
+    if (currentUser.role === 'SUPER_ADMIN') {
+      return permissionGroups;
+    }
+    if (target.id === currentUser.id) {
+      return permissionGroups.filter(g => g.default_role === target.role);
+    }
+    if (isActorAdminOrSuper) {
+      return permissionGroups;
+    }
+    return assignablePermissionGroups;
+  };
+
+  const getFallbackRolePermission = (role: UserRole, key: string): boolean => {
+    if (role === 'ADMINISTRADOR' || role === 'SUPER_ADMIN') return true;
+    if (role === 'ATENDENTE') {
+      return ['view_dashboard', 'create_entry', 'view_entries', 'register_delivery', 'print_ticket', 'view_customers', 'create_customer', 'edit_customer'].includes(key);
+    }
+    if (role === 'TECNICO') {
+      return ['view_dashboard', 'technical_workbench', 'register_weight', 'register_diagnosis', 'update_tech_status'].includes(key);
+    }
+    return false;
+  };
+
+  const buildPermissionsFromGroup = (group: PermissionGroup | undefined, fallbackRole: UserRole): Record<string, boolean> => {
+    const groupPerms = group?.permissions || {};
+    const out: Record<string, boolean> = {};
+    AVAILABLE_PERMISSIONS.forEach(p => {
+      if (typeof groupPerms[p.key] === 'boolean') {
+        out[p.key] = groupPerms[p.key];
+      } else {
+        out[p.key] = getFallbackRolePermission(fallbackRole, p.key);
+      }
+    });
+    return out;
+  };
+
+  // Open Individual Permissions / Group Modal
+  const handleOpenPermissions = (u: Profile) => {
+    const eligibility = canEditUserGroupAndPermissions(u);
+    if (!eligibility.allowed) {
+      toast.error(eligibility.reason || 'Sem permissão para editar este usuário.');
+      return;
+    }
+
+    setEditingUser(u);
+
+    const matchedGroup =
+      permissionGroups.find(g => g.id === u.group_id) ||
+      permissionGroups.find(g => g.default_role === u.role);
+    setEditUserGroupId(matchedGroup?.id || u.group_id || '');
+
+    const baseGroupPerms = buildPermissionsFromGroup(matchedGroup, u.role);
     const initialPerms: Record<string, boolean> = {};
     AVAILABLE_PERMISSIONS.forEach(p => {
       if (u.custom_permissions && typeof u.custom_permissions[p.key] === 'boolean') {
         initialPerms[p.key] = u.custom_permissions[p.key];
-      } else if (typeof groupPerms[p.key] === 'boolean') {
-        initialPerms[p.key] = groupPerms[p.key];
       } else {
-        if (u.role === 'ADMINISTRADOR' || u.role === 'SUPER_ADMIN') {
-          initialPerms[p.key] = true;
-        } else if (u.role === 'ATENDENTE') {
-          initialPerms[p.key] = ['view_dashboard', 'create_entry', 'view_entries', 'register_delivery', 'print_ticket', 'view_customers', 'create_customer', 'edit_customer'].includes(p.key);
-        } else if (u.role === 'TECNICO') {
-          initialPerms[p.key] = ['view_dashboard', 'technical_workbench', 'register_weight', 'register_diagnosis', 'update_tech_status'].includes(p.key);
-        }
+        initialPerms[p.key] = baseGroupPerms[p.key];
       }
     });
 
@@ -962,27 +1044,100 @@ function CompanySettingsContent() {
     setUserMaxDiscount(
       u.max_discount_percent !== undefined && u.max_discount_percent !== null
         ? u.max_discount_percent
-        : (userGroup?.default_max_discount_percent ?? (u.role === 'ADMINISTRADOR' ? 100 : 10))
+        : (matchedGroup?.default_max_discount_percent ?? (u.role === 'ADMINISTRADOR' ? 100 : 10))
     );
     setUserInactivityTimeout(
       u.inactivity_timeout_minutes !== undefined && u.inactivity_timeout_minutes !== null
         ? u.inactivity_timeout_minutes
-        : (userGroup?.default_inactivity_timeout_minutes ?? 0)
+        : (matchedGroup?.default_inactivity_timeout_minutes ?? 0)
     );
     setShowPermissionsModal(true);
   };
 
+  const applyGroupDefaultsToModal = (group: PermissionGroup) => {
+    setUserPermissions(buildPermissionsFromGroup(group, group.default_role));
+    setUserMaxDiscount(
+      group.default_max_discount_percent ?? (group.default_role === 'ADMINISTRADOR' ? 100 : 10)
+    );
+    setUserInactivityTimeout(group.default_inactivity_timeout_minutes ?? 0);
+  };
+
+  const handleChangeEditingUserGroup = (nextGroupId: string) => {
+    setEditUserGroupId(nextGroupId);
+    const nextGroup = permissionGroups.find(g => g.id === nextGroupId);
+    if (nextGroup) {
+      applyGroupDefaultsToModal(nextGroup);
+    }
+  };
+
+  const handleResetPermissionsToGroupDefault = () => {
+    const selectedGroup = permissionGroups.find(g => g.id === editUserGroupId);
+    if (!selectedGroup) return;
+    applyGroupDefaultsToModal(selectedGroup);
+    toast.info(`Permissões restauradas para o padrão do grupo "${selectedGroup.name}".`);
+  };
+
   const handleSavePermissions = () => {
     if (!editingUser) return;
+    const eligibility = canEditUserGroupAndPermissions(editingUser);
+    if (!eligibility.allowed) {
+      toast.error(eligibility.reason || 'Sem permissão para editar este usuário.');
+      return;
+    }
+
+    const availableGroups = getAvailableGroupsForUserEdit(editingUser);
+    const selectedGroup = permissionGroups.find(g => g.id === editUserGroupId);
+
+    if (selectedGroup && selectedGroup.id !== editingUser.group_id && !availableGroups.some(g => g.id === selectedGroup.id)) {
+      toast.error('Você não possui permissão para atribuir este grupo a este usuário.');
+      return;
+    }
+
+    let effectivePerms: Record<string, boolean> = userPermissions;
+    if (selectedGroup) {
+      if (!hasRbacModule) {
+        effectivePerms =
+          selectedGroup.id !== editingUser.group_id
+            ? {}
+            : (editingUser.custom_permissions || {});
+      } else {
+        const groupBasePerms = buildPermissionsFromGroup(selectedGroup, selectedGroup.default_role);
+        const matchesGroupExactly = AVAILABLE_PERMISSIONS.every(
+          p =>
+            typeof selectedGroup.permissions?.[p.key] === 'boolean' &&
+            Boolean(userPermissions[p.key]) === Boolean(groupBasePerms[p.key])
+        );
+        effectivePerms = matchesGroupExactly ? {} : userPermissions;
+      }
+    }
+
+    const groupChanged = Boolean(selectedGroup && selectedGroup.id !== editingUser.group_id);
+    const shouldKeepRole =
+      editingUser.role === 'SUPER_ADMIN' ||
+      (editingUser.id === currentUser.id && currentUser.role !== 'SUPER_ADMIN');
+
+    const groupUpdate = selectedGroup
+      ? {
+          group_id: selectedGroup.id,
+          group_name: selectedGroup.name,
+          role: shouldKeepRole ? undefined : selectedGroup.default_role
+        }
+      : undefined;
+
     try {
       AppStore.updateUserPermissions(
         editingUser.id,
-        userPermissions,
+        effectivePerms,
         currentUser.full_name,
         Math.min(100, Math.max(0, Number(userMaxDiscount) || 0)),
-        Number(userInactivityTimeout) || 0
+        Number(userInactivityTimeout) || 0,
+        groupUpdate
       );
-      toast.success(`Permissões do usuário "${editingUser.full_name}" salvas com sucesso!`);
+      toast.success(
+        groupChanged && selectedGroup
+          ? `Grupo e permissões de "${editingUser.full_name}" atualizados para "${selectedGroup.name}"!`
+          : `Permissões do usuário "${editingUser.full_name}" salvas com sucesso!`
+      );
       loadData();
       refreshUser();
       setShowPermissionsModal(false);
@@ -1269,8 +1424,8 @@ function CompanySettingsContent() {
             {canManageUsers && (
               <Button
                 size="sm"
-                onClick={() => setShowAddModal(true)}
-                disabled={limits.availableUsers <= 0}
+                onClick={handleOpenAddUserModal}
+                disabled={limits.availableUsers <= 0 || assignablePermissionGroups.length === 0}
                 className="bg-emerald-600 hover:bg-emerald-700 font-bold text-xs text-white gap-1.5 rounded-xl h-9 shadow-xs"
               >
                 <PlusCircle className="w-4 h-4" />
@@ -1299,6 +1454,7 @@ function CompanySettingsContent() {
                   const groupName = getGroupNameForUser(u);
                   const isOnline = Boolean(u.active_session_token);
                   const emailPerm = canManageUserEmail(currentUser, u, canManageUsers);
+                  const editPerm = canEditUserGroupAndPermissions(u);
                   const showEmailButton = canManageUsers && !(u.role === 'SUPER_ADMIN' && currentUser.role !== 'SUPER_ADMIN');
 
                   return (
@@ -1375,18 +1531,21 @@ function CompanySettingsContent() {
                       {canManageUsers && (
                         <td className="p-3.5 text-right">
                           <div className="flex items-center justify-end gap-1">
-                            {hasRbacModule && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleOpenPermissions(u)}
-                                className="h-7 text-[11px] px-2 rounded-lg gap-1 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
-                                title="Configurar Permissões Individuais"
-                              >
-                                <Shield className="w-3 h-3 text-purple-600" />
-                                <span>Permissões</span>
-                              </Button>
-                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={!editPerm.allowed}
+                              onClick={() => handleOpenPermissions(u)}
+                              className="h-7 text-[11px] px-2 rounded-lg gap-1 border-slate-200 dark:border-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                              title={
+                                editPerm.allowed
+                                  ? (hasRbacModule ? 'Alterar Grupo e Permissões' : 'Alterar Grupo do Usuário')
+                                  : editPerm.reason
+                              }
+                            >
+                              <Shield className="w-3 h-3 text-purple-600" />
+                              <span>{hasRbacModule ? 'Grupo / Permissões' : 'Grupo'}</span>
+                            </Button>
 
                             {showEmailButton && (
                               <Button
@@ -3756,7 +3915,7 @@ function CompanySettingsContent() {
                   <span className="text-red-500 font-bold ml-1">*</span>
                 </label>
                 <Select value={selectedGroupId} onChange={e => setSelectedGroupId(e.target.value)} className="text-xs rounded-xl">
-                  {permissionGroups.map(g => (
+                  {assignablePermissionGroups.map(g => (
                     <option key={g.id} value={g.id}>{g.name} ({g.default_role})</option>
                   ))}
                 </Select>
@@ -3925,17 +4084,29 @@ function CompanySettingsContent() {
         </div>
       )}
 
-      {/* MODAL: AJUSTAR PERMISSÕES INDIVIDUAIS DO USUÁRIO */}
-      {showPermissionsModal && editingUser && (
+      {/* MODAL: ALTERAR GRUPO E PERMISSÕES DO USUÁRIO */}
+      {showPermissionsModal && editingUser && (() => {
+        const availableEditGroups = getAvailableGroupsForUserEdit(editingUser);
+        const currentEditGroup = permissionGroups.find(g => g.id === editingUser.group_id);
+        const selectEditGroups =
+          currentEditGroup && !availableEditGroups.some(g => g.id === currentEditGroup.id)
+            ? [currentEditGroup, ...availableEditGroups]
+            : availableEditGroups;
+        const selectedEditGroup = permissionGroups.find(g => g.id === editUserGroupId);
+        const isGroupChanged = Boolean(selectedEditGroup && selectedEditGroup.id !== editingUser.group_id);
+
+        return (
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-full max-w-lg p-5 sm:p-6 shadow-2xl space-y-4 max-h-[92vh] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800 shrink-0">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Permissões de {editingUser.full_name}
+                  {hasRbacModule
+                    ? `Grupo e Permissões de ${editingUser.full_name}`
+                    : `Alterar Grupo de ${editingUser.full_name}`}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Grupo base: <strong>{getGroupNameForUser(editingUser)}</strong> ({editingUser.role})
+                  Grupo atual: <strong>{getGroupNameForUser(editingUser)}</strong> ({editingUser.role})
                 </p>
               </div>
               <Button size="sm" variant="ghost" onClick={() => setShowPermissionsModal(false)} className="h-8 w-8 p-0 text-slate-400">
@@ -3944,9 +4115,48 @@ function CompanySettingsContent() {
             </div>
 
             <div className="space-y-3 flex-1 overflow-y-auto pr-1">
-              <p className="text-xs text-slate-500">
-                Você pode conceder ou revogar permissões e ajustar o limite de desconto deste colaborador:
-              </p>
+              {/* Seleção do Grupo de Permissões */}
+              <div className="p-3 bg-indigo-50/70 dark:bg-indigo-950/30 rounded-xl border border-indigo-200 dark:border-indigo-800/70 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Shield className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>Grupo de Permissões</span>
+                  </label>
+                  {hasRbacModule && selectedEditGroup && (
+                    <button
+                      type="button"
+                      onClick={handleResetPermissionsToGroupDefault}
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Restaurar padrão do grupo
+                    </button>
+                  )}
+                </div>
+
+                <Select
+                  value={editUserGroupId}
+                  onChange={e => handleChangeEditingUserGroup(e.target.value)}
+                  className="h-9 text-xs font-semibold rounded-lg bg-white dark:bg-slate-900"
+                >
+                  {selectEditGroups.map(g => (
+                    <option key={g.id} value={g.id}>
+                      {g.name} ({g.default_role})
+                    </option>
+                  ))}
+                </Select>
+
+                {isGroupChanged && selectedEditGroup && (
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 rounded-lg px-2.5 py-1.5">
+                    {getGroupNameForUser(editingUser)} → {selectedEditGroup.name} (Função base: {selectedEditGroup.default_role})
+                  </div>
+                )}
+
+                {editingUser.id === currentUser.id && currentUser.role !== 'SUPER_ADMIN' && (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Por segurança, sua própria função base ({editingUser.role}) não pode ser alterada neste menu.
+                  </p>
+                )}
+              </div>
 
               {/* Card de Sessão Ativa do Usuário */}
               <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
@@ -3992,82 +4202,90 @@ function CompanySettingsContent() {
                 )}
               </div>
 
-              {/* Limite de Desconto Individual */}
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Limite Máximo de Desconto deste Usuário (%)
-                  </label>
-                  <span className="text-xs font-mono font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800">
-                    {userMaxDiscount}% Máx
-                  </span>
-                </div>
-                <p className="text-[10px] text-slate-400">
-                  Sobrescreve o limite do grupo apenas para este usuário específico na baixa de comandas.
-                </p>
-                <Input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={userMaxDiscount}
-                  onChange={e => setUserMaxDiscount(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
-                  className="h-8 text-xs font-bold rounded-lg"
-                  placeholder="Ex: 15"
-                />
-              </div>
+              {hasRbacModule && (
+                <>
+                  <p className="text-xs text-slate-500">
+                    Você pode conceder ou revogar permissões e ajustar o limite de desconto deste colaborador:
+                  </p>
 
-              {/* Timeout de Inatividade Individual */}
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <Timer className="w-3.5 h-3.5 text-blue-500" />
-                    <span>Auto-Logout por Inatividade deste Usuário</span>
-                  </label>
-                  <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-lg border border-blue-200 dark:border-blue-800">
-                    {userInactivityTimeout === 0 ? 'Desativado' : `${userInactivityTimeout} min`}
-                  </span>
-                </div>
-                <p className="text-[10px] text-slate-400">
-                  Desconecta a sessão deste colaborador após o período de inatividade configurado.
-                </p>
-                <select
-                  value={userInactivityTimeout}
-                  onChange={e => setUserInactivityTimeout(Number(e.target.value))}
-                  className="w-full h-8 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 text-slate-800 dark:text-slate-200"
-                >
-                  <option value={0}>0 — Desativado (Permanecer conectado)</option>
-                  <option value={5}>5 minutos de inatividade</option>
-                  <option value={10}>10 minutos de inatividade</option>
-                  <option value={15}>15 minutos de inatividade</option>
-                  <option value={30}>30 minutos de inatividade</option>
-                  <option value={60}>60 minutos (1 hora)</option>
-                  <option value={120}>120 minutos (2 horas)</option>
-                </select>
-              </div>
-
-              <div className="space-y-2">
-                {(['Balcão', 'Financeiro & Caixa', 'Oficina', 'Gestão'] as const).map(cat => (
-                  <div key={cat} className="space-y-1.5">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 pt-1">
-                      {cat}
-                    </div>
-                    {AVAILABLE_PERMISSIONS.filter(p => p.category === cat).map(p => (
-                      <label key={p.key} className="flex items-start gap-2.5 p-2 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-xs cursor-pointer hover:bg-slate-100 transition-colors">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(userPermissions[p.key])}
-                          onChange={() => togglePermission(p.key)}
-                          className="mt-0.5 w-3.5 h-3.5 text-emerald-600 rounded"
-                        />
-                        <div>
-                          <span className="font-bold text-slate-800 dark:text-slate-200">{p.label}</span>
-                          <p className="text-[10px] text-slate-400">{p.description}</p>
-                        </div>
+                  {/* Limite de Desconto Individual */}
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        Limite Máximo de Desconto deste Usuário (%)
                       </label>
+                      <span className="text-xs font-mono font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                        {userMaxDiscount}% Máx
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-400">
+                      Sobrescreve o limite do grupo apenas para este usuário específico na baixa de comandas.
+                    </p>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={userMaxDiscount}
+                      onChange={e => setUserMaxDiscount(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
+                      className="h-8 text-xs font-bold rounded-lg"
+                      placeholder="Ex: 15"
+                    />
+                  </div>
+
+                  {/* Timeout de Inatividade Individual */}
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                        <Timer className="w-3.5 h-3.5 text-blue-500" />
+                        <span>Auto-Logout por Inatividade deste Usuário</span>
+                      </label>
+                      <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-lg border border-blue-200 dark:border-blue-800">
+                        {userInactivityTimeout === 0 ? 'Desativado' : `${userInactivityTimeout} min`}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-400">
+                      Desconecta a sessão deste colaborador após o período de inatividade configurado.
+                    </p>
+                    <select
+                      value={userInactivityTimeout}
+                      onChange={e => setUserInactivityTimeout(Number(e.target.value))}
+                      className="w-full h-8 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 text-slate-800 dark:text-slate-200"
+                    >
+                      <option value={0}>0 — Desativado (Permanecer conectado)</option>
+                      <option value={5}>5 minutos de inatividade</option>
+                      <option value={10}>10 minutos de inatividade</option>
+                      <option value={15}>15 minutos de inatividade</option>
+                      <option value={30}>30 minutos de inatividade</option>
+                      <option value={60}>60 minutos (1 hora)</option>
+                      <option value={120}>120 minutos (2 horas)</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    {(['Balcão', 'Financeiro & Caixa', 'Oficina', 'Gestão'] as const).map(cat => (
+                      <div key={cat} className="space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 pt-1">
+                          {cat}
+                        </div>
+                        {AVAILABLE_PERMISSIONS.filter(p => p.category === cat).map(p => (
+                          <label key={p.key} className="flex items-start gap-2.5 p-2 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-xs cursor-pointer hover:bg-slate-100 transition-colors">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(userPermissions[p.key])}
+                              onChange={() => togglePermission(p.key)}
+                              className="mt-0.5 w-3.5 h-3.5 text-emerald-600 rounded"
+                            />
+                            <div>
+                              <span className="font-bold text-slate-800 dark:text-slate-200">{p.label}</span>
+                              <p className="text-[10px] text-slate-400">{p.description}</p>
+                            </div>
+                          </label>
+                        ))}
+                      </div>
                     ))}
                   </div>
-                ))}
-              </div>
+                </>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
@@ -4075,12 +4293,13 @@ function CompanySettingsContent() {
                 Cancelar
               </Button>
               <Button type="button" size="sm" onClick={handleSavePermissions} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs">
-                Salvar Permissões
+                Salvar Alterações
               </Button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: RESETAR SENHA DO USUÁRIO */}
       {userToResetPass && (
