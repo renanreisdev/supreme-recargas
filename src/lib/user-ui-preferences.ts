@@ -1,3 +1,8 @@
+import {
+  KanbanCardLayoutConfig,
+  normalizeKanbanCardLayout
+} from './kanban-card-layout';
+
 export type SidebarMode = 'EXPANDED' | 'COMPACT' | 'HIDDEN';
 
 export type ShortcutActionId =
@@ -146,6 +151,7 @@ export interface UserUiPreferences {
     dashboard?: TableColumnConfig;
   };
   dashboardWidgets?: DashboardWidgetsConfig;
+  kanbanCardLayout?: KanbanCardLayoutConfig;
 }
 
 export const DEFAULT_USER_UI_PREFS: UserUiPreferences = {
@@ -440,10 +446,16 @@ export function normalizeUserUiPreferences(raw?: unknown): UserUiPreferences {
     };
   }
 
+  let kanbanCardLayout: KanbanCardLayoutConfig | undefined;
+  if (obj.kanbanCardLayout && typeof obj.kanbanCardLayout === 'object') {
+    kanbanCardLayout = normalizeKanbanCardLayout(obj.kanbanCardLayout);
+  }
+
   return {
     sidebarMode,
     shortcuts,
     tableColumns,
-    ...(dashboardWidgets ? { dashboardWidgets } : {})
+    ...(dashboardWidgets ? { dashboardWidgets } : {}),
+    ...(kanbanCardLayout ? { kanbanCardLayout } : {})
   };
 }

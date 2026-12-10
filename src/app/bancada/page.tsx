@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { 
   Wrench, 
@@ -34,7 +34,8 @@ import {
   Volume2,
   VolumeX,
   Keyboard,
-  Bell
+  Bell,
+  LayoutGrid
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -64,6 +65,15 @@ import {
   matchesShortcutEvent
 } from '@/lib/user-ui-preferences';
 import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
+import {
+  isDefaultKanbanCardLayout,
+  normalizeKanbanCardLayout
+} from '@/lib/kanban-card-layout';
+import {
+  KANBAN_CARD_PADDING_CLASSES,
+  KanbanCardContent
+} from '@/components/bancada/KanbanCardContent';
+import { KanbanCardCustomizerModal } from '@/components/bancada/KanbanCardCustomizerModal';
 import {
   ServiceOrderItem,
   WorkflowState,
@@ -219,6 +229,7 @@ function TechnicianWorkbenchContent() {
 
   // Workflow / Columns Customization Modal State
   const [showWorkflowModal, setShowWorkflowModal] = useState(false);
+  const [showCardCustomizerModal, setShowCardCustomizerModal] = useState(false);
   const [showStateFormModal, setShowStateFormModal] = useState(false);
   const [editingStateId, setEditingStateId] = useState<string | null>(null);
   const [formStateName, setFormStateName] = useState('');
@@ -247,7 +258,7 @@ function TechnicianWorkbenchContent() {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const techFormRef = useRef<HTMLFormElement | null>(null);
   const statusSelectRef = useRef<HTMLSelectElement | null>(null);
-  const { uiPrefs } = useUserUiPreferences();
+  const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
 
   const canEditTech = hasPermission('update_tech_status') || hasPermission('technical_update') || currentUser?.role === 'ADMINISTRADOR';
   const canManageKanban = hasPermission('customize_kanban') || currentUser?.role === 'ADMINISTRADOR';
@@ -256,6 +267,16 @@ function TechnicianWorkbenchContent() {
   const canEditOtherTechOrder = hasPermission('edit_other_technician_orders') || currentUser?.role === 'ADMINISTRADOR';
   const canAdjustItemServices = hasPermission('adjust_item_services') || currentUser?.role === 'ADMINISTRADOR';
   const canChangeItemModel = hasPermission('change_item_model') || currentUser?.role === 'ADMINISTRADOR';
+  const canViewFinancials = hasPermission('view_financial_reports') || currentUser?.role === 'ADMINISTRADOR';
+
+  const cardLayout = useMemo(
+    () => normalizeKanbanCardLayout(uiPrefs.kanbanCardLayout),
+    [uiPrefs.kanbanCardLayout]
+  );
+  const hasCustomCardLayout = useMemo(
+    () => !isDefaultKanbanCardLayout(cardLayout),
+    [cardLayout]
+  );
 
   const resolveVerdictsForItem = (item: ServiceOrderItem | null, catList: ItemCategory[] = categories): TechnicalVerdictOption[] => {
     if (!item) return [];
@@ -292,6 +313,7 @@ function TechnicianWorkbenchContent() {
     lightboxPhotoUrl ||
     showStateFormModal ||
     showWorkflowModal ||
+    showCardCustomizerModal ||
     showAlertPopover ||
     selectedItem
   );
@@ -304,6 +326,8 @@ function TechnicianWorkbenchContent() {
       setShowStateFormModal(false);
     } else if (showWorkflowModal) {
       setShowWorkflowModal(false);
+    } else if (showCardCustomizerModal) {
+      setShowCardCustomizerModal(false);
     } else if (showAlertPopover) {
       setShowAlertPopover(false);
     } else if (selectedItem) {
@@ -1339,6 +1363,23 @@ function TechnicianWorkbenchContent() {
             )}
           </div>
 
+          <Button
+            type="button"
+            onClick={() => setShowCardCustomizerModal(true)}
+            variant="outline"
+            className="h-10 px-3 text-xs font-bold rounded-xl border-slate-300 dark:border-slate-700 gap-1.5 shrink-0 hover:border-emerald-500 relative"
+            title="Escolher e organizar os elementos exibidos nos cards do seu Kanban"
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Personalizar Card</span>
+            {hasCustomCardLayout && (
+              <span
+                className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                title="Você está usando uma visualização personalizada"
+              />
+            )}
+          </Button>
+
           {canManageKanban && (
             <Button
               onClick={() => setShowWorkflowModal(true)}
@@ -1413,14 +1454,8 @@ function TechnicianWorkbenchContent() {
                   </div>
                 ) : (
                   colItems.map(item => {
-                    const inW = item.custom_field_values?.input_weight_grams;
-                    const outW = item.custom_field_values?.output_weight_grams;
-                    const diffW = (outW !== undefined && inW !== undefined) ? (outW - inW).toFixed(1) : null;
                     const isBeingDragged = draggedItemId === item.id;
                     const isNewlyArrived = newlyArrivedOrderIds.has(item.service_order_id);
-                    const displayModelName = settings.item_description_display_mode === 'FULL'
-                      ? (item.model?.description || item.model?.name || 'Modelo não especificado')
-                      : (item.model?.name || 'Modelo não especificado');
 
                     return (
                       <div
@@ -1429,7 +1464,7 @@ function TechnicianWorkbenchContent() {
                         onDragStart={(e) => handleDragStart(e, item.id)}
                         onDragEnd={handleDragEnd}
                         onClick={() => handleOpenItem(item)}
-                        className={`bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-md hover:border-emerald-500/40 transition-all space-y-2.5 group select-none ${
+                        className={`bg-white dark:bg-slate-900 ${KANBAN_CARD_PADDING_CLASSES[cardLayout.density]} rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-md hover:border-emerald-500/40 transition-all group select-none ${
                           canEditTech ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
                         } ${
                           isBeingDragged ? 'opacity-40 scale-95 border-dashed border-emerald-500 ring-2 ring-emerald-500/30' : ''
@@ -1437,167 +1472,19 @@ function TechnicianWorkbenchContent() {
                           isNewlyArrived ? 'ring-2 ring-emerald-500 border-emerald-400 shadow-md shadow-emerald-500/15' : ''
                         }`}
                       >
-                        {/* OS Header & Identifier */}
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-1.5 overflow-hidden">
-                            {canEditTech && (
-                              <GripVertical className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-emerald-500 shrink-0 mt-0.5 transition-colors" />
-                            )}
-                            <div className="overflow-hidden">
-                              <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                                <span>OS #{item.order_number || '2026-000000'}</span>
-                                {isNewlyArrived && (
-                                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white font-sans text-[10px] font-bold">
-                                    Nova
-                                  </span>
-                                )}
-                              </span>
-                              <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 transition-colors truncate" title={displayModelName}>
-                                {displayModelName}
-                              </div>
-                            </div>
-                          </div>
-                          {item.internal_identifier && (
-                            <Badge
-                              title={`Número de Série / Identificador: ${item.internal_identifier}`}
-                              className="bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700 font-mono text-xs font-extrabold uppercase shrink-0 px-2 py-0.5"
-                            >
-                              #{item.internal_identifier}
-                            </Badge>
-                          )}
-                        </div>
-
-                        {/* Customer */}
-                        {item.customer_name && (
-                          <div className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                            <User className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                            <span className="truncate" title={item.customer_name}>{item.customer_name}</span>
-                          </div>
-                        )}
-
-                        {/* Services preview */}
-                        {item.services && item.services.length > 0 && (
-                          <div className="flex flex-wrap gap-1">
-                            {item.services.map((srv, sIdx) => (
-                              <span
-                                key={sIdx}
-                                className={cn(
-                                  'text-[9px] px-1.5 py-0.5 rounded font-medium',
-                                  srv.status === 'CANCELADO'
-                                    ? 'bg-slate-100/60 dark:bg-slate-900/60 text-slate-400 line-through'
-                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                )}
-                              >
-                                {srv.service_name || 'Serviço'}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Order notes preview on card */}
-                        {item.order_notes?.trim() && (
-                          <div
-                            title={item.order_notes.trim()}
-                            className="px-2 py-1 rounded-lg bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 text-[10px] text-amber-900 dark:text-amber-200 flex items-start gap-1 leading-snug"
-                          >
-                            <StickyNote className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
-                            <span className="line-clamp-2 break-words">{item.order_notes.trim()}</span>
-                          </div>
-                        )}
-
-                        {/* Weight info if refill */}
-                        {(inW !== undefined || outW !== undefined) && (
-                          <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between text-[10px] text-slate-500">
-                            <span className="flex items-center gap-1">
-                              <Scale className="w-3 h-3 text-amber-500" />
-                              Entrada: {inW !== undefined ? `${inW}g` : '--'}
-                            </span>
-                            {diffW !== null && (
-                              <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                                +{diffW}g líquido
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Quality Photo Review Badge */}
-                        {(() => {
-                          const qr: ItemQualityReview | undefined = item.custom_field_values?.quality_review || item.quality_review;
-                          const photoCount = qr?.photos?.length || 0;
-                          if (photoCount === 0 && !qr?.request_approval) return null;
-                          return (
-                            <div className="flex flex-wrap items-center gap-1 pt-1">
-                              {qr?.request_approval && qr.decision === 'APPROVED' && (
-                                <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                  <ThumbsUp className="w-2.5 h-2.5" />
-                                  Qualidade Aceita ({photoCount})
-                                </span>
-                              )}
-                              {qr?.request_approval && qr.decision === 'REJECTED' && (
-                                <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
-                                  <ThumbsDown className="w-2.5 h-2.5" />
-                                  Qualidade Recusada ({photoCount})
-                                </span>
-                              )}
-                              {qr?.request_approval && qr.decision === 'PENDING' && (
-                                <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                                  <Camera className="w-2.5 h-2.5" />
-                                  Aguard. Aceite ({photoCount} foto{photoCount === 1 ? '' : 's'})
-                                </span>
-                              )}
-                              {!qr?.request_approval && photoCount > 0 && (
-                                <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                  <Camera className="w-2.5 h-2.5" />
-                                  {photoCount} foto{photoCount === 1 ? '' : 's'}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                        {/* Technician Info / Claim Button */}
-                        {(() => {
-                          const resolvedTechName =
-                            item.assigned_technician_name ||
-                            (item.assigned_technician_id
-                              ? technicians.find(t => t.id === item.assigned_technician_id)?.full_name || 'Técnico atribuído'
-                              : '');
-
-                          return (
-                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between gap-1 text-[10px]">
-                              {resolvedTechName ? (
-                                <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-medium truncate" title={`Técnico Responsável: ${resolvedTechName}`}>
-                                  <span className="w-4 h-4 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-[9px] font-bold shrink-0">
-                                    {resolvedTechName.charAt(0).toUpperCase()}
-                                  </span>
-                                  <span className="truncate">{resolvedTechName}</span>
-                                  {item.assigned_technician_id !== currentUser.id && !canEditOtherTechOrder && (
-                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-normal shrink-0 flex items-center gap-0.5" title="Apenas visualização autorizada">
-                                      <Eye className="w-2.5 h-2.5" />
-                                      Leitura
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <div className="text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1">
-                                  <AlertCircle className="w-3 h-3 shrink-0" />
-                                  <span>Sem Técnico</span>
-                                </div>
-                              )}
-
-                              {(!item.assigned_technician_id || item.assigned_technician_id !== currentUser.id) && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleClaimItem(item, e)}
-                                  className="px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-800 transition-colors shrink-0"
-                                  title={!item.assigned_technician_id ? "Assumir este item para mim" : "Transferir responsabilidade para mim"}
-                                >
-                                  {!item.assigned_technician_id ? '+ Pegar p/ Mim' : 'Transferir'}
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })()}
+                        <KanbanCardContent
+                          item={item}
+                          layout={cardLayout}
+                          canEditTech={canEditTech}
+                          canViewFinancials={canViewFinancials}
+                          categories={categories}
+                          technicians={technicians}
+                          settings={settings}
+                          currentUserId={currentUser.id}
+                          canEditOtherTechOrder={canEditOtherTechOrder}
+                          isNewlyArrived={isNewlyArrived}
+                          onClaimItem={handleClaimItem}
+                        />
                       </div>
                     );
                   })
@@ -2394,6 +2281,26 @@ function TechnicianWorkbenchContent() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Card Visual Builder Modal (Per-User Layout Customization) */}
+      {showCardCustomizerModal && (
+        <KanbanCardCustomizerModal
+          isOpen={showCardCustomizerModal}
+          initialLayout={cardLayout}
+          canViewFinancials={canViewFinancials}
+          sampleItem={items[0]}
+          categories={categories}
+          technicians={technicians}
+          settings={settings}
+          currentUserId={currentUser.id}
+          onClose={() => setShowCardCustomizerModal(false)}
+          onSave={nextLayout => {
+            saveUiPrefs({ kanbanCardLayout: nextLayout });
+            setShowCardCustomizerModal(false);
+            toast.success('Visualização dos seus cards salva!');
+          }}
+        />
       )}
 
       {/* Lightbox Modal for Quality Photo Inspection */}

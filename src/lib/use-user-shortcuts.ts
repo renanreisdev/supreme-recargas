@@ -12,6 +12,7 @@ import {
   UserUiPreferences,
   matchesShortcutEvent
 } from '@/lib/user-ui-preferences';
+import type { KanbanCardLayoutConfig } from '@/lib/kanban-card-layout';
 
 export function useUserUiPreferences() {
   const { currentUser, currentCompany } = useAuth();
@@ -37,6 +38,7 @@ export function useUserUiPreferences() {
       shortcuts?: Partial<Record<ShortcutActionId, string>>;
       tableColumns?: { entradas?: TableColumnConfig; dashboard?: TableColumnConfig };
       dashboardWidgets?: Partial<DashboardWidgetsConfig>;
+      kanbanCardLayout?: KanbanCardLayoutConfig | null;
     }) => {
       if (!currentCompany?.id || !currentUser?.id) return DEFAULT_USER_UI_PREFS;
       const next = AppStore.saveUserUiPreferences(currentCompany.id, currentUser.id, patch);

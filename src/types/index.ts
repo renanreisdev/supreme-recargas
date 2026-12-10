@@ -612,6 +612,8 @@ export interface ServiceOrderItem {
   services?: ServiceOrderItemService[];
   order_number?: string;
   order_notes?: string;
+  order_expected_at?: string;
+  order_opened_at?: string;
   customer_name?: string;
   customer?: Customer;
 }

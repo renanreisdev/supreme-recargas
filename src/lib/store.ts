@@ -43,6 +43,7 @@ import {
   DashboardWidgetsConfig,
   normalizeUserUiPreferences
 } from '@/lib/user-ui-preferences';
+import type { KanbanCardLayoutConfig } from '@/lib/kanban-card-layout';
 import { normalizeSingleSpaceText } from '@/lib/utils';
 import { 
   Profile, 
@@ -7810,6 +7811,7 @@ export class AppStore {
       shortcuts?: Partial<Record<ShortcutActionId, string>>;
       tableColumns?: { entradas?: TableColumnConfig; dashboard?: TableColumnConfig };
       dashboardWidgets?: Partial<DashboardWidgetsConfig>;
+      kanbanCardLayout?: KanbanCardLayoutConfig | null;
     }
   ): UserUiPreferences {
     const current = this.getUserUiPreferences(tenantId, userId);
@@ -7823,6 +7825,12 @@ export class AppStore {
                 : current.dashboardWidgets?.monthlyRevenueGoal
           }
         : current.dashboardWidgets;
+    const mergedKanbanCardLayout =
+      patch.kanbanCardLayout === null
+        ? undefined
+        : patch.kanbanCardLayout !== undefined
+          ? patch.kanbanCardLayout
+          : current.kanbanCardLayout;
     const mergedRaw = {
       sidebarMode: patch.sidebarMode ?? current.sidebarMode,
       shortcuts: {
@@ -7833,7 +7841,8 @@ export class AppStore {
         ...current.tableColumns,
         ...(patch.tableColumns || {})
       },
-      ...(mergedDashboardWidgets ? { dashboardWidgets: mergedDashboardWidgets } : {})
+      ...(mergedDashboardWidgets ? { dashboardWidgets: mergedDashboardWidgets } : {}),
+      ...(mergedKanbanCardLayout ? { kanbanCardLayout: mergedKanbanCardLayout } : {})
     };
     const nextPrefs = normalizeUserUiPreferences(mergedRaw);
 
@@ -9488,6 +9497,8 @@ export class AppStore {
           services: resolvedServices,
           order_number: o.order_number,
           order_notes: o.notes,
+          order_expected_at: o.expected_at,
+          order_opened_at: o.opened_at,
           customer_name: o.customer?.name,
           customer: o.customer
         });
