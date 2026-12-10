@@ -144,7 +144,7 @@ export interface WarrantyReturnAlertItem {
   item: ServiceOrderItem;
   previousOrderNumber: string;
   daysSincePrevious: number;
-  matchReason: 'SERIAL' | 'CLIENTE_MODELO';
+  matchReason: 'SERIAL_E_MODELO';
 }
 
 export interface WarrantyReturnsSummary {
@@ -944,13 +944,20 @@ export function computeDashboardMetrics({
       percent: totalPeriodServiceCount > 0 ? Math.round((agg.count / totalPeriodServiceCount) * 100) : 0
     }));
 
-  // 12. Radar de Retornos / Garantia (<= 30 dias)
+  // 12. Radar de Retornos / Garantia (<= 30 dias): exige mesmo número de série E mesmo modelo
+  const normalizeItemSerial = (it: ServiceOrderItem): string => {
+    const raw = (it.internal_identifier || '').trim().toUpperCase();
+    return raw.length >= 3 && !GENERIC_SERIAL_PLACEHOLDERS.has(raw) ? raw : '';
+  };
+  const normalizeItemModelKey = (it: ServiceOrderItem): string =>
+    (it.model_id || it.model?.name || '').trim().toLowerCase();
+
   const historyRecords: Array<{
     order: ServiceOrder;
     item: ServiceOrderItem;
     openedMs: number;
     normSerial: string;
-    custModelKey: string;
+    normModelKey: string;
   }> = [];
 
   const allItemsUnique = new Map<string, ServiceOrderItem>();
@@ -968,12 +975,10 @@ export function computeDashboardMetrics({
     if (!ord || (ord.status || '').trim().toUpperCase() === 'CANCELADA') continue;
     const openedMs = new Date(ord.opened_at || ord.created_at).getTime();
     if (!Number.isFinite(openedMs)) continue;
-    const rawSerial = (it.internal_identifier || '').trim().toUpperCase();
-    const normSerial =
-      rawSerial.length >= 3 && !GENERIC_SERIAL_PLACEHOLDERS.has(rawSerial) ? rawSerial : '';
-    const custModelKey =
-      ord.customer_id && it.model_id ? `${ord.customer_id}::${it.model_id}` : '';
-    historyRecords.push({ order: ord, item: it, openedMs, normSerial, custModelKey });
+    const normSerial = normalizeItemSerial(it);
+    const normModelKey = normalizeItemModelKey(it);
+    if (!normSerial || !normModelKey) continue;
+    historyRecords.push({ order: ord, item: it, openedMs, normSerial, normModelKey });
   }
 
   const returnAlertsByItemId = new Map<string, WarrantyReturnAlertItem>();
@@ -983,13 +988,10 @@ export function computeDashboardMetrics({
     const currentOpenedMs = new Date(currentOrder.opened_at || currentOrder.created_at).getTime();
     if (!Number.isFinite(currentOpenedMs)) continue;
 
-    const rawSerial = (it.internal_identifier || '').trim().toUpperCase();
-    const normSerial =
-      rawSerial.length >= 3 && !GENERIC_SERIAL_PLACEHOLDERS.has(rawSerial) ? rawSerial : '';
-    const custModelKey =
-      currentOrder.customer_id && it.model_id ? `${currentOrder.customer_id}::${it.model_id}` : '';
+    const normSerial = normalizeItemSerial(it);
+    const normModelKey = normalizeItemModelKey(it);
 
-    if (!normSerial && !custModelKey) continue;
+    if (!normSerial || !normModelKey) continue;
 
     let bestMatch: WarrantyReturnAlertItem | null = null;
     for (const prev of historyRecords) {
@@ -998,15 +1000,7 @@ export function computeDashboardMetrics({
       const daysDiff = Math.floor((currentOpenedMs - prev.openedMs) / 86400000);
       if (daysDiff <= 0 || daysDiff > 30) continue;
 
-      const serialMatch = Boolean(normSerial && prev.normSerial && prev.normSerial === normSerial);
-      const prevSt = (prev.order.status || '').trim().toUpperCase();
-      const custModelMatch = Boolean(
-        !serialMatch &&
-          custModelKey &&
-          prev.custModelKey === custModelKey &&
-          (prevSt === 'ENTREGUE' || prevSt === 'PRONTA')
-      );
-      if (!serialMatch && !custModelMatch) continue;
+      if (prev.normSerial !== normSerial || prev.normModelKey !== normModelKey) continue;
 
       if (!bestMatch || daysDiff < bestMatch.daysSincePrevious) {
         bestMatch = {
@@ -1014,7 +1008,7 @@ export function computeDashboardMetrics({
           item: it,
           previousOrderNumber: prev.order.order_number,
           daysSincePrevious: daysDiff,
-          matchReason: serialMatch ? 'SERIAL' : 'CLIENTE_MODELO'
+          matchReason: 'SERIAL_E_MODELO'
         };
       }
     }

@@ -635,11 +635,11 @@ describe('Dashboard Executivo & Radar Operacional', () => {
       expect(ex.topServices[0].name).toBe('Recarga Padrão');
       expect(ex.topServices[0].count).toBe(2);
 
-      // Radar de Retornos (apenas it-return-today com HP-SER-999 em 10d, ignorando S/N)
+      // Radar de Retornos (apenas it-return-today com HP-SER-999 + mod-hp664 em 10d, ignorando S/N)
       expect(ex.warrantyReturns.totalReturnsInPeriod).toBe(1);
       expect(ex.warrantyReturns.items[0].previousOrderNumber).toBe('2026-000002');
       expect(ex.warrantyReturns.items[0].daysSincePrevious).toBe(10);
-      expect(ex.warrantyReturns.items[0].matchReason).toBe('SERIAL');
+      expect(ex.warrantyReturns.items[0].matchReason).toBe('SERIAL_E_MODELO');
 
       // Resumo WhatsApp + persistência de preferências de widgets
       const wa = buildDashboardWhatsAppSummary({
@@ -661,6 +661,70 @@ describe('Dashboard Executivo & Radar Operacional', () => {
         hidden: ['warranty_returns'],
         monthlyRevenueGoal: 25000
       });
+    });
+
+    it('não sinaliza retorno quando serial é igual mas modelo é diferente, ou quando cliente+modelo repete com serial diferente', () => {
+      const now = new Date('2026-12-10T14:00:00-03:00');
+      const orders: ServiceOrder[] = [
+        makeOrder({
+          id: 'ord-antiga',
+          order_number: '2026-000001',
+          customer_id: 'cust-1',
+          status: 'ENTREGUE',
+          opened_at: '2026-12-01T10:00:00-03:00',
+          delivered_at: '2026-12-01T15:00:00-03:00'
+        }),
+        makeOrder({
+          id: 'ord-atual',
+          order_number: '2026-000015',
+          customer_id: 'cust-1',
+          status: 'EM_ANDAMENTO',
+          opened_at: '2026-12-10T10:00:00-03:00'
+        })
+      ];
+
+      const items: ServiceOrderItem[] = [
+        makeItem({
+          id: 'it-prev-1',
+          service_order_id: 'ord-antiga',
+          order_number: '2026-000001',
+          model_id: 'mod-hp664-black',
+          internal_identifier: 'ABC-1234',
+          status: 'FINALIZADO'
+        }),
+        // Mesmo serial ABC-1234, porém modelo diferente (HP 664 Color) -> NÃO é retorno
+        makeItem({
+          id: 'it-diff-model',
+          service_order_id: 'ord-atual',
+          order_number: '2026-000015',
+          model_id: 'mod-hp664-color',
+          internal_identifier: 'ABC-1234',
+          status: 'RECEBIDO'
+        }),
+        // Mesmo cliente e mesmo modelo (HP 664 Black), porém serial diferente (XYZ-9999) -> NÃO é retorno
+        makeItem({
+          id: 'it-diff-serial',
+          service_order_id: 'ord-atual',
+          order_number: '2026-000015',
+          model_id: 'mod-hp664-black',
+          internal_identifier: 'XYZ-9999',
+          status: 'RECEBIDO'
+        })
+      ];
+
+      const metrics = computeDashboardMetrics({
+        orders,
+        items,
+        workflowStates: WORKFLOW_STATES,
+        startDate: '2026-12-10',
+        endDate: '2026-12-10',
+        isItemCompleted: (s) => s === 'FINALIZADO',
+        isItemCancelled: (s) => s === 'CANCELADA',
+        now
+      });
+
+      expect(metrics.executive.warrantyReturns.totalReturnsInPeriod).toBe(0);
+      expect(metrics.executive.warrantyReturns.items).toEqual([]);
     });
 
     it('retorna deltas nulos quando período é TODOS', () => {

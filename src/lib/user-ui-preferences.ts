@@ -130,7 +130,7 @@ export const DASHBOARD_WIDGET_DEFINITIONS: Array<{
   {
     id: 'warranty_returns',
     label: 'Radar de Retornos / Garantia (30d)',
-    description: 'Alertas de mesmo serial ou cliente+modelo retornando em menos de 30 dias.'
+    description: 'Alertas de itens com o mesmo número de série e modelo retornando em até 30 dias.'
   }
 ];
 

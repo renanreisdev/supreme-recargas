@@ -795,7 +795,7 @@ export function ExecutiveDashboardSection({
                   Radar de Retorno / Garantia (até 30 dias)
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Detecta equipamentos com mesmo serial ou mesmo cliente+modelo retornando em menos de 30 dias.
+                  Detecta itens com o mesmo número de série e o mesmo modelo retornando em até 30 dias.
                 </p>
               </div>
             </div>
@@ -835,7 +835,7 @@ export function ExecutiveDashboardSection({
                         {alert.order.customer?.name || 'Cliente'}
                       </span>
                       <Badge variant="outline" className="text-[10px]">
-                        {alert.matchReason === 'SERIAL' ? 'Mesmo Serial' : 'Cliente + Modelo'}
+                        Mesmo Serial + Modelo
                       </Badge>
                     </div>
                     <div className="text-[11px] text-slate-500 truncate">
