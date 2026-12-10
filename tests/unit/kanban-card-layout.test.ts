@@ -7,6 +7,7 @@ import {
   formatElapsedCompact,
   getExpectedDeadlineState,
   getHiddenElements,
+  getKanbanElementFlexStyle,
   getVisibleElementIds,
   isDefaultKanbanCardLayout,
   moveElementInLayout,
@@ -193,5 +194,50 @@ describe('Kanban Card Layout Builder & Per-User Persistence', () => {
 
     const renormalized = normalizeUserUiPreferences(prefsB);
     expect(renormalized.kanbanCardLayout?.rows[0].items[0].id).toBe('internal_identifier');
+  });
+
+  it('normalizes and updates align and proportional width with automatic 2-item row balancing', () => {
+    const normalized = normalizeKanbanCardLayout({
+      density: 'normal',
+      rows: [
+        {
+          id: 'r1',
+          items: [
+            { id: 'order_number', size: 'sm', bold: true, align: 'center', width: 75 },
+            { id: 'internal_identifier', size: 'sm', bold: true, align: 'invalid_align' as any, width: 99 as any }
+          ]
+        }
+      ]
+    });
+
+    expect(normalized.rows[0].items[0].align).toBe('center');
+    expect(normalized.rows[0].items[0].width).toBe(75);
+    expect(normalized.rows[0].items[1].align).toBe('left');
+    expect(normalized.rows[0].items[1].width).toBe('auto');
+
+    // Selecting 66% on one item of a 2-item row auto-balances sibling to 33%
+    let updated = updateElementStyleInLayout(DEFAULT_KANBAN_CARD_LAYOUT, 'order_number', {
+      align: 'center',
+      width: 66
+    });
+    expect(findElementPosition(updated, 'order_number')?.config.align).toBe('center');
+    expect(findElementPosition(updated, 'order_number')?.config.width).toBe(66);
+    expect(findElementPosition(updated, 'internal_identifier')?.config.width).toBe(33);
+    expect(isDefaultKanbanCardLayout(updated)).toBe(false);
+
+    // Changing only align on a default item also differs from default
+    const alignOnly = updateElementStyleInLayout(DEFAULT_KANBAN_CARD_LAYOUT, 'model_name', {
+      align: 'right'
+    });
+    expect(isDefaultKanbanCardLayout(alignOnly)).toBe(false);
+
+    // Flex styles helper
+    expect(getKanbanElementFlexStyle({ width: 75 }, 1)).toEqual({ flex: '1 1 100%' });
+    expect(getKanbanElementFlexStyle({ width: 'auto' }, 2)).toEqual({ flex: '0 1 auto' });
+    expect(getKanbanElementFlexStyle({ width: 75 }, 2)).toEqual({ flex: '75 1 0%' });
+
+    // Switching back to auto preserves sibling until changed
+    updated = updateElementStyleInLayout(updated, 'order_number', { width: 'auto' });
+    expect(findElementPosition(updated, 'order_number')?.config.width).toBe('auto');
   });
 });

@@ -2,6 +2,9 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowDown,
   ArrowUp,
   Bold,
@@ -21,8 +24,10 @@ import { cn } from '@/lib/utils';
 import {
   DEFAULT_KANBAN_CARD_LAYOUT,
   KANBAN_CARD_DENSITY_OPTIONS,
+  KANBAN_CARD_ELEMENT_ALIGN_OPTIONS,
   KANBAN_CARD_ELEMENT_MAP,
   KANBAN_CARD_ELEMENT_SIZE_OPTIONS,
+  KANBAN_CARD_ELEMENT_WIDTH_OPTIONS,
   KANBAN_CARD_PRESETS,
   KanbanCardDropTarget,
   KanbanCardElementId,
@@ -521,6 +526,102 @@ export function KanbanCardCustomizerModal({
                         </button>
                       </div>
                     </div>
+                  </div>
+
+                  {/* Alignment selector */}
+                  <div className="space-y-1.5 pt-1">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
+                      Alinhamento do Conteúdo
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {KANBAN_CARD_ELEMENT_ALIGN_OPTIONS.map(opt => {
+                        const activeAlign = selectedPos.config.align || 'left';
+                        const isActive = activeAlign === opt.value;
+                        const IconComp =
+                          opt.value === 'center'
+                            ? AlignCenter
+                            : opt.value === 'right'
+                              ? AlignRight
+                              : AlignLeft;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() =>
+                              setDraft(prev =>
+                                updateElementStyleInLayout(prev, selectedPos.config.id, {
+                                  align: opt.value
+                                })
+                              )
+                            }
+                            className={cn(
+                              'py-1.5 px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all',
+                              isActive
+                                ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
+                            )}
+                          >
+                            <IconComp className="w-3.5 h-3.5" />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Row width / proportion selector */}
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        Largura na Linha
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {currentRowLength === 1 ? '100% (linha inteira)' : 'Proporção lado a lado'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-6 gap-1">
+                      {KANBAN_CARD_ELEMENT_WIDTH_OPTIONS.map(opt => {
+                        const activeWidth = selectedPos.config.width ?? 'auto';
+                        const isActive = activeWidth === opt.value;
+                        const disabled = currentRowLength <= 1;
+                        return (
+                          <button
+                            key={String(opt.value)}
+                            type="button"
+                            disabled={disabled}
+                            title={
+                              disabled
+                                ? 'Agrupe 2 ou 3 blocos na mesma linha para dividir a largura'
+                                : opt.hint
+                            }
+                            onClick={() =>
+                              setDraft(prev =>
+                                updateElementStyleInLayout(prev, selectedPos.config.id, {
+                                  width: opt.value
+                                })
+                              )
+                            }
+                            className={cn(
+                              'py-1.5 px-1 rounded-xl border text-[11px] font-extrabold transition-all',
+                              disabled
+                                ? 'opacity-40 cursor-not-allowed bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-400'
+                                : isActive
+                                  ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] text-slate-400 leading-tight">
+                      {currentRowLength <= 1
+                        ? 'Agrupe 2 ou 3 blocos na mesma linha para dividir a largura.'
+                        : currentRowLength === 2
+                          ? 'Em linhas com 2 blocos, escolher uma porcentagem ajusta o bloco ao lado automaticamente.'
+                          : 'Em linhas com 3 blocos, cada bloco usa o peso escolhido.'}
+                    </p>
                   </div>
                 </div>
               ) : (

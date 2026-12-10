@@ -17,12 +17,18 @@ export type KanbanCardElementId =
 
 export type KanbanCardElementSize = 'sm' | 'md' | 'lg' | 'xl';
 
+export type KanbanCardElementAlign = 'left' | 'center' | 'right';
+
+export type KanbanCardElementWidth = 'auto' | 25 | 33 | 50 | 66 | 75;
+
 export type KanbanCardDensity = 'compact' | 'normal' | 'spacious';
 
 export interface KanbanCardElementConfig {
   id: KanbanCardElementId;
   size: KanbanCardElementSize;
   bold?: boolean;
+  align?: KanbanCardElementAlign;
+  width?: KanbanCardElementWidth;
 }
 
 export interface KanbanCardLayoutRow {
@@ -66,6 +72,28 @@ export const KANBAN_CARD_DENSITY_OPTIONS: Array<{
   { value: 'compact', label: 'Compacto' },
   { value: 'normal', label: 'Normal' },
   { value: 'spacious', label: 'Amplo' }
+];
+
+export const KANBAN_CARD_ELEMENT_ALIGN_OPTIONS: Array<{
+  value: KanbanCardElementAlign;
+  label: string;
+}> = [
+  { value: 'left', label: 'Esquerda' },
+  { value: 'center', label: 'Centro' },
+  { value: 'right', label: 'Direita' }
+];
+
+export const KANBAN_CARD_ELEMENT_WIDTH_OPTIONS: Array<{
+  value: KanbanCardElementWidth;
+  label: string;
+  hint: string;
+}> = [
+  { value: 'auto', label: 'Auto', hint: 'Largura automática pelo conteúdo' },
+  { value: 25, label: '25%', hint: '1/4 da linha' },
+  { value: 33, label: '33%', hint: '1/3 da linha' },
+  { value: 50, label: '50%', hint: 'Metade da linha' },
+  { value: 66, label: '66%', hint: '2/3 da linha' },
+  { value: 75, label: '75%', hint: '3/4 da linha' }
 ];
 
 export const KANBAN_CARD_ELEMENT_CATALOG: KanbanCardElementMeta[] = [
@@ -233,6 +261,8 @@ const VALID_ELEMENT_IDS = new Set<KanbanCardElementId>(
 );
 
 const VALID_SIZES = new Set<KanbanCardElementSize>(['sm', 'md', 'lg', 'xl']);
+const VALID_ALIGNS = new Set<KanbanCardElementAlign>(['left', 'center', 'right']);
+const VALID_WIDTHS = new Set<KanbanCardElementWidth>(['auto', 25, 33, 50, 66, 75]);
 const VALID_DENSITIES = new Set<KanbanCardDensity>(['compact', 'normal', 'spacious']);
 const MAX_ITEMS_PER_ROW = 3;
 
@@ -243,17 +273,17 @@ export const DEFAULT_KANBAN_CARD_LAYOUT: KanbanCardLayoutConfig = {
     {
       id: 'row-1',
       items: [
-        { id: 'order_number', size: 'sm', bold: true },
-        { id: 'internal_identifier', size: 'sm', bold: true }
+        { id: 'order_number', size: 'sm', bold: true, align: 'left', width: 'auto' },
+        { id: 'internal_identifier', size: 'sm', bold: true, align: 'right', width: 'auto' }
       ]
     },
-    { id: 'row-2', items: [{ id: 'model_name', size: 'md', bold: true }] },
-    { id: 'row-3', items: [{ id: 'customer_name', size: 'sm', bold: true }] },
-    { id: 'row-4', items: [{ id: 'services', size: 'sm', bold: false }] },
-    { id: 'row-5', items: [{ id: 'order_notes', size: 'sm', bold: false }] },
-    { id: 'row-6', items: [{ id: 'weights', size: 'sm', bold: false }] },
-    { id: 'row-7', items: [{ id: 'quality_review', size: 'sm', bold: false }] },
-    { id: 'row-8', items: [{ id: 'technician', size: 'sm', bold: false }] }
+    { id: 'row-2', items: [{ id: 'model_name', size: 'md', bold: true, align: 'left', width: 'auto' }] },
+    { id: 'row-3', items: [{ id: 'customer_name', size: 'sm', bold: true, align: 'left', width: 'auto' }] },
+    { id: 'row-4', items: [{ id: 'services', size: 'sm', bold: false, align: 'left', width: 'auto' }] },
+    { id: 'row-5', items: [{ id: 'order_notes', size: 'sm', bold: false, align: 'left', width: 'auto' }] },
+    { id: 'row-6', items: [{ id: 'weights', size: 'sm', bold: false, align: 'left', width: 'auto' }] },
+    { id: 'row-7', items: [{ id: 'quality_review', size: 'sm', bold: false, align: 'left', width: 'auto' }] },
+    { id: 'row-8', items: [{ id: 'technician', size: 'sm', bold: false, align: 'left', width: 'auto' }] }
   ]
 };
 
@@ -389,7 +419,9 @@ export function cloneKanbanCardLayout(layout: KanbanCardLayoutConfig): KanbanCar
       items: r.items.map(it => ({
         id: it.id,
         size: it.size,
-        bold: Boolean(it.bold)
+        bold: Boolean(it.bold),
+        align: it.align && VALID_ALIGNS.has(it.align) ? it.align : 'left',
+        width: it.width !== undefined && VALID_WIDTHS.has(it.width) ? it.width : 'auto'
       }))
     }))
   };
@@ -429,14 +461,28 @@ export function normalizeKanbanCardLayout(raw?: unknown): KanbanCardLayoutConfig
         ? (rawSize as KanbanCardElementSize)
         : meta.defaultSize;
       const bold = typeof itemObj.bold === 'boolean' ? itemObj.bold : meta.defaultBold;
+      const rawAlign = typeof itemObj.align === 'string' ? itemObj.align : 'left';
+      const align: KanbanCardElementAlign = VALID_ALIGNS.has(rawAlign as KanbanCardElementAlign)
+        ? (rawAlign as KanbanCardElementAlign)
+        : 'left';
+      const rawWidth = itemObj.width === 'auto'
+        ? 'auto'
+        : typeof itemObj.width === 'number'
+          ? itemObj.width
+          : typeof itemObj.width === 'string' && itemObj.width.trim() !== ''
+            ? Number(itemObj.width)
+            : 'auto';
+      const width: KanbanCardElementWidth = VALID_WIDTHS.has(rawWidth as KanbanCardElementWidth)
+        ? (rawWidth as KanbanCardElementWidth)
+        : 'auto';
 
       seen.add(id);
       if (rowItems.length < MAX_ITEMS_PER_ROW) {
-        rowItems.push({ id, size, bold });
+        rowItems.push({ id, size, bold, align, width });
       } else {
         // Overflow from malformed >3 row is placed on its own row cleanly
         normalizedRows.push({ id: `row-${normalizedRows.length + 1}`, items: rowItems.splice(0) });
-        rowItems.push({ id, size, bold });
+        rowItems.push({ id, size, bold, align, width });
       }
     }
 
@@ -476,7 +522,9 @@ export function isDefaultKanbanCardLayout(layout: KanbanCardLayoutConfig): boole
       if (
         itemA.id !== itemB.id ||
         itemA.size !== itemB.size ||
-        Boolean(itemA.bold) !== Boolean(itemB.bold)
+        Boolean(itemA.bold) !== Boolean(itemB.bold) ||
+        (itemA.align || 'left') !== (itemB.align || 'left') ||
+        (itemA.width ?? 'auto') !== (itemB.width ?? 'auto')
       ) {
         return false;
       }
@@ -542,7 +590,7 @@ export function moveElementInLayout(
   const meta = KANBAN_CARD_ELEMENT_MAP[sourceId];
   const elementConfig: KanbanCardElementConfig = existingPos
     ? { ...existingPos.config }
-    : { id: sourceId, size: meta.defaultSize, bold: meta.defaultBold };
+    : { id: sourceId, size: meta.defaultSize, bold: meta.defaultBold, align: 'left', width: 'auto' };
 
   let targetRowIndex = target.rowIndex;
 
@@ -742,22 +790,62 @@ export function setElementRowMode(
   };
 }
 
+const PAIR_WIDTH_COMPLEMENTS: Record<25 | 33 | 50 | 66 | 75, 25 | 33 | 50 | 66 | 75> = {
+  25: 75,
+  33: 66,
+  50: 50,
+  66: 33,
+  75: 25
+};
+
 export function updateElementStyleInLayout(
   layout: KanbanCardLayoutConfig,
   elementId: KanbanCardElementId,
-  patch: { size?: KanbanCardElementSize; bold?: boolean }
+  patch: {
+    size?: KanbanCardElementSize;
+    bold?: boolean;
+    align?: KanbanCardElementAlign;
+    width?: KanbanCardElementWidth;
+  }
 ): KanbanCardLayoutConfig {
   const next = cloneKanbanCardLayout(layout);
   const pos = findElementPosition(next, elementId);
   if (!pos) return layout;
 
+  const row = next.rows[pos.rowIndex];
+  const targetItem = row.items[pos.itemIndex];
+
   if (patch.size && VALID_SIZES.has(patch.size)) {
-    next.rows[pos.rowIndex].items[pos.itemIndex].size = patch.size;
+    targetItem.size = patch.size;
   }
   if (typeof patch.bold === 'boolean') {
-    next.rows[pos.rowIndex].items[pos.itemIndex].bold = patch.bold;
+    targetItem.bold = patch.bold;
+  }
+  if (patch.align && VALID_ALIGNS.has(patch.align)) {
+    targetItem.align = patch.align;
+  }
+  if (patch.width !== undefined && VALID_WIDTHS.has(patch.width)) {
+    targetItem.width = patch.width;
+    // When row has 2 items and user picks an explicit percentage, balance sibling automatically to sum 100%
+    if (typeof patch.width === 'number' && row.items.length === 2) {
+      const siblingIdx = pos.itemIndex === 0 ? 1 : 0;
+      row.items[siblingIdx].width = PAIR_WIDTH_COMPLEMENTS[patch.width];
+    }
   }
   return next;
+}
+
+export function getKanbanElementFlexStyle(
+  cfg: Pick<KanbanCardElementConfig, 'width'>,
+  rowItemCount: number
+): { flex: string } {
+  if (rowItemCount <= 1) {
+    return { flex: '1 1 100%' };
+  }
+  if (typeof cfg.width === 'number' && cfg.width > 0) {
+    return { flex: `${cfg.width} 1 0%` };
+  }
+  return { flex: '0 1 auto' };
 }
 
 export function setLayoutDensity(

@@ -25,12 +25,14 @@ import {
   KANBAN_CARD_ELEMENT_MAP,
   KanbanCardDensity,
   KanbanCardDropTarget,
+  KanbanCardElementAlign,
   KanbanCardElementConfig,
   KanbanCardElementId,
   KanbanCardElementSize,
   KanbanCardLayoutConfig,
   formatElapsedCompact,
-  getExpectedDeadlineState
+  getExpectedDeadlineState,
+  getKanbanElementFlexStyle
 } from '@/lib/kanban-card-layout';
 import type {
   CompanySettings,
@@ -86,6 +88,18 @@ const ICON_SIZE_CLASSES: Record<KanbanCardElementSize, string> = {
   md: 'w-3.5 h-3.5',
   lg: 'w-4 h-4',
   xl: 'w-4 h-4'
+};
+
+const ALIGN_WRAPPER_CLASSES: Record<KanbanCardElementAlign, string> = {
+  left: 'justify-start text-left',
+  center: 'justify-center text-center',
+  right: 'justify-end text-right'
+};
+
+const ALIGN_FLEX_JUSTIFY_CLASSES: Record<KanbanCardElementAlign, string> = {
+  left: 'justify-start',
+  center: 'justify-center',
+  right: 'justify-end'
 };
 
 interface KanbanCardContentProps {
@@ -168,6 +182,8 @@ export function KanbanCardContent({
     isFirstRowFirstItem: boolean
   ): React.ReactNode => {
     const { id, size, bold } = cfg;
+    const align: KanbanCardElementAlign = cfg.align || 'left';
+    const alignJustify = ALIGN_FLEX_JUSTIFY_CLASSES[align];
     const weightClass = bold ? 'font-extrabold' : 'font-medium';
     const textCls = TEXT_SIZE_CLASSES[size];
     const badgeCls = BADGE_SIZE_CLASSES[size];
@@ -177,7 +193,7 @@ export function KanbanCardContent({
     switch (id) {
       case 'order_number': {
         return (
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className={cn('flex items-center gap-1.5 min-w-0 w-full', alignJustify)}>
             {!interactivePreview && canEditTech && isFirstRowFirstItem && (
               <GripVertical className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-emerald-500 shrink-0 transition-colors" />
             )}
@@ -188,9 +204,9 @@ export function KanbanCardContent({
                 bold ? 'font-bold' : 'font-medium'
               )}
             >
-              <span>OS #{item.order_number || '2026-000000'}</span>
+              <span className="truncate">OS #{item.order_number || '2026-000000'}</span>
               {isNewlyArrived && (
-                <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white font-sans text-[10px] font-bold">
+                <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white font-sans text-[10px] font-bold shrink-0">
                   Nova
                 </span>
               )}
@@ -206,7 +222,7 @@ export function KanbanCardContent({
           <Badge
             title={`Número de Série / Identificador: ${serialValue}`}
             className={cn(
-              'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700 font-mono uppercase shrink-0',
+              'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700 font-mono uppercase shrink-0 max-w-full truncate',
               badgeCls,
               bold ? 'font-extrabold' : 'font-semibold'
             )}
@@ -220,7 +236,8 @@ export function KanbanCardContent({
         return (
           <div
             className={cn(
-              'text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 transition-colors truncate flex items-center gap-1.5 min-w-0',
+              'text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 transition-colors truncate flex items-center gap-1.5 min-w-0 w-full',
+              alignJustify,
               MODEL_SIZE_CLASSES[size],
               bold ? 'font-extrabold' : 'font-semibold'
             )}
@@ -240,7 +257,8 @@ export function KanbanCardContent({
         return (
           <div
             className={cn(
-              'text-slate-700 dark:text-slate-200 flex items-center gap-1.5 min-w-0',
+              'text-slate-700 dark:text-slate-200 flex items-center gap-1.5 min-w-0 w-full',
+              alignJustify,
               textCls,
               bold ? 'font-bold' : 'font-medium'
             )}
@@ -262,7 +280,7 @@ export function KanbanCardContent({
               : [];
         if (services.length === 0) return null;
         return (
-          <div className="flex flex-wrap gap-1">
+          <div className={cn('flex flex-wrap gap-1 w-full', alignJustify)}>
             {services.map((srv, sIdx) => (
               <span
                 key={sIdx}
@@ -292,6 +310,8 @@ export function KanbanCardContent({
             title={notes}
             className={cn(
               'px-2 py-1 rounded-lg bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 text-amber-900 dark:text-amber-200 flex items-start gap-1 leading-snug w-full min-w-0',
+              align === 'center' && 'justify-center text-center',
+              align === 'right' && 'justify-end text-right',
               size === 'sm' ? 'text-[10px]' : textCls,
               bold ? 'font-semibold' : 'font-normal'
             )}
@@ -332,7 +352,7 @@ export function KanbanCardContent({
         const hasRealQuality = photoCount > 0 || Boolean(qr?.request_approval);
         if (!hasRealQuality && !interactivePreview) return null;
         return (
-          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+          <div className={cn('flex flex-wrap items-center gap-1 pt-0.5 w-full', alignJustify)}>
             {qr?.request_approval && qr.decision === 'APPROVED' && (
               <span
                 className={cn(
@@ -472,14 +492,15 @@ export function KanbanCardContent({
         return (
           <span
             className={cn(
-              'inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 shrink-0',
+              'inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 truncate max-w-full',
+              alignJustify,
               textCls,
               weightClass
             )}
             title="Tempo decorrido desde a entrada na bancada"
           >
             <Clock className={cn('text-slate-400 shrink-0', iconCls)} />
-            <span>{label}</span>
+            <span className="truncate">{label}</span>
           </span>
         );
       }
@@ -527,7 +548,8 @@ export function KanbanCardContent({
         return (
           <span
             className={cn(
-              'inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 truncate',
+              'inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 truncate max-w-full',
+              alignJustify,
               textCls,
               weightClass
             )}
@@ -660,35 +682,63 @@ export function KanbanCardContent({
           if (renderedItems.length === 0) return null;
 
           if (renderedItems.length === 1) {
+            const singleAlign = renderedItems[0].cfg.align || 'left';
             return (
-              <div key={row.id} className="min-w-0">
+              <div
+                key={row.id}
+                className={cn('min-w-0 w-full flex items-center', ALIGN_WRAPPER_CLASSES[singleAlign])}
+              >
                 {renderedItems[0].node}
               </div>
             );
           }
 
+          const allAutoWidth = renderedItems.every(
+            ({ cfg }) => cfg.width === undefined || cfg.width === 'auto'
+          );
+
           return (
             <div
               key={row.id}
-              className="flex items-center justify-between gap-2 min-w-0 flex-wrap"
+              className={cn(
+                'flex items-center gap-2 min-w-0',
+                allAutoWidth ? 'justify-between flex-wrap' : 'justify-start'
+              )}
             >
-              {renderedItems.map(({ cfg, node }) => (
-                <div key={cfg.id} className="min-w-0 max-w-full">
-                  {node}
-                </div>
-              ))}
+              {renderedItems.map(({ cfg, node }) => {
+                const align = cfg.align || 'left';
+                return (
+                  <div
+                    key={cfg.id}
+                    style={getKanbanElementFlexStyle(cfg, renderedItems.length)}
+                    className={cn(
+                      'min-w-0 flex items-center overflow-hidden',
+                      ALIGN_WRAPPER_CLASSES[align]
+                    )}
+                  >
+                    {node}
+                  </div>
+                );
+              })}
             </div>
           );
         }
 
         // Interactive Builder Mode
         const canAcceptSibling = row.items.length < 3;
+        const allPreviewAuto = row.items.every(
+          cfg => cfg.width === undefined || cfg.width === 'auto'
+        );
         return (
           <React.Fragment key={row.id}>
             <div
               className={cn(
-                'flex items-center gap-1.5 min-w-0',
-                row.items.length > 1 ? 'justify-between flex-wrap' : 'w-full'
+                'flex items-stretch gap-1.5 min-w-0',
+                row.items.length > 1
+                  ? allPreviewAuto
+                    ? 'justify-between'
+                    : 'justify-start'
+                  : 'w-full'
               )}
             >
               {row.items.map((cfg, itemIndex) => {
@@ -700,11 +750,14 @@ export function KanbanCardContent({
                     ? hoverZone.side
                     : null;
                 const meta = KANBAN_CARD_ELEMENT_MAP[cfg.id];
+                const align = cfg.align || 'left';
+                const hasCustomWidth = typeof cfg.width === 'number';
 
                 return (
                   <div
                     key={cfg.id}
                     draggable
+                    style={getKanbanElementFlexStyle(cfg, row.items.length)}
                     onDragStart={e => {
                       e.stopPropagation();
                       e.dataTransfer.setData(KANBAN_CARD_ELEMENT_DND_MIME, cfg.id);
@@ -748,10 +801,9 @@ export function KanbanCardContent({
                       e.stopPropagation();
                       onSelectElement?.(cfg.id);
                     }}
-                    title={`${meta.label} — clique para ajustar tamanho ou arraste para reposicionar`}
+                    title={`${meta.label} — clique para ajustar tamanho, alinhamento e largura`}
                     className={cn(
-                      'relative group/block rounded-lg border transition-all cursor-grab active:cursor-grabbing p-1.5 min-w-0',
-                      row.items.length === 1 ? 'flex-1 w-full' : 'flex-1',
+                      'relative group/block rounded-lg border transition-all cursor-grab active:cursor-grabbing p-1.5 min-w-0 flex items-center',
                       isSelected
                         ? 'border-emerald-500 ring-2 ring-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/20'
                         : 'border-dashed border-slate-200 dark:border-slate-700 hover:border-emerald-400/70 bg-white/60 dark:bg-slate-900/60',
@@ -760,10 +812,23 @@ export function KanbanCardContent({
                       sameRowHover === 'right' && 'border-r-4 border-r-blue-500'
                     )}
                   >
-                    <div className="flex items-start gap-1 min-w-0 pr-5">
-                      <GripVertical className="w-3 h-3 text-slate-300 dark:text-slate-600 group-hover/block:text-emerald-500 shrink-0 mt-0.5" />
-                      <div className="min-w-0 flex-1 overflow-hidden">{node}</div>
+                    <div className="flex items-center gap-1 min-w-0 w-full pr-4">
+                      <GripVertical className="w-3 h-3 text-slate-300 dark:text-slate-600 group-hover/block:text-emerald-500 shrink-0" />
+                      <div
+                        className={cn(
+                          'min-w-0 flex-1 overflow-hidden flex items-center',
+                          ALIGN_WRAPPER_CLASSES[align]
+                        )}
+                      >
+                        {node}
+                      </div>
                     </div>
+
+                    {row.items.length > 1 && hasCustomWidth && (
+                      <span className="pointer-events-none absolute -bottom-1.5 left-1.5 px-1 rounded bg-slate-800 dark:bg-slate-200 text-[8px] font-mono font-bold text-white dark:text-slate-900">
+                        {cfg.width}%
+                      </span>
+                    )}
 
                     {totalVisibleElements > 1 && onRemoveElement && (
                       <button
