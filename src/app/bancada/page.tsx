@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { 
   Wrench, 
   Search, 
@@ -182,15 +183,22 @@ const COLOR_MAP: Record<string, { bg: string; border: string; text: string; head
   }
 };
 
-export default function TechnicianWorkbenchPage() {
+function TechnicianWorkbenchContent() {
+  const searchParams = useSearchParams();
+  const urlSearch = searchParams.get('search') || '';
+  const urlTech = searchParams.get('tech') || '';
+  const urlStage = searchParams.get('stage') || '';
   const { currentCompany, currentUser, hasPermission } = useAuth();
   const [items, setItems] = useState<ServiceOrderItem[]>([]);
   const [workflowStates, setWorkflowStates] = useState<WorkflowState[]>([]);
   const [categories, setCategories] = useState<ItemCategory[]>([]);
   const [technicians, setTechnicians] = useState<any[]>([]);
   const [settings, setSettings] = useState<CompanySettings>(AppStore.getSettings(currentCompany.id));
-  const [searchFilter, setSearchFilter] = useState('');
-  const [technicianFilter, setTechnicianFilter] = useState<string>('ALL');
+  const [searchFilter, setSearchFilter] = useState(urlSearch);
+  const [technicianFilter, setTechnicianFilter] = useState<string>(urlTech || 'ALL');
+  const [highlightedStageCode, setHighlightedStageCode] = useState<string>(urlStage);
+  const stageAppliedRef = useRef(false);
+  const techParamAppliedRef = useRef(false);
   const [selectedItem, setSelectedItem] = useState<ServiceOrderItem | null>(null);
 
   // Technical Edit Modal State
@@ -336,12 +344,39 @@ export default function TechnicianWorkbenchPage() {
       }
     }
 
+    const loadedTechs = AppStore.getEligibleTechnicians(currentCompany.id);
     setItems(allItems);
     setWorkflowStates(states);
     setCategories(cats);
     setSettings(stt);
-    setTechnicians(AppStore.getEligibleTechnicians(currentCompany.id));
+    setTechnicians(loadedTechs);
+
+    if (urlTech && !techParamAppliedRef.current) {
+      techParamAppliedRef.current = true;
+      const upper = urlTech.toUpperCase();
+      if (upper === 'ALL' || upper === 'UNASSIGNED' || upper === 'MINE') {
+        setTechnicianFilter(upper);
+      } else {
+        const matched = loadedTechs.find(
+          (t: any) =>
+            t.id === urlTech ||
+            (t.full_name || '').trim().toLowerCase() === urlTech.trim().toLowerCase()
+        );
+        if (matched) {
+          setTechnicianFilter(matched.id);
+        }
+      }
+    }
   };
+
+  useEffect(() => {
+    if (!highlightedStageCode || stageAppliedRef.current) return;
+    const el = document.querySelector(`[data-kanban-stage="${highlightedStageCode}"]`);
+    if (el) {
+      stageAppliedRef.current = true;
+      el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [highlightedStageCode, workflowStates]);
 
   useEffect(() => {
     const loadedAlerts = loadKanbanAlertSettings(currentCompany.id, currentUser?.id);
@@ -1324,15 +1359,21 @@ export default function TechnicianWorkbenchPage() {
           const colItems = getItemsForState(state.code);
           const colorStyles = COLOR_MAP[state.color] || COLOR_MAP.slate;
           const isDragOver = dragOverColumnCode === state.code;
+          const isStageHighlighted = highlightedStageCode === state.code;
 
           return (
             <div
               key={state.code}
+              data-kanban-stage={state.code}
               onDragOver={(e) => handleDragOverColumn(e, state.code)}
               onDragLeave={handleDragLeaveColumn}
               onDrop={(e) => handleDropOnColumn(e, state.code)}
               className={`w-80 shrink-0 rounded-2xl border transition-all duration-150 flex flex-col max-h-[calc(100vh-220px)] shadow-sm ${colorStyles.border} ${colorStyles.bg} ${
-                isDragOver ? 'ring-2 ring-emerald-500 border-emerald-500 bg-emerald-500/10 shadow-lg scale-[1.01]' : ''
+                isDragOver
+                  ? 'ring-2 ring-emerald-500 border-emerald-500 bg-emerald-500/10 shadow-lg scale-[1.01]'
+                  : isStageHighlighted
+                    ? 'ring-2 ring-emerald-500 border-emerald-500 shadow-lg'
+                    : ''
               }`}
             >
               {/* Column Header */}
@@ -1342,6 +1383,16 @@ export default function TechnicianWorkbenchPage() {
                   <h3 className={`text-xs font-extrabold tracking-wide uppercase ${colorStyles.text}`}>
                     {state.name}
                   </h3>
+                  {isStageHighlighted && (
+                    <button
+                      type="button"
+                      onClick={() => setHighlightedStageCode('')}
+                      className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-600 text-white hover:bg-emerald-700"
+                      title="Limpar destaque da etapa"
+                    >
+                      Destaque ×
+                    </button>
+                  )}
                 </div>
                 <Badge className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${colorStyles.badge}`}>
                   {colItems.length}
@@ -2370,5 +2421,13 @@ export default function TechnicianWorkbenchPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function TechnicianWorkbenchPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-xs text-slate-500">Carregando bancada...</div>}>
+      <TechnicianWorkbenchContent />
+    </Suspense>
   );
 }

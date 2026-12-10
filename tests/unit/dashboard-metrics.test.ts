@@ -1,11 +1,23 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
+  buildDashboardWhatsAppSummary,
   canUserViewDashboardFinancials,
-  computeDashboardMetrics
+  computeDashboardMetrics,
+  formatDurationCompact
 } from '@/lib/dashboard-metrics';
 import { evaluateUserPermission, resolveDefaultHomeRoute } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
-import type { PermissionGroup, Profile, ServiceOrder, ServiceOrderItem, WorkflowState } from '@/types';
+import { normalizeUserUiPreferences } from '@/lib/user-ui-preferences';
+import type {
+  CashRegisterSession,
+  ItemCategory,
+  Payment,
+  PermissionGroup,
+  Profile,
+  ServiceOrder,
+  ServiceOrderItem,
+  WorkflowState
+} from '@/types';
 
 const WORKFLOW_STATES: WorkflowState[] = [
   {
@@ -311,6 +323,361 @@ describe('Dashboard Executivo & Radar Operacional', () => {
       expect(resolveDefaultHomeRoute(baseUser('ATENDENTE', { view_dashboard: false, view_entries: true }))).toBe('/entradas');
       expect(resolveDefaultHomeRoute(baseUser('ATENDENTE', { view_dashboard: false, view_entries: false, orders_view: false, create_entry: true }))).toBe('/entradas/nova');
       expect(resolveDefaultHomeRoute(baseUser('TECNICO', { view_dashboard: false, view_entries: false, technical_workbench: true }))).toBe('/bancada');
+    });
+  });
+
+  describe('Métricas Executivas & Financeiras Avançadas (view_financial_reports)', () => {
+    it('calcula deltas vs período anterior, ticket médio, descontos, formas de pagamento, caixa, meta mensal, SLA, lead time, produtividade, pareceres, retenção, rankings e retornos', () => {
+      const now = new Date('2026-12-10T14:00:00-03:00');
+      const categories: ItemCategory[] = [
+        {
+          id: 'cat-1',
+          tenant_id: 'ten-1',
+          name: 'Cartucho Jato de Tinta',
+          slug: 'cartucho-jato',
+          is_system: false,
+          is_active: true,
+          technical_verdicts: [
+            { label: '100% OK / Concluído', waive_charge: false },
+            { label: 'CID / Circuito Queimado', waive_charge: true }
+          ],
+          created_at: '2026-01-01T00:00:00Z'
+        }
+      ];
+
+      const orders: ServiceOrder[] = [
+        // Dia anterior (2026-12-09): 1 aberta e 1 entregue de R$ 100
+        makeOrder({
+          id: 'ord-prev',
+          order_number: '2026-000010',
+          customer_id: 'cust-recorrente',
+          status: 'ENTREGUE',
+          opened_at: '2026-12-09T09:00:00-03:00',
+          delivered_at: '2026-12-09T11:00:00-03:00',
+          subtotal_amount: 100,
+          discount_amount: 0,
+          total_amount: 100,
+          paid_amount: 100,
+          remaining_amount: 0
+        }),
+        // OS entregue anteriormente há 10 dias para acionar radar de retorno (mesmo serial HP-SER-999)
+        makeOrder({
+          id: 'ord-past-10d',
+          order_number: '2026-000002',
+          customer_id: 'cust-novo',
+          status: 'ENTREGUE',
+          opened_at: '2026-11-30T09:00:00-03:00',
+          delivered_at: '2026-11-30T15:00:00-03:00',
+          subtotal_amount: 80,
+          discount_amount: 0,
+          total_amount: 80,
+          paid_amount: 80,
+          remaining_amount: 0
+        }),
+        // Hoje (2026-12-10): encerrada com desconto de 20 (subtotal 200 -> total 180)
+        makeOrder({
+          id: 'ord-today-closed',
+          order_number: '2026-000020',
+          customer_id: 'cust-recorrente',
+          status: 'ENTREGUE',
+          opened_at: '2026-12-10T08:00:00-03:00',
+          delivered_at: '2026-12-10T12:00:00-03:00',
+          subtotal_amount: 200,
+          discount_amount: 20,
+          total_amount: 180,
+          paid_amount: 180,
+          remaining_amount: 0,
+          payments: [
+            {
+              id: 'pay-inline-1',
+              tenant_id: 'ten-1',
+              service_order_id: 'ord-today-closed',
+              amount: 100,
+              payment_method: 'PIX',
+              received_by: 'usr-1',
+              paid_at: '2026-12-10T12:00:00-03:00',
+              created_at: '2026-12-10T12:00:00-03:00'
+            }
+          ]
+        }),
+        // Hoje (2026-12-10): aberta com prazo vencido ontem + retorno de serial
+        makeOrder({
+          id: 'ord-today-overdue',
+          order_number: '2026-000021',
+          customer_id: 'cust-novo-mesmo',
+          status: 'EM_ANDAMENTO',
+          opened_at: '2026-12-10T09:00:00-03:00',
+          expected_at: '2026-12-08T18:00:00-03:00',
+          total_amount: 150,
+          paid_amount: 0,
+          remaining_amount: 150
+        }),
+        // Aberta hoje vencendo hoje
+        makeOrder({
+          id: 'ord-due-today',
+          order_number: '2026-000022',
+          customer_id: 'cust-recorrente',
+          status: 'EM_ANDAMENTO',
+          opened_at: '2026-12-10T10:00:00-03:00',
+          expected_at: '2026-12-10T18:00:00-03:00',
+          total_amount: 90,
+          paid_amount: 0,
+          remaining_amount: 90
+        })
+      ];
+
+      const items: ServiceOrderItem[] = [
+        // Item concluído hoje OK (2h bancada) - Técnico Lucas
+        makeItem({
+          id: 'it-ok-today',
+          service_order_id: 'ord-today-closed',
+          order_number: '2026-000020',
+          model_id: 'mod-hp664',
+          model: { id: 'mod-hp664', tenant_id: 'ten-1', category_id: 'cat-1', name: 'HP 664 Black', internal_code: 'HP664', is_active: true, created_at: '2026-01-01' },
+          category_id: 'cat-1',
+          assigned_technician_id: 'tech-1',
+          assigned_technician_name: 'Lucas',
+          status: 'FINALIZADO',
+          result_code: '100% OK / Concluído',
+          received_at: '2026-12-10T08:00:00-03:00',
+          completed_at: '2026-12-10T10:00:00-03:00',
+          total_amount: 180,
+          services: [
+            { id: 's1', tenant_id: 'ten-1', service_order_item_id: 'it-ok-today', service_id: 'srv-rec', service_name: 'Recarga Padrão', quantity: 1, unit_price: 120, discount_amount: 0, surcharge_amount: 0, total_amount: 120, status: 'CONCLUIDO' },
+            { id: 's2', tenant_id: 'ten-1', service_order_item_id: 'it-ok-today', service_id: 'srv-limp', service_name: 'Limpeza Ultrassônica', quantity: 1, unit_price: 60, discount_amount: 0, surcharge_amount: 0, total_amount: 60, status: 'CONCLUIDO' }
+          ]
+        }),
+        // Item concluído hoje condenado (CID) - Técnico Lucas
+        makeItem({
+          id: 'it-cid-today',
+          service_order_id: 'ord-today-closed',
+          order_number: '2026-000020',
+          model_id: 'mod-hp664',
+          model: { id: 'mod-hp664', tenant_id: 'ten-1', category_id: 'cat-1', name: 'HP 664 Black', internal_code: 'HP664', is_active: true, created_at: '2026-01-01' },
+          category_id: 'cat-1',
+          assigned_technician_id: 'tech-1',
+          assigned_technician_name: 'Lucas',
+          status: 'FINALIZADO',
+          result_code: 'CID / Circuito Queimado',
+          received_at: '2026-12-10T08:00:00-03:00',
+          completed_at: '2026-12-10T10:00:00-03:00',
+          total_amount: 0,
+          services: []
+        }),
+        // Item antigo de 10 dias atrás com serial HP-SER-999
+        makeItem({
+          id: 'it-past-serial',
+          service_order_id: 'ord-past-10d',
+          order_number: '2026-000002',
+          model_id: 'mod-hp664',
+          internal_identifier: 'HP-SER-999',
+          status: 'FINALIZADO',
+          received_at: '2026-11-30T09:00:00-03:00',
+          completed_at: '2026-11-30T14:00:00-03:00',
+          total_amount: 80
+        }),
+        // Item aberto hoje com MESMO serial HP-SER-999 (retorno em 10d) + ativo na fila de Lucas
+        makeItem({
+          id: 'it-return-today',
+          service_order_id: 'ord-today-overdue',
+          order_number: '2026-000021',
+          model_id: 'mod-hp664',
+          model: { id: 'mod-hp664', tenant_id: 'ten-1', category_id: 'cat-1', name: 'HP 664 Black', internal_code: 'HP664', is_active: true, created_at: '2026-01-01' },
+          internal_identifier: 'hp-ser-999',
+          assigned_technician_id: 'tech-1',
+          assigned_technician_name: 'Lucas',
+          status: 'EM_BANCADA',
+          received_at: '2026-12-10T09:00:00-03:00',
+          total_amount: 150,
+          services: [
+            { id: 's3', tenant_id: 'ten-1', service_order_item_id: 'it-return-today', service_id: 'srv-rec', service_name: 'Recarga Padrão', quantity: 1, unit_price: 150, discount_amount: 0, surcharge_amount: 0, total_amount: 150, status: 'EM_EXECUCAO' }
+          ]
+        }),
+        // Item com serial genérico S/N não deve disparar falso positivo
+        makeItem({
+          id: 'it-generic-sn',
+          service_order_id: 'ord-due-today',
+          order_number: '2026-000022',
+          model_id: 'mod-epson',
+          model: { id: 'mod-epson', tenant_id: 'ten-1', category_id: 'cat-1', name: 'Epson L3150', internal_code: 'EPS', is_active: true, created_at: '2026-01-01' },
+          internal_identifier: 'S/N',
+          status: 'RECEBIDO',
+          received_at: '2026-12-10T10:00:00-03:00',
+          total_amount: 90
+        })
+      ];
+
+      const payments: Payment[] = [
+        // Mesmo ID inline (deve ser deduplicado)
+        {
+          id: 'pay-inline-1',
+          tenant_id: 'ten-1',
+          service_order_id: 'ord-today-closed',
+          amount: 100,
+          payment_method: 'PIX',
+          received_by: 'usr-1',
+          paid_at: '2026-12-10T12:00:00-03:00',
+          created_at: '2026-12-10T12:00:00-03:00'
+        },
+        {
+          id: 'pay-2',
+          tenant_id: 'ten-1',
+          service_order_id: 'ord-today-closed',
+          amount: 80,
+          payment_method: 'CARTAO_CREDITO',
+          received_by: 'usr-1',
+          paid_at: '2026-12-10T12:00:00-03:00',
+          created_at: '2026-12-10T12:00:00-03:00'
+        }
+      ];
+
+      const cashRegisters: CashRegisterSession[] = [
+        {
+          id: 'cash-1',
+          tenant_id: 'ten-1',
+          opened_by: 'usr-1',
+          opened_by_name: 'Maria Caixa',
+          opened_at: '2026-12-10T08:00:00-03:00',
+          initial_amount: 200,
+          status: 'ABERTO',
+          movements: [
+            { id: 'm1', tenant_id: 'ten-1', register_id: 'cash-1', type: 'ABERTURA', amount: 200, description: 'Troco', performed_by: 'usr-1', performed_by_name: 'Maria Caixa', created_at: '2026-12-10T08:00:00-03:00' },
+            { id: 'm2', tenant_id: 'ten-1', register_id: 'cash-1', type: 'VENDA_ORDEM', amount: 180, payment_method: 'DINHEIRO', description: 'OS', performed_by: 'usr-1', performed_by_name: 'Maria Caixa', created_at: '2026-12-10T12:00:00-03:00' },
+            { id: 'm3', tenant_id: 'ten-1', register_id: 'cash-1', type: 'SANGRIA', amount: 50, description: 'Motoboy', performed_by: 'usr-1', performed_by_name: 'Maria Caixa', created_at: '2026-12-10T13:00:00-03:00' }
+          ]
+        }
+      ];
+
+      const metrics = computeDashboardMetrics({
+        orders,
+        items,
+        workflowStates: WORKFLOW_STATES,
+        startDate: '2026-12-10',
+        endDate: '2026-12-10',
+        isItemCompleted: (s) => s === 'FINALIZADO' || s === 'ENTREGUE',
+        isItemCancelled: (s) => s === 'CANCELADA',
+        now,
+        payments,
+        cashRegisters,
+        categories,
+        monthlyRevenueGoal: 1000,
+        externalPaymentMode: false,
+        cashRegisterPolicy: 'AUTO_OPEN'
+      });
+
+      const ex = metrics.executive;
+
+      // Deltas (HOJE 2026-12-10 vs 2026-12-09)
+      expect(metrics.openedInPeriod).toBe(3);
+      expect(ex.openedDelta?.previous).toBe(1);
+      expect(ex.openedDelta?.percent).toBe(200);
+      expect(ex.revenueDelta?.current).toBe(180);
+      expect(ex.revenueDelta?.previous).toBe(100);
+      expect(ex.revenueDelta?.percent).toBe(80);
+      expect(ex.averageTicket).toBe(180);
+      expect(ex.totalDiscountInPeriod).toBe(20);
+      expect(ex.discountPercentOfGross).toBe(10);
+      expect(ex.discountedOrdersCount).toBe(1);
+
+      // Formas de pagamento deduplicadas
+      expect(ex.paymentMethodBreakdown.map((p) => [p.method, p.total])).toEqual([
+        ['PIX', 100],
+        ['CARTAO_CREDITO', 80]
+      ]);
+
+      // Caixa aberto: 200 + 180 - 50 = 330
+      expect(ex.cashRegisterStatus.enabled).toBe(true);
+      expect(ex.cashRegisterStatus.primaryOpen?.currentBalance).toBe(330);
+      expect(ex.cashRegisterStatus.primaryOpen?.hoursOpen).toBe(6);
+
+      // Meta mensal (180 + 100 = 280 no mês de dezembro até dia 10 -> projeção (280/10)*31 = 868)
+      expect(ex.monthlyGoal.currentMonthRevenue).toBe(280);
+      expect(ex.monthlyGoal.monthlyGoal).toBe(1000);
+      expect(ex.monthlyGoal.projectedMonthRevenue).toBeCloseTo(868, 1);
+
+      // SLA
+      expect(ex.slaAlerts.overdueCount).toBe(1);
+      expect(ex.slaAlerts.overdueOrders[0].overdueDays).toBe(2);
+      expect(ex.slaAlerts.dueTodayCount).toBe(1);
+
+      // Lead time: bancada 2h, retirada 2h, total 4h
+      expect(ex.leadTime.avgBenchHours).toBe(2);
+      expect(ex.leadTime.avgPickupHours).toBe(2);
+      expect(ex.leadTime.avgTotalHours).toBe(4);
+      expect(formatDurationCompact(2.5)).toBe('2h 30m');
+
+      // Produtividade Lucas (2 concluídos, 1 ativo na fila)
+      expect(ex.technicianProductivity[0]).toEqual({
+        technicianId: 'tech-1',
+        name: 'Lucas',
+        activeCount: 1,
+        completedInPeriod: 2,
+        revenueInPeriod: 180
+      });
+
+      // Pareceres (1 OK / 1 CID => 50% / 50%)
+      expect(ex.verdictSummary.totalEvaluated).toBe(2);
+      expect(ex.verdictSummary.successRatePercent).toBe(50);
+      expect(ex.verdictSummary.condemnedRatePercent).toBe(50);
+      expect(ex.verdictSummary.topCondemnedReasons[0].reason).toBe('CID / Circuito Queimado');
+
+      // Retenção: cust-recorrente (teve OS dia 09) vs cust-novo-mesmo (novo hoje)
+      expect(ex.customerRetention).toEqual({
+        totalActiveCustomers: 2,
+        newCustomersCount: 1,
+        returningCustomersCount: 1,
+        returningRatePercent: 50
+      });
+
+      // Top modelos & serviços
+      expect(ex.topModels[0].name).toBe('HP 664 Black');
+      expect(ex.topModels[0].count).toBe(3);
+      expect(ex.topServices[0].name).toBe('Recarga Padrão');
+      expect(ex.topServices[0].count).toBe(2);
+
+      // Radar de Retornos (apenas it-return-today com HP-SER-999 em 10d, ignorando S/N)
+      expect(ex.warrantyReturns.totalReturnsInPeriod).toBe(1);
+      expect(ex.warrantyReturns.items[0].previousOrderNumber).toBe('2026-000002');
+      expect(ex.warrantyReturns.items[0].daysSincePrevious).toBe(10);
+      expect(ex.warrantyReturns.items[0].matchReason).toBe('SERIAL');
+
+      // Resumo WhatsApp + persistência de preferências de widgets
+      const wa = buildDashboardWhatsAppSummary({
+        companyName: 'WorkPrint',
+        periodLabel: 'Hoje',
+        metrics
+      });
+      expect(wa).toContain('*Resumo Executivo — WorkPrint*');
+      expect(wa).toContain('Pix: R$');
+      expect(wa).toContain('Alertas de Retorno (30d): *1*');
+
+      const prefs = normalizeUserUiPreferences({
+        dashboardWidgets: {
+          hidden: ['warranty_returns', 'invalid_widget'],
+          monthlyRevenueGoal: 25000
+        }
+      });
+      expect(prefs.dashboardWidgets).toEqual({
+        hidden: ['warranty_returns'],
+        monthlyRevenueGoal: 25000
+      });
+    });
+
+    it('retorna deltas nulos quando período é TODOS', () => {
+      const metrics = computeDashboardMetrics({
+        orders: [makeOrder()],
+        items: [],
+        workflowStates: WORKFLOW_STATES,
+        startDate: '',
+        endDate: '',
+        isItemCompleted: () => false,
+        isItemCancelled: () => false
+      });
+
+      expect(metrics.executive.comparisonLabel).toBeNull();
+      expect(metrics.executive.openedDelta).toBeNull();
+      expect(metrics.executive.closedDelta).toBeNull();
+      expect(metrics.executive.revenueDelta).toBeNull();
     });
   });
 });

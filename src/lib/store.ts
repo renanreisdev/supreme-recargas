@@ -40,6 +40,7 @@ import {
   SidebarMode,
   ShortcutActionId,
   TableColumnConfig,
+  DashboardWidgetsConfig,
   normalizeUserUiPreferences
 } from '@/lib/user-ui-preferences';
 import { normalizeSingleSpaceText } from '@/lib/utils';
@@ -7772,9 +7773,20 @@ export class AppStore {
       sidebarMode?: SidebarMode;
       shortcuts?: Partial<Record<ShortcutActionId, string>>;
       tableColumns?: { entradas?: TableColumnConfig; dashboard?: TableColumnConfig };
+      dashboardWidgets?: Partial<DashboardWidgetsConfig>;
     }
   ): UserUiPreferences {
     const current = this.getUserUiPreferences(tenantId, userId);
+    const mergedDashboardWidgets =
+      patch.dashboardWidgets !== undefined
+        ? {
+            hidden: patch.dashboardWidgets.hidden ?? current.dashboardWidgets?.hidden ?? [],
+            monthlyRevenueGoal:
+              patch.dashboardWidgets.monthlyRevenueGoal !== undefined
+                ? patch.dashboardWidgets.monthlyRevenueGoal
+                : current.dashboardWidgets?.monthlyRevenueGoal
+          }
+        : current.dashboardWidgets;
     const mergedRaw = {
       sidebarMode: patch.sidebarMode ?? current.sidebarMode,
       shortcuts: {
@@ -7784,7 +7796,8 @@ export class AppStore {
       tableColumns: {
         ...current.tableColumns,
         ...(patch.tableColumns || {})
-      }
+      },
+      ...(mergedDashboardWidgets ? { dashboardWidgets: mergedDashboardWidgets } : {})
     };
     const nextPrefs = normalizeUserUiPreferences(mergedRaw);
 

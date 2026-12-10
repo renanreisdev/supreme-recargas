@@ -19,11 +19,28 @@ import {
   ArrowUpRight,
   BarChart3,
   Users,
-  Lock
+  Lock,
+  Copy,
+  SlidersHorizontal,
+  X
 } from 'lucide-react';
 import { useAuth, resolveDefaultHomeRoute } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
-import { ServiceOrderItem, ServiceOrder, WorkflowState, KanbanColumnColor } from '@/types';
+import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
+import {
+  DASHBOARD_WIDGET_DEFINITIONS,
+  DashboardWidgetId
+} from '@/lib/user-ui-preferences';
+import {
+  ServiceOrderItem,
+  ServiceOrder,
+  WorkflowState,
+  KanbanColumnColor,
+  Payment,
+  CashRegisterSession,
+  Customer,
+  ItemCategory
+} from '@/types';
 import { formatCurrency } from '@/lib/utils';
 import {
   computeDateRangeFromPreset,
@@ -31,6 +48,7 @@ import {
   ShortDatePreset
 } from '@/lib/screen-filters';
 import {
+  buildDashboardWhatsAppSummary,
   canUserViewDashboardFinancials,
   computeDashboardMetrics
 } from '@/lib/dashboard-metrics';
@@ -39,6 +57,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
+import {
+  DeltaBadge,
+  ExecutiveDashboardSection
+} from '@/components/dashboard/ExecutiveDashboardSection';
+import { toast } from '@/lib/toast';
 
 const STAGE_BAR_COLORS: Record<KanbanColumnColor, string> = {
   slate: 'bg-slate-500',
@@ -54,10 +77,17 @@ const STAGE_BAR_COLORS: Record<KanbanColumnColor, string> = {
 export default function DashboardPage() {
   const router = useRouter();
   const { currentCompany, currentUser, hasPermission } = useAuth();
+  const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
   const [items, setItems] = useState<ServiceOrderItem[]>([]);
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
   const [workflowStates, setWorkflowStates] = useState<WorkflowState[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [cashRegisters, setCashRegisters] = useState<CashRegisterSession[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [categories, setCategories] = useState<ItemCategory[]>([]);
   const [settings, setSettings] = useState(() => AppStore.getSettings(currentCompany.id));
+  const [showWidgetConfigModal, setShowWidgetConfigModal] = useState(false);
+  const [goalDraft, setGoalDraft] = useState<string>('');
 
   const initialDefaults = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).dashboard;
   const initialRange = computeDateRangeFromPreset(initialDefaults.datePreset);
@@ -71,11 +101,19 @@ export default function DashboardPage() {
   const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
   const hasManualFilterChangeRef = useRef(false);
 
+  const canViewFinancials = canUserViewDashboardFinancials(currentUser, hasPermission);
+
   const loadData = () => {
     setItems(AppStore.getCartridges(currentCompany.id));
     setOrders(AppStore.getServiceOrders(currentCompany.id));
     setWorkflowStates(AppStore.getWorkflowStates(currentCompany.id));
     setSettings(AppStore.getSettings(currentCompany.id));
+    if (canViewFinancials) {
+      setPayments(AppStore.getPayments(currentCompany.id));
+      setCashRegisters(AppStore.getCashRegisterHistory(currentCompany.id));
+      setCustomers(AppStore.getCustomers(currentCompany.id));
+      setCategories(AppStore.getCategories(currentCompany.id));
+    }
     setHasPersonalDefault(
       Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).dashboard)
     );
@@ -148,9 +186,36 @@ export default function DashboardPage() {
       isItemCompleted: (status) =>
         Boolean(currentCompany && AppStore.isItemStatusCompleted(currentCompany.id, status, workflowStates)),
       isItemCancelled: (status) =>
-        Boolean(currentCompany && AppStore.isItemStatusCancelled(currentCompany.id, status, workflowStates))
+        Boolean(currentCompany && AppStore.isItemStatusCancelled(currentCompany.id, status, workflowStates)),
+      ...(canViewFinancials
+        ? {
+            payments,
+            cashRegisters,
+            customers,
+            categories,
+            monthlyRevenueGoal: uiPrefs.dashboardWidgets?.monthlyRevenueGoal,
+            externalPaymentMode: settings.external_payment_mode,
+            cashRegisterPolicy: settings.cash_register_policy
+          }
+        : {})
     });
-  }, [orders, items, workflowStates, settings.pickup_reminder_config, startDate, endDate, currentCompany]);
+  }, [
+    orders,
+    items,
+    workflowStates,
+    settings.pickup_reminder_config,
+    settings.external_payment_mode,
+    settings.cash_register_policy,
+    startDate,
+    endDate,
+    currentCompany,
+    canViewFinancials,
+    payments,
+    cashRegisters,
+    customers,
+    categories,
+    uiPrefs.dashboardWidgets?.monthlyRevenueGoal
+  ]);
 
   if (!currentUser) return null;
 
@@ -177,11 +242,63 @@ export default function DashboardPage() {
     );
   }
 
-  const canViewFinancials = canUserViewDashboardFinancials(currentUser, hasPermission);
   const canCreateEntry = hasPermission('create_entry');
   const canViewEntries = hasPermission('view_entries') || hasPermission('orders_view');
   const canWorkbench = hasPermission('technical_workbench');
   const canPickup = hasPermission('register_delivery') || hasPermission('view_pickup_reminders');
+  const canOperateCash = hasPermission('cash_register_operate');
+
+  const hiddenExecutiveWidgets = new Set<DashboardWidgetId>(
+    uiPrefs.dashboardWidgets?.hidden || []
+  );
+
+  const resolveCurrentPeriodLabel = () => {
+    if (datePreset !== 'CUSTOM') {
+      const opt = SHORT_DATE_PRESET_OPTIONS.find(o => o.value === datePreset);
+      if (opt) return opt.label;
+    }
+    if (startDate && endDate) return `${startDate} a ${endDate}`;
+    return 'Período Personalizado';
+  };
+
+  const handleCopyDailySummary = async () => {
+    const text = buildDashboardWhatsAppSummary({
+      companyName: currentCompany.trade_name,
+      periodLabel: resolveCurrentPeriodLabel(),
+      metrics
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Resumo do dia copiado! Cole no WhatsApp para compartilhar.');
+    } catch {
+      toast.error('Não foi possível acessar a área de transferência do navegador.');
+    }
+  };
+
+  const handleToggleExecutiveWidget = (widgetId: DashboardWidgetId) => {
+    const nextHidden = new Set(uiPrefs.dashboardWidgets?.hidden || []);
+    if (nextHidden.has(widgetId)) {
+      nextHidden.delete(widgetId);
+    } else {
+      nextHidden.add(widgetId);
+    }
+    saveUiPrefs({
+      dashboardWidgets: {
+        ...uiPrefs.dashboardWidgets,
+        hidden: Array.from(nextHidden)
+      }
+    });
+  };
+
+  const handleSaveMonthlyGoal = (goal: number) => {
+    saveUiPrefs({
+      dashboardWidgets: {
+        hidden: uiPrefs.dashboardWidgets?.hidden || [],
+        monthlyRevenueGoal: goal > 0 ? goal : undefined
+      }
+    });
+    toast.success(goal > 0 ? `Meta mensal salva: ${formatCurrency(goal)}` : 'Meta mensal removida.');
+  };
 
   const handleOpenOrderByIdOrNumber = (orderId?: string, orderNumber?: string) => {
     const resolved =
@@ -226,6 +343,37 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canViewFinancials && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleCopyDailySummary}
+                className="font-bold rounded-xl text-xs h-10 px-3.5 gap-1.5 border-slate-200 dark:border-slate-700"
+                title="Copiar resumo formatado para enviar no WhatsApp"
+              >
+                <Copy className="w-4 h-4 text-blue-600" />
+                <span>Copiar Resumo</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setGoalDraft(
+                    uiPrefs.dashboardWidgets?.monthlyRevenueGoal
+                      ? String(uiPrefs.dashboardWidgets.monthlyRevenueGoal)
+                      : ''
+                  );
+                  setShowWidgetConfigModal(true);
+                }}
+                className="font-bold rounded-xl text-xs h-10 px-3.5 gap-1.5 border-slate-200 dark:border-slate-700"
+                title="Escolher quais blocos executivos exibir no Dashboard"
+              >
+                <SlidersHorizontal className="w-4 h-4 text-purple-600" />
+                <span>Personalizar Painel</span>
+              </Button>
+            </>
+          )}
           {canViewEntries && (
             <Link href="/entradas?dateField=CLOSED_AT&datePreset=HOJE">
               <Button
@@ -372,8 +520,16 @@ export default function DashboardPage() {
                 <ClipboardList className="w-4 h-4" />
               </div>
             </div>
-            <div className="mt-2 text-2xl font-black text-slate-900 dark:text-white">
-              {metrics.openedInPeriod}
+            <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+              <span className="text-2xl font-black text-slate-900 dark:text-white">
+                {metrics.openedInPeriod}
+              </span>
+              {canViewFinancials && (
+                <DeltaBadge
+                  delta={metrics.executive.openedDelta}
+                  comparisonLabel={metrics.executive.comparisonLabel}
+                />
+              )}
             </div>
             <span className="text-[11px] text-sky-600 dark:text-sky-400 font-semibold flex items-center gap-1">
               <span>Entraram no período</span>
@@ -390,8 +546,16 @@ export default function DashboardPage() {
                 <ClipboardCheck className="w-4 h-4" />
               </div>
             </div>
-            <div className="mt-2 text-2xl font-black text-emerald-600 dark:text-emerald-400">
-              {metrics.closedInPeriod}
+            <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+              <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                {metrics.closedInPeriod}
+              </span>
+              {canViewFinancials && (
+                <DeltaBadge
+                  delta={metrics.executive.closedDelta}
+                  comparisonLabel={metrics.executive.comparisonLabel}
+                />
+              )}
             </div>
             <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
               <span>Entregues no período</span>
@@ -455,8 +619,14 @@ export default function DashboardPage() {
                   <DollarSign className="w-4 h-4" />
                 </div>
               </div>
-              <div className="mt-2 text-xl sm:text-2xl font-black text-blue-600 dark:text-blue-400 truncate">
-                {formatCurrency(metrics.revenueClosedInPeriod)}
+              <div className="mt-2 flex items-baseline gap-2 flex-wrap">
+                <span className="text-xl sm:text-2xl font-black text-blue-600 dark:text-blue-400 truncate">
+                  {formatCurrency(metrics.revenueClosedInPeriod)}
+                </span>
+                <DeltaBadge
+                  delta={metrics.executive.revenueDelta}
+                  comparisonLabel={metrics.executive.comparisonLabel}
+                />
               </div>
               <span className="text-[11px] text-slate-500 truncate block">
                 Recebido: {formatCurrency(metrics.paidClosedInPeriod)}
@@ -580,24 +750,39 @@ export default function DashboardPage() {
             {metrics.stageDistribution.length === 0 ? (
               <p className="text-xs text-slate-400 py-3">Nenhuma etapa ativa configurada.</p>
             ) : (
-              metrics.stageDistribution.map((st) => (
-                <div key={st.code} className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
-                      {st.name}
-                    </span>
-                    <span className="font-mono font-bold text-slate-900 dark:text-white">
-                      {st.count} ({st.percent}%)
-                    </span>
+              metrics.stageDistribution.map((st) => {
+                const barBlock = (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        {st.name}
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {st.count} ({st.percent}%)
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${STAGE_BAR_COLORS[st.color] || 'bg-slate-500'}`}
+                        style={{ width: `${st.count > 0 ? Math.max(6, st.percent) : 0}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${STAGE_BAR_COLORS[st.color] || 'bg-slate-500'}`}
-                      style={{ width: `${st.count > 0 ? Math.max(6, st.percent) : 0}%` }}
-                    />
-                  </div>
-                </div>
-              ))
+                );
+
+                return canViewFinancials && canWorkbench && st.code !== 'OUTRAS' ? (
+                  <Link
+                    key={st.code}
+                    href={`/bancada?stage=${encodeURIComponent(st.code)}`}
+                    className="block rounded-lg p-1 -m-1 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                    title={`Filtrar etapa "${st.name}" na Bancada`}
+                  >
+                    {barBlock}
+                  </Link>
+                ) : (
+                  <div key={st.code}>{barBlock}</div>
+                );
+              })
             )}
           </div>
 
@@ -608,17 +793,37 @@ export default function DashboardPage() {
                 <span>Carga na Bancada por Técnico</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {metrics.technicianLoad.map((tech) => (
-                  <span
-                    key={tech.name}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
-                  >
-                    <span className="truncate max-w-[140px]">{tech.name}</span>
-                    <Badge className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-0 text-[10px] font-black px-1.5 py-0">
-                      {tech.count}
-                    </Badge>
-                  </span>
-                ))}
+                {metrics.technicianLoad.map((tech) => {
+                  const chip = (
+                    <span
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700 transition-colors"
+                    >
+                      <span className="truncate max-w-[140px]">{tech.name}</span>
+                      <Badge className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-0 text-[10px] font-black px-1.5 py-0">
+                        {tech.count}
+                      </Badge>
+                    </span>
+                  );
+
+                  if (canViewFinancials && canWorkbench) {
+                    const techParam = tech.technicianId
+                      ? tech.technicianId
+                      : tech.name === 'Sem técnico atribuído'
+                        ? 'UNASSIGNED'
+                        : tech.name;
+                    return (
+                      <Link
+                        key={tech.technicianId || tech.name}
+                        href={`/bancada?tech=${encodeURIComponent(techParam)}`}
+                        title={`Ver fila de ${tech.name} na Bancada`}
+                      >
+                        {chip}
+                      </Link>
+                    );
+                  }
+
+                  return <React.Fragment key={tech.technicianId || tech.name}>{chip}</React.Fragment>;
+                })}
               </div>
             </div>
           )}
@@ -785,6 +990,135 @@ export default function DashboardPage() {
           </div>
         </Card>
       </div>
+
+      {/* Executive & Financial Analytics Section (Strictly gated to view_financial_reports / Admin) */}
+      {canViewFinancials && (
+        <ExecutiveDashboardSection
+          metrics={metrics}
+          hiddenWidgets={hiddenExecutiveWidgets}
+          datePreset={datePreset}
+          canViewEntries={canViewEntries}
+          canWorkbench={canWorkbench}
+          canOperateCash={canOperateCash}
+          onOpenOrder={handleOpenOrderByIdOrNumber}
+          onSaveMonthlyGoal={handleSaveMonthlyGoal}
+        />
+      )}
+
+      {/* Executive Panel Customization Modal (Only when canViewFinancials) */}
+      {canViewFinancials && showWidgetConfigModal && (
+        <div
+          onClick={() => setShowWidgetConfigModal(false)}
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-4 max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Personalizar Blocos do Dashboard
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Escolha quais análises executivas exibir no seu painel.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowWidgetConfigModal(false)}
+                className="h-8 w-8 p-0 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+
+            <div className="space-y-2.5 overflow-y-auto pr-1">
+              {DASHBOARD_WIDGET_DEFINITIONS.map((w) => {
+                const isVisible = !hiddenExecutiveWidgets.has(w.id);
+                return (
+                  <label
+                    key={w.id}
+                    className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800/60"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isVisible}
+                      onChange={() => handleToggleExecutiveWidget(w.id)}
+                      className="mt-0.5 w-4 h-4 text-emerald-600 rounded"
+                    />
+                    <div>
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                        {w.label}
+                      </span>
+                      <p className="text-[10px] text-slate-500">{w.description}</p>
+                    </div>
+                  </label>
+                );
+              })}
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                  Meta de Faturamento Mensal (R$)
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    step="100"
+                    placeholder="Ex: 20000"
+                    value={goalDraft}
+                    onChange={(e) => setGoalDraft(e.target.value)}
+                    className="h-8 text-xs rounded-lg"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      const num = Number(String(goalDraft).replace(',', '.'));
+                      if (Number.isFinite(num) && num >= 0) {
+                        handleSaveMonthlyGoal(num);
+                      }
+                    }}
+                    className="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg"
+                  >
+                    Salvar Meta
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  saveUiPrefs({
+                    dashboardWidgets: {
+                      hidden: [],
+                      monthlyRevenueGoal: uiPrefs.dashboardWidgets?.monthlyRevenueGoal
+                    }
+                  })
+                }
+                className="text-xs text-slate-500"
+              >
+                Exibir todos os blocos
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setShowWidgetConfigModal(false)}
+                className="bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold rounded-xl"
+              >
+                Concluir
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <OrderDetailsModal
         isOpen={!!selectedOrderForDetails}

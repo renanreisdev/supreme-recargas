@@ -5,6 +5,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import {
   DEFAULT_USER_UI_PREFS,
+  DashboardWidgetsConfig,
   ShortcutActionId,
   SidebarMode,
   TableColumnConfig,
@@ -35,6 +36,7 @@ export function useUserUiPreferences() {
       sidebarMode?: SidebarMode;
       shortcuts?: Partial<Record<ShortcutActionId, string>>;
       tableColumns?: { entradas?: TableColumnConfig; dashboard?: TableColumnConfig };
+      dashboardWidgets?: Partial<DashboardWidgetsConfig>;
     }) => {
       if (!currentCompany?.id || !currentUser?.id) return DEFAULT_USER_UI_PREFS;
       const next = AppStore.saveUserUiPreferences(currentCompany.id, currentUser.id, patch);

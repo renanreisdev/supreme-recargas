@@ -81,6 +81,7 @@ function EntriesListContent() {
   const urlDateFieldRaw = searchParams.get('dateField');
   const urlDatePresetRaw = searchParams.get('datePreset');
   const urlStatusRaw = searchParams.get('status');
+  const urlPaymentMethodRaw = (searchParams.get('paymentMethod') || '').trim().toUpperCase();
 
   const urlDateField: EntriesDateField | null =
     urlDateFieldRaw === 'OPENED_AT' || urlDateFieldRaw === 'CLOSED_AT' ? urlDateFieldRaw : null;
@@ -92,11 +93,28 @@ function EntriesListContent() {
     urlStatusRaw && ['ALL', 'PROCESSING', 'READY', 'DELIVERED'].includes(urlStatusRaw)
       ? (urlStatusRaw as EntriesStatusFilter)
       : null;
-  const hasUrlFilterOverride = Boolean(!initialSearch && (urlDateField || urlDatePreset || urlStatus));
+  const validPaymentMethods = [
+    'PIX',
+    'CARTAO_CREDITO',
+    'CARTAO_DEBITO',
+    'CREDITO',
+    'DEBITO',
+    'DINHEIRO',
+    'A_PRAZO',
+    'TRANSFERENCIA',
+    'BOLETO',
+    'ISENTO',
+    'OUTROS'
+  ];
+  const urlPaymentMethod = validPaymentMethods.includes(urlPaymentMethodRaw) ? urlPaymentMethodRaw : '';
+  const hasUrlFilterOverride = Boolean(
+    !initialSearch && (urlDateField || urlDatePreset || urlStatus || urlPaymentMethod)
+  );
 
   const { currentCompany, currentUser, hasPermission } = useAuth();
   const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
+  const [payments, setPayments] = useState<any[]>([]);
   const [settings, setSettings] = useState<CompanySettings>(AppStore.getSettings(currentCompany.id));
   const [searchTerm, setSearchTerm] = useState(initialSearch);
   const initialEffective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
@@ -113,6 +131,7 @@ function EntriesListContent() {
   const [datePreset, setDatePreset] = useState<EntriesDatePreset>(resolvedInitialPreset);
   const [startDate, setStartDate] = useState<string>(initialRange.startDate);
   const [endDate, setEndDate] = useState<string>(initialRange.endDate);
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>(urlPaymentMethod);
   const [hasPersonalDefault, setHasPersonalDefault] = useState<boolean>(() =>
     Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).entradas)
   );
@@ -144,6 +163,7 @@ function EntriesListContent() {
     const data = AppStore.getServiceOrders(currentCompany.id);
     const sets = AppStore.getSettings(currentCompany.id);
     setOrders(data);
+    setPayments(AppStore.getPayments(currentCompany.id));
     setSettings(sets);
     setHasPersonalDefault(Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).entradas));
     if (!hasManualFilterChangeRef.current && !initialSearch) {
@@ -310,8 +330,22 @@ function EntriesListContent() {
   };
 
   // Filter Orders & Tab Counts
+  const orderIdsForPaymentMethod = paymentMethodFilter
+    ? new Set(
+        [
+          ...payments.filter(p => (p.payment_method || '').toUpperCase() === paymentMethodFilter),
+          ...orders.flatMap(o =>
+            (o.payments || []).filter(p => (p.payment_method || '').toUpperCase() === paymentMethodFilter)
+          )
+        ].map(p => p.service_order_id)
+      )
+    : null;
+
   const dateAndSearchOrders = orders.filter(
-    o => matchesEntriesDateFilter(o, dateField, startDate, endDate) && matchesServiceOrderSearch(o, searchTerm)
+    o =>
+      matchesEntriesDateFilter(o, dateField, startDate, endDate) &&
+      matchesServiceOrderSearch(o, searchTerm) &&
+      (!orderIdsForPaymentMethod || orderIdsForPaymentMethod.has(o.id))
   );
   const countAll = dateAndSearchOrders.length;
   const countProcessing = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, 'PROCESSING')).length;
@@ -332,7 +366,7 @@ function EntriesListContent() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [statusFilter, dateField, startDate, endDate, searchTerm]);
+  }, [statusFilter, dateField, startDate, endDate, searchTerm, paymentMethodFilter]);
 
   return (
     <div className="space-y-6 pb-20">
@@ -527,11 +561,25 @@ function EntriesListContent() {
                 Limpar Data
               </Button>
             )}
-            {(statusFilter !== 'ALL' || dateField !== 'OPENED_AT' || startDate || endDate || searchTerm.trim()) && (
+            {(statusFilter !== 'ALL' || dateField !== 'OPENED_AT' || startDate || endDate || searchTerm.trim() || paymentMethodFilter) && (
               <Badge className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
                 Exibindo {filteredOrders.length} de {orders.length}
                 {(dateField === 'CLOSED_AT' || startDate || endDate) && ` • Total: ${formatCurrency(filteredTotalAmount)}`}
               </Badge>
+            )}
+            {paymentMethodFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  hasManualFilterChangeRef.current = true;
+                  setPaymentMethodFilter('');
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[10px] font-bold hover:bg-blue-100 dark:hover:bg-blue-900/60"
+                title="Remover filtro de forma de pagamento"
+              >
+                <span>Forma de pagamento: {paymentMethodFilter}</span>
+                <X className="w-3 h-3" />
+              </button>
             )}
             {savedFeedback && (
               <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">

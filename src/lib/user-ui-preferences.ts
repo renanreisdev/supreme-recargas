@@ -84,6 +84,60 @@ export interface TableColumnConfig {
   hidden: string[];
 }
 
+export type DashboardWidgetId =
+  | 'kpi_financial_extras'
+  | 'payment_and_cash'
+  | 'sla_and_lead_time'
+  | 'tech_productivity'
+  | 'commercial_intelligence'
+  | 'warranty_returns';
+
+export interface DashboardWidgetsConfig {
+  hidden: DashboardWidgetId[];
+  monthlyRevenueGoal?: number;
+}
+
+export const DASHBOARD_WIDGET_DEFINITIONS: Array<{
+  id: DashboardWidgetId;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'kpi_financial_extras',
+    label: 'Ticket Médio, Descontos & Meta Mensal',
+    description: 'Indicadores financeiros complementares e projeção de meta do mês.'
+  },
+  {
+    id: 'payment_and_cash',
+    label: 'Formas de Pagamento & Status do Caixa',
+    description: 'Distribuição por Pix/Cartão/Dinheiro e situação ao vivo do caixa.'
+  },
+  {
+    id: 'sla_and_lead_time',
+    label: 'SLA de Prazo, Tempo Médio & Aproveitamento',
+    description: 'OS com prazo vencido/hoje, lead time bancada/retirada e taxa de pareceres.'
+  },
+  {
+    id: 'tech_productivity',
+    label: 'Produtividade por Técnico',
+    description: 'Itens concluídos no período comparados com a fila atual na bancada.'
+  },
+  {
+    id: 'commercial_intelligence',
+    label: 'Comercial: Retenção & Top 5',
+    description: 'Clientes novos vs. recorrentes, top 5 modelos e top 5 serviços.'
+  },
+  {
+    id: 'warranty_returns',
+    label: 'Radar de Retornos / Garantia (30d)',
+    description: 'Alertas de mesmo serial ou cliente+modelo retornando em menos de 30 dias.'
+  }
+];
+
+const VALID_DASHBOARD_WIDGET_IDS = new Set<DashboardWidgetId>(
+  DASHBOARD_WIDGET_DEFINITIONS.map(d => d.id)
+);
+
 export interface UserUiPreferences {
   sidebarMode: SidebarMode;
   shortcuts: Record<ShortcutActionId, string>;
@@ -91,6 +145,7 @@ export interface UserUiPreferences {
     entradas?: TableColumnConfig;
     dashboard?: TableColumnConfig;
   };
+  dashboardWidgets?: DashboardWidgetsConfig;
 }
 
 export const DEFAULT_USER_UI_PREFS: UserUiPreferences = {
@@ -359,9 +414,36 @@ export function normalizeUserUiPreferences(raw?: unknown): UserUiPreferences {
     };
   }
 
+  let dashboardWidgets: DashboardWidgetsConfig | undefined;
+  const rawDash =
+    obj.dashboardWidgets && typeof obj.dashboardWidgets === 'object'
+      ? (obj.dashboardWidgets as Record<string, unknown>)
+      : null;
+  if (rawDash) {
+    const hidden = Array.isArray(rawDash.hidden)
+      ? Array.from(
+          new Set(
+            rawDash.hidden
+              .map(String)
+              .filter((id): id is DashboardWidgetId =>
+                VALID_DASHBOARD_WIDGET_IDS.has(id as DashboardWidgetId)
+              )
+          )
+        )
+      : [];
+    const goalNum = Number(rawDash.monthlyRevenueGoal);
+    const monthlyRevenueGoal =
+      Number.isFinite(goalNum) && goalNum > 0 ? Math.round(goalNum * 100) / 100 : undefined;
+    dashboardWidgets = {
+      hidden,
+      ...(monthlyRevenueGoal !== undefined ? { monthlyRevenueGoal } : {})
+    };
+  }
+
   return {
     sidebarMode,
     shortcuts,
-    tableColumns
+    tableColumns,
+    ...(dashboardWidgets ? { dashboardWidgets } : {})
   };
 }
