@@ -46,6 +46,7 @@ const ROLE_OPTIONS: Array<{ value: UserRole; label: string }> = [
 ];
 
 const PERMISSION_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'view_dashboard', label: 'Visualizar Dashboard' },
   { value: 'create_entry', label: 'Abrir OS' },
   { value: 'view_entries', label: 'Ver Entradas / OS' },
   { value: 'technical_workbench', label: 'Bancada Técnica' },

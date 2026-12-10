@@ -380,7 +380,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
 
     const targetBase = guide.targetRoute.split('?')[0];
-    if (guide.targetRoute && pathname !== targetBase) {
+    if (guide.targetRoute && guide.targetRoute !== '*' && pathname !== targetBase) {
       router.push(guide.targetRoute);
       window.setTimeout(() => {
         setActiveTour(guide);

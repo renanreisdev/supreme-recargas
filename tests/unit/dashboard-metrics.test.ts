@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   canUserViewDashboardFinancials,
   computeDashboardMetrics
 } from '@/lib/dashboard-metrics';
-import type { ServiceOrder, ServiceOrderItem, WorkflowState } from '@/types';
+import { evaluateUserPermission, resolveDefaultHomeRoute } from '@/lib/auth-context';
+import { AppStore } from '@/lib/store';
+import type { PermissionGroup, Profile, ServiceOrder, ServiceOrderItem, WorkflowState } from '@/types';
 
 const WORKFLOW_STATES: WorkflowState[] = [
   {
@@ -229,5 +231,86 @@ describe('Dashboard Executivo & Radar Operacional', () => {
     expect(metrics.oldestWorkbenchItems[0].daysWaiting).toBe(6);
     expect(metrics.topPendingPickups[0].order.id).toBe('ord-ready-old');
     expect(metrics.topPendingPickups[0].evaluation.daysReady).toBe(10);
+  });
+
+  describe('Permissão granular view_dashboard e rota inicial automática', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('avalia view_dashboard considerando grupos legados, bloqueio de grupo e override individual', () => {
+      const legacyGroup: PermissionGroup = {
+        id: 'grp-legacy',
+        name: 'Balcão Legado',
+        default_role: 'ATENDENTE',
+        permissions: { view_entries: true } // sem view_dashboard explícito
+      };
+      const allowGroup: PermissionGroup = {
+        id: 'grp-allow',
+        name: 'Com Dashboard',
+        default_role: 'ATENDENTE',
+        permissions: { view_dashboard: true, view_entries: true }
+      };
+      const denyGroup: PermissionGroup = {
+        id: 'grp-deny',
+        name: 'Sem Dashboard',
+        default_role: 'TECNICO',
+        permissions: { view_dashboard: false, technical_workbench: true }
+      };
+
+      vi.spyOn(AppStore, 'getPermissionGroups').mockReturnValue([legacyGroup, allowGroup, denyGroup]);
+
+      const makeUser = (overrides: Partial<Profile>): Profile => ({
+        id: 'u-1',
+        tenant_id: 'ten-1',
+        full_name: 'Usuário Teste',
+        email: 'teste@loja.com',
+        role: 'ATENDENTE',
+        is_active: true,
+        created_at: '2026-01-01T00:00:00Z',
+        ...overrides
+      });
+
+      // Grupo legado mantém acesso por compatibilidade
+      expect(evaluateUserPermission(makeUser({ group_id: 'grp-legacy' }), 'view_dashboard')).toBe(true);
+
+      // Grupo explicitamente com view_dashboard = false bloqueia
+      expect(evaluateUserPermission(makeUser({ role: 'TECNICO', group_id: 'grp-deny' }), 'view_dashboard')).toBe(false);
+
+      // Override individual (false) sobrescreve grupo true
+      expect(
+        evaluateUserPermission(
+          makeUser({ group_id: 'grp-allow', custom_permissions: { view_dashboard: false } }),
+          'view_dashboard'
+        )
+      ).toBe(false);
+
+      // Override individual (true) sobrescreve grupo false
+      expect(
+        evaluateUserPermission(
+          makeUser({ role: 'TECNICO', group_id: 'grp-deny', custom_permissions: { view_dashboard: true } }),
+          'view_dashboard'
+        )
+      ).toBe(true);
+    });
+
+    it('resolveDefaultHomeRoute direciona para a primeira tela liberada quando view_dashboard está desabilitado', () => {
+      const baseUser = (role: Profile['role'], perms: Record<string, boolean>): Profile => ({
+        id: 'u-2',
+        tenant_id: 'ten-1',
+        full_name: 'Operador',
+        email: 'op@loja.com',
+        role,
+        is_active: true,
+        created_at: '2026-01-01T00:00:00Z',
+        custom_permissions: perms
+      });
+
+      expect(resolveDefaultHomeRoute(baseUser('SUPER_ADMIN', {}))).toBe('/super-admin');
+      expect(resolveDefaultHomeRoute(baseUser('ATENDENTE', { view_dashboard: true, view_entries: true }))).toBe('/dashboard');
+      expect(resolveDefaultHomeRoute(baseUser('ATENDENTE', { view_dashboard: false, view_entries: true }))).toBe('/entradas');
+      expect(resolveDefaultHomeRoute(baseUser('ATENDENTE', { view_dashboard: false, view_entries: false, orders_view: false, create_entry: true }))).toBe('/entradas/nova');
+      expect(resolveDefaultHomeRoute(baseUser('TECNICO', { view_dashboard: false, view_entries: false, technical_workbench: true }))).toBe('/bancada');
+    });
   });
 });

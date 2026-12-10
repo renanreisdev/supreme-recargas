@@ -21,7 +21,7 @@ import {
   MessageCircle,
   KeyRound
 } from 'lucide-react';
-import { useAuth } from '@/lib/auth-context';
+import { useAuth, resolveDefaultHomeRoute } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { formatDateTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -86,11 +86,7 @@ function LoginForm() {
   // If already authenticated, redirect to proper route
   useEffect(() => {
     if (!isLoading && isAuthenticated && currentUser) {
-      if (currentUser.role === 'SUPER_ADMIN') {
-        router.replace('/super-admin');
-      } else {
-        router.replace('/dashboard');
-      }
+      router.replace(resolveDefaultHomeRoute(currentUser));
     }
   }, [isAuthenticated, isLoading, currentUser, router]);
 
@@ -111,11 +107,7 @@ function LoginForm() {
       }
 
       if (res.success) {
-        if (res.user?.role === 'SUPER_ADMIN') {
-          router.replace('/super-admin');
-        } else {
-          router.replace('/dashboard');
-        }
+        router.replace(resolveDefaultHomeRoute(res.user));
       } else {
         setErrorMsg(res.error || 'Credenciais inválidas.');
         setIsSubmitting(false);
@@ -133,11 +125,7 @@ function LoginForm() {
       const res = await login(email, password, true);
       if (res.success) {
         setConfirmModalData(null);
-        if (res.user?.role === 'SUPER_ADMIN') {
-          router.replace('/super-admin');
-        } else {
-          router.replace('/dashboard');
-        }
+        router.replace(resolveDefaultHomeRoute(res.user));
       } else {
         setErrorMsg(res.error || 'Falha ao autenticar.');
         setIsSubmitting(false);

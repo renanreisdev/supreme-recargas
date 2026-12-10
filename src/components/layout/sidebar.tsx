@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 import { getPendingPickupOrders } from '@/lib/pickup-reminders';
 import { SidebarMode } from '@/lib/user-ui-preferences';
-import { useAuth, getBrowserDeviceDescription } from '@/lib/auth-context';
+import { useAuth, getBrowserDeviceDescription, resolveDefaultHomeRoute } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { cn, getRoleBadgeConfig } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -259,7 +259,7 @@ export function Sidebar({
           title: 'Visão Geral (Dashboard)',
           href: '/dashboard',
           icon: LayoutDashboard,
-          show: true
+          show: hasPermission('view_dashboard')
         },
         {
           title: 'Nova Entrada / OS',
@@ -360,7 +360,7 @@ export function Sidebar({
             isCompact ? 'p-2.5 flex-col gap-2 justify-center' : 'p-4 justify-between gap-2'
           )}
         >
-          <Link href="/dashboard" className="flex items-center gap-3 group min-w-0">
+          <Link href={isSuperAdmin ? '/super-admin' : resolveDefaultHomeRoute(currentUser, hasPermission)} className="flex items-center gap-3 group min-w-0">
             <BrandIcon className={cn('shrink-0 transition-transform group-hover:scale-105', isCompact ? 'w-9 h-9' : 'w-10 h-10')} />
             {!isCompact && (
               <div className="min-w-0">

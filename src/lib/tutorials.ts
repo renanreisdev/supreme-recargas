@@ -68,7 +68,7 @@ export const TUTORIAL_CATALOG: TutorialGuide[] = [
     category: 'GERAL',
     estimatedMinutes: 1,
     routePrefixes: ['/dashboard', '*'],
-    targetRoute: '/dashboard',
+    targetRoute: '*',
     steps: [
       {
         id: 'nav-sidebar',
@@ -154,8 +154,8 @@ export const TUTORIAL_CATALOG: TutorialGuide[] = [
     steps: [
       {
         id: 'entries-filters',
-        title: '1. Filtre rapidamente por status ou busca',
-        description: 'Use a busca e os filtros rápidos para encontrar OS abertas, em bancada, prontas para retirada ou entregues.',
+        title: '1. Filtre por status, Abertura ou Encerramento',
+        description: 'Use a busca, os filtros de status e o seletor Abertura | Encerramento na barra de período — ideal no fim do dia para conferir todas as OS entregues na data.',
         selector: '[data-tour="entries-filters"]',
         placement: 'bottom'
       },

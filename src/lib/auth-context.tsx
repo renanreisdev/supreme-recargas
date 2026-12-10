@@ -12,6 +12,115 @@ const AUTH_STORAGE_KEY = 'supreme_auth_user';
 const AUTH_SESSION_KEY = 'supreme_session_token';
 const IMPERSONATION_STORAGE_KEY = 'agilos_impersonated_tenant';
 
+export function evaluateUserPermission(
+  user: Profile | null | undefined,
+  permission: string
+): boolean {
+  if (!user) return false;
+  if (user.role === 'SUPER_ADMIN') return true;
+
+  // 1. Check if user has explicit granular override in custom_permissions
+  if (user.custom_permissions && typeof user.custom_permissions[permission] === 'boolean') {
+    return user.custom_permissions[permission];
+  }
+
+  // 2. Check if user belongs to a permission group
+  if (user.group_id) {
+    try {
+      const groups = AppStore.getPermissionGroups(user.tenant_id);
+      const group = groups.find(g => g.id === user.group_id);
+      if (group && group.permissions && typeof group.permissions[permission] === 'boolean') {
+        return group.permissions[permission];
+      }
+    } catch {
+      // fallback to role
+    }
+  }
+
+  // 3. Fallback to base role permissions
+  switch (permission) {
+    case 'manage_company':
+    case 'manage_users':
+    case 'manage_models':
+    case 'manage_services':
+    case 'manage_prices':
+    case 'customize_kanban':
+    case 'view_financial_reports':
+    case 'view_revenue_dashboard':
+    case 'view_audit_logs':
+    case 'edit_entry':
+    case 'reopen_entry':
+    case 'delete_entry':
+    case 'close_uncompleted_entry':
+    case 'apply_discount_on_delivery':
+    case 'change_assigned_technician':
+    case 'transfer_assigned_tech_order':
+    case 'edit_other_technician_orders':
+    case 'adjust_item_services':
+    case 'change_item_model':
+    case 'orders_edit':
+    case 'orders_cancel':
+    case 'orders_reopen':
+    case 'orders_discount':
+    case 'catalog_manage':
+    case 'allow_zero_value_delivery':
+    case 'cash_register_view_expected':
+    case 'manage_pickup_reminders':
+      return user.role === 'ADMINISTRADOR';
+
+    case 'view_dashboard':
+      return ['ADMINISTRADOR', 'ATENDENTE', 'TECNICO'].includes(user.role);
+
+    case 'create_entry':
+    case 'view_entries':
+    case 'view_pickup_reminders':
+    case 'register_delivery':
+    case 'print_ticket':
+    case 'view_customers':
+    case 'create_customer':
+    case 'edit_customer':
+    case 'orders_view':
+    case 'orders_create':
+    case 'orders_print':
+    case 'cash_register_operate':
+    case 'cash_register_sangria':
+    case 'cash_register_close':
+      return ['ADMINISTRADOR', 'ATENDENTE'].includes(user.role);
+
+    case 'technical_workbench':
+    case 'register_weight':
+    case 'register_diagnosis':
+    case 'update_tech_status':
+    case 'technical_update':
+      return ['ADMINISTRADOR', 'TECNICO'].includes(user.role);
+
+    default:
+      return false;
+  }
+}
+
+export function resolveDefaultHomeRoute(
+  user: Profile | null | undefined,
+  checkPerm?: (permission: string) => boolean
+): string {
+  if (!user) return '/login';
+  if (user.role === 'SUPER_ADMIN') return '/super-admin';
+
+  const check = checkPerm || ((perm: string) => evaluateUserPermission(user, perm));
+
+  if (check('view_dashboard')) return '/dashboard';
+  if (check('view_entries') || check('orders_view')) return '/entradas';
+  if (check('create_entry') || check('orders_create')) return '/entradas/nova';
+  if (check('technical_workbench')) return '/bancada';
+  if (check('view_pickup_reminders') || check('register_delivery')) return '/retiradas';
+  if (check('view_customers')) return '/clientes';
+  if (check('cash_register_operate')) return '/caixa';
+  if (check('view_financial_reports')) return '/relatorios';
+  if (check('manage_company') || check('manage_users')) return '/empresa';
+
+  return '/entradas';
+}
+
 export function getBrowserDeviceDescription(): string {
   if (typeof window === 'undefined') return 'Dispositivo Web';
   const ua = window.navigator.userAgent;
@@ -402,88 +511,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const hasPermission = (permission: string): boolean => {
-    if (!currentUser) return false;
-    if (currentUser.role === 'SUPER_ADMIN') return true;
-
-    // 1. Check if user has explicit granular override in custom_permissions
-    if (currentUser.custom_permissions && typeof currentUser.custom_permissions[permission] === 'boolean') {
-      return currentUser.custom_permissions[permission];
-    }
-
-    // 2. Check if user belongs to a permission group
-    if (currentUser.group_id) {
-      try {
-        const groups = AppStore.getPermissionGroups(currentUser.tenant_id);
-        const group = groups.find(g => g.id === currentUser.group_id);
-        if (group && group.permissions && typeof group.permissions[permission] === 'boolean') {
-          return group.permissions[permission];
-        }
-      } catch (e) {
-        // fallback to role
-      }
-    }
-
-    // 3. Fallback to base role permissions
-    switch (permission) {
-      // Admin exclusive permissions (can be granted to others via custom_permissions or group)
-      case 'manage_company':
-      case 'manage_users':
-      case 'manage_models':
-      case 'manage_services':
-      case 'manage_prices':
-      case 'customize_kanban':
-      case 'view_financial_reports':
-      case 'view_revenue_dashboard':
-      case 'view_audit_logs':
-      case 'edit_entry':
-      case 'reopen_entry':
-      case 'delete_entry':
-      case 'close_uncompleted_entry':
-      case 'apply_discount_on_delivery':
-      case 'change_assigned_technician':
-      case 'transfer_assigned_tech_order':
-      case 'edit_other_technician_orders':
-      case 'adjust_item_services':
-      case 'change_item_model':
-      case 'orders_edit':
-      case 'orders_cancel':
-      case 'orders_reopen':
-      case 'orders_discount':
-      case 'catalog_manage':
-      case 'allow_zero_value_delivery':
-      case 'cash_register_view_expected':
-      case 'manage_pickup_reminders':
-        return currentUser.role === 'ADMINISTRADOR';
-
-      // Attendant & Admin permissions (Balcão de Atendimento)
-      case 'create_entry':
-      case 'view_entries':
-      case 'view_pickup_reminders':
-      case 'register_delivery':
-      case 'print_ticket':
-      case 'view_customers':
-      case 'create_customer':
-      case 'edit_customer':
-      case 'orders_view':
-      case 'orders_create':
-      case 'orders_print':
-      case 'cash_register_operate':
-      case 'cash_register_sangria':
-      case 'cash_register_close':
-        return ['ADMINISTRADOR', 'ATENDENTE'].includes(currentUser.role);
-
-      // Technician & Admin permissions (Bancada Técnica)
-      case 'technical_workbench':
-      case 'register_weight':
-      case 'register_diagnosis':
-      case 'update_tech_status':
-      case 'technical_update':
-        return ['ADMINISTRADOR', 'TECNICO'].includes(currentUser.role);
-
-      default:
-        // SECURITY: deny unknown permissions by default.
-        return false;
-    }
+    return evaluateUserPermission(currentUser, permission);
   };
 
   return (

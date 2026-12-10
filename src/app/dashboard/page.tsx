@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Wrench,
   TrendingUp,
@@ -17,9 +18,10 @@ import {
   AlertTriangle,
   ArrowUpRight,
   BarChart3,
-  Users
+  Users,
+  Lock
 } from 'lucide-react';
-import { useAuth } from '@/lib/auth-context';
+import { useAuth, resolveDefaultHomeRoute } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { ServiceOrderItem, ServiceOrder, WorkflowState, KanbanColumnColor } from '@/types';
 import { formatCurrency } from '@/lib/utils';
@@ -50,6 +52,7 @@ const STAGE_BAR_COLORS: Record<KanbanColumnColor, string> = {
 };
 
 export default function DashboardPage() {
+  const router = useRouter();
   const { currentCompany, currentUser, hasPermission } = useAuth();
   const [items, setItems] = useState<ServiceOrderItem[]>([]);
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
@@ -125,6 +128,15 @@ export default function DashboardPage() {
     setEndDate(range.endDate);
   };
 
+  const canViewDashboard = hasPermission('view_dashboard');
+  const fallbackRoute = resolveDefaultHomeRoute(currentUser, hasPermission);
+
+  useEffect(() => {
+    if (currentUser && !canViewDashboard && fallbackRoute !== '/dashboard') {
+      router.replace(fallbackRoute);
+    }
+  }, [currentUser, canViewDashboard, fallbackRoute, router]);
+
   const metrics = useMemo(() => {
     return computeDashboardMetrics({
       orders,
@@ -141,6 +153,29 @@ export default function DashboardPage() {
   }, [orders, items, workflowStates, settings.pickup_reminder_config, startDate, endDate, currentCompany]);
 
   if (!currentUser) return null;
+
+  if (!canViewDashboard) {
+    return (
+      <div className="max-w-xl mx-auto mt-12 p-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center mx-auto">
+          <Lock className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+          Acesso ao Dashboard Desabilitado
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          Seu perfil de acesso está configurado para ir diretamente às telas operacionais sem visualizar a Visão Geral.
+        </p>
+        {fallbackRoute !== '/dashboard' && (
+          <Link href={fallbackRoute}>
+            <Button className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl">
+              Ir para Minha Tela Inicial
+            </Button>
+          </Link>
+        )}
+      </div>
+    );
+  }
 
   const canViewFinancials = canUserViewDashboardFinancials(currentUser, hasPermission);
   const canCreateEntry = hasPermission('create_entry');

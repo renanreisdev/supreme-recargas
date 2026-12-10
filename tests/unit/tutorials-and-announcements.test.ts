@@ -9,6 +9,7 @@ import {
   sanitizeSafeUrl
 } from '@/lib/tutorials';
 import {
+  ANNOUNCEMENT_TEMPLATES,
   getNextAutoPopupAnnouncement,
   isAnnouncementVisibleForUser
 } from '@/lib/announcements';
@@ -150,6 +151,23 @@ describe('Central de Tutoriais & Avisos de Novidades', () => {
     });
     expect(isAnnouncementVisibleForUser(timelineAnnouncement, balcaoUser, balcaoHasPerm, now)).toBe(true);
     expect(isAnnouncementVisibleForUser(timelineAnnouncement, balcaoUser, () => false, now)).toBe(false);
+
+    // Mesmo usuário ADMINISTRADOR com override negando view_dashboard não recebe aviso do Dashboard
+    const dashboardAnnouncement = makeAnnouncement({
+      target_roles: ['ADMINISTRADOR', 'ATENDENTE', 'TECNICO'],
+      required_permissions: ['view_dashboard']
+    });
+    expect(isAnnouncementVisibleForUser(dashboardAnnouncement, adminUser, () => false, now)).toBe(false);
+    expect(
+      ANNOUNCEMENT_TEMPLATES.some(
+        (t) => t.key === 'novo-dashboard-radar' && t.data.required_permissions.includes('view_dashboard')
+      )
+    ).toBe(true);
+    expect(
+      ANNOUNCEMENT_TEMPLATES.some(
+        (t) => t.key === 'filtro-encerramento-entradas' && t.data.required_permissions.includes('view_entries')
+      )
+    ).toBe(true);
   });
 
   it('seleciona apenas o pop-up único elegante, respeita leitura e não spamma usuários recém-criados', () => {

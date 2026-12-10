@@ -29,16 +29,18 @@ export function BottomNav({ onToggleMenu }: BottomNavProps) {
   return (
     <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-xl px-2 py-1 flex items-center justify-around select-none print:hidden">
       {/* Dashboard */}
-      <Link
-        href="/dashboard"
-        className={cn(
-          "flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-semibold transition-colors min-w-[56px]",
-          isDashboard ? "text-emerald-600 dark:text-emerald-400 font-bold" : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
-        )}
-      >
-        <LayoutDashboard className={cn("w-5 h-5 mb-0.5", isDashboard && "stroke-[2.5px]")} />
-        <span>Início</span>
-      </Link>
+      {hasPermission('view_dashboard') && (
+        <Link
+          href="/dashboard"
+          className={cn(
+            "flex flex-col items-center justify-center py-1 px-2 rounded-lg text-[10px] font-semibold transition-colors min-w-[56px]",
+            isDashboard ? "text-emerald-600 dark:text-emerald-400 font-bold" : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+          )}
+        >
+          <LayoutDashboard className={cn("w-5 h-5 mb-0.5", isDashboard && "stroke-[2.5px]")} />
+          <span>Início</span>
+        </Link>
+      )}
 
       {/* Bancada */}
       {(hasPermission('technical_workbench') || hasPermission('workbench_view')) && (

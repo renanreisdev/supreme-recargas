@@ -129,6 +129,7 @@ const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'change_assigned_technician', label: 'Alterar Técnico da OS para Outro Técnico', description: 'Permite reatribuir ou alterar o técnico responsável de uma comanda para outro profissional (não é puxar para si, mas definir outro técnico)', category: 'Gestão' },
   { key: 'manage_models', label: 'Gerenciar Catálogo & Preços', description: 'Permite cadastrar modelos e alterar preços padrão', category: 'Gestão' },
   { key: 'manage_services', label: 'Gerenciar Serviços & Procedimentos', description: 'Permite criar, editar e precificar serviços solicitados da oficina', category: 'Gestão' },
+  { key: 'view_dashboard', label: 'Visualizar Dashboard (Visão Geral)', description: 'Permite acessar o painel executivo de indicadores, ritmo de 7 dias e radar da oficina', category: 'Gestão' },
   { key: 'view_financial_reports', label: 'Relatórios Financeiros', description: 'Permite visualizar faturamento e formas de pagamento', category: 'Gestão' },
   { key: 'cash_register_operate', label: 'Operar Frente de Caixa (Abrir & Lançar Entradas)', description: 'Permite abrir o caixa e lançar suprimentos e vendas avulsas no balcão', category: 'Financeiro & Caixa' },
   { key: 'cash_register_sangria', label: 'Lançar Sangrias (Retiradas de Caixa)', description: 'Permite registrar retiradas em dinheiro e sangrias da gaveta', category: 'Financeiro & Caixa' },
@@ -760,7 +761,13 @@ function CompanySettingsContent() {
     setGroupDefaultRole(group.default_role || 'ATENDENTE');
     setGroupMaxDiscount(group.default_max_discount_percent !== undefined ? group.default_max_discount_percent : (group.default_role === 'ADMINISTRADOR' ? 100 : 10));
     setGroupInactivityTimeout(group.default_inactivity_timeout_minutes ?? 0);
-    setGroupPermissions(group.permissions || {});
+    setGroupPermissions({
+      ...(group.permissions || {}),
+      view_dashboard:
+        typeof group.permissions?.view_dashboard === 'boolean'
+          ? group.permissions.view_dashboard
+          : true
+    });
     setShowGroupModal(true);
   };
 
@@ -771,6 +778,11 @@ function CompanySettingsContent() {
       return;
     }
 
+    const normalizedPermissions: Record<string, boolean> = { ...groupPermissions };
+    AVAILABLE_PERMISSIONS.forEach(p => {
+      normalizedPermissions[p.key] = Boolean(groupPermissions[p.key]);
+    });
+
     try {
       if (editingGroup) {
         AppStore.updatePermissionGroup(editingGroup.id, {
@@ -779,7 +791,7 @@ function CompanySettingsContent() {
           default_role: groupDefaultRole,
           default_max_discount_percent: Math.min(100, Math.max(0, Number(groupMaxDiscount) || 0)),
           default_inactivity_timeout_minutes: Math.max(0, Number(groupInactivityTimeout) || 0),
-          permissions: groupPermissions
+          permissions: normalizedPermissions
         }, currentUser.full_name);
         toast.success(`Grupo "${groupName.trim()}" atualizado com sucesso!`);
       } else {
@@ -790,7 +802,7 @@ function CompanySettingsContent() {
           default_role: groupDefaultRole,
           default_max_discount_percent: Math.min(100, Math.max(0, Number(groupMaxDiscount) || 0)),
           default_inactivity_timeout_minutes: Math.max(0, Number(groupInactivityTimeout) || 0),
-          permissions: groupPermissions
+          permissions: normalizedPermissions
         }, currentUser.full_name);
         toast.success(`Grupo "${groupName.trim()}" criado com sucesso!`);
       }
@@ -939,9 +951,9 @@ function CompanySettingsContent() {
         if (u.role === 'ADMINISTRADOR' || u.role === 'SUPER_ADMIN') {
           initialPerms[p.key] = true;
         } else if (u.role === 'ATENDENTE') {
-          initialPerms[p.key] = ['create_entry', 'view_entries', 'register_delivery', 'print_ticket', 'view_customers', 'create_customer', 'edit_customer'].includes(p.key);
+          initialPerms[p.key] = ['view_dashboard', 'create_entry', 'view_entries', 'register_delivery', 'print_ticket', 'view_customers', 'create_customer', 'edit_customer'].includes(p.key);
         } else if (u.role === 'TECNICO') {
-          initialPerms[p.key] = ['technical_workbench', 'register_weight', 'register_diagnosis', 'update_tech_status'].includes(p.key);
+          initialPerms[p.key] = ['view_dashboard', 'technical_workbench', 'register_weight', 'register_diagnosis', 'update_tech_status'].includes(p.key);
         }
       }
     });

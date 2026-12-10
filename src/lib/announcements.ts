@@ -34,6 +34,51 @@ export interface AnnouncementTemplate {
 
 export const ANNOUNCEMENT_TEMPLATES: AnnouncementTemplate[] = [
   {
+    key: 'novo-dashboard-radar',
+    label: 'Novo Dashboard Executivo & Radar',
+    data: {
+      title: 'Novo Dashboard: Painel Executivo & Radar da Oficina',
+      summary:
+        'A Visão Geral foi reformulada para mostrar em segundos o ritmo de OS abertas e encerradas, gargalos da bancada e alertas de retirada.',
+      bullets: [
+        'Gráfico dos últimos 7 dias comparando OS abertas e OS encerradas.',
+        'Distribuição em tempo real da bancada por etapa do Kanban e carga por técnico.',
+        'Radares Top 5 com os itens há mais tempo na bancada e OS prontas aguardando retirada.',
+        'Atalho de 1 clique para conferir OS encerradas hoje (valores financeiros visíveis apenas para perfis autorizados).'
+      ],
+      category: 'NOVIDADE',
+      display_mode: 'POPUP_ONCE',
+      target_roles: ['ADMINISTRADOR', 'ATENDENTE', 'TECNICO'],
+      required_permissions: ['view_dashboard'],
+      tutorial_id: 'primeiros-passos-navegacao',
+      action_url: '/dashboard',
+      action_label: 'Abrir Novo Dashboard',
+      version_tag: 'v1.5'
+    }
+  },
+  {
+    key: 'filtro-encerramento-entradas',
+    label: 'Filtro por Encerramento em Entradas',
+    data: {
+      title: 'Novo filtro por Data de Encerramento em Entradas & Histórico',
+      summary:
+        'Agora você pode alternar entre Abertura e Encerramento em Entradas & Histórico para conferir no fim do dia todas as OS entregues na data.',
+      bullets: [
+        'Alterne entre Abertura e Encerramento direto na barra de período em Entradas & Histórico.',
+        'No modo Encerramento, as OS entregues aparecem ordenadas da mais recente para a mais antiga, com o total conferido no período.',
+        'Salve Encerramento + Hoje como seu filtro padrão ou defina como padrão da empresa em Configurações.'
+      ],
+      category: 'MELHORIA',
+      display_mode: 'POPUP_ONCE',
+      target_roles: ['ADMINISTRADOR', 'ATENDENTE', 'TECNICO'],
+      required_permissions: ['view_entries', 'orders_view'],
+      tutorial_id: 'consultar-os-linha-tempo',
+      action_url: '/entradas?dateField=CLOSED_AT&datePreset=HOJE',
+      action_label: 'Conferir Encerradas Hoje',
+      version_tag: 'v1.5'
+    }
+  },
+  {
     key: 'hub-windows-service',
     label: 'Hub Local como Serviço Windows',
     data: {
@@ -188,7 +233,6 @@ export function isAnnouncementVisibleForUser(
   }
 
   if (
-    user.role !== 'ADMINISTRADOR' &&
     announcement.required_permissions.length > 0 &&
     !announcement.required_permissions.some((perm) => hasPermission(perm))
   ) {
