@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { ServiceOrder } from '@/types';
 import { AppStore } from '@/lib/store';
+import { formatCurrency } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/lib/toast';
@@ -15,6 +16,7 @@ export interface ReopenOrderModalProps {
   onClose: () => void;
   onSuccess: () => void;
   userName?: string;
+  userId?: string;
 }
 
 export function ReopenOrderModal({
@@ -22,13 +24,16 @@ export function ReopenOrderModal({
   isOpen,
   onClose,
   onSuccess,
-  userName = 'Atendente'
+  userName = 'Atendente',
+  userId
 }: ReopenOrderModalProps) {
   const [reopenReason, setReopenReason] = useState('Cliente solicitou reteste/retrabalho na bancada');
+  const [reversePayments, setReversePayments] = useState(true);
 
   useEffect(() => {
     if (isOpen) {
       setReopenReason('Cliente solicitou reteste/retrabalho na bancada');
+      setReversePayments(true);
     }
   }, [isOpen]);
 
@@ -36,13 +41,27 @@ export function ReopenOrderModal({
 
   if (!isOpen || !order) return null;
 
+  const paidAmount = Number(order.paid_amount) || 0;
+  const hasFinancialSettlement =
+    paidAmount > 0 ||
+    order.financial_status === 'PAGO' ||
+    order.financial_status === 'PAGO_PARCIAL';
+
   const handleConfirmReopen = (e: React.FormEvent) => {
     e.preventDefault();
 
     try {
       const orderNum = order.order_number;
-      AppStore.reopenServiceOrder(order.id, reopenReason, userName);
-      toast.info(`Ordem de serviço #${orderNum} reaberta e enviada à bancada!`);
+      const shouldReverse = hasFinancialSettlement ? reversePayments : false;
+      AppStore.reopenServiceOrder(order.id, reopenReason, userName, {
+        reversePayments: shouldReverse,
+        performedById: userId
+      });
+      toast.info(
+        shouldReverse
+          ? `Ordem de serviço #${orderNum} reaberta com estorno da baixa financeira anterior!`
+          : `Ordem de serviço #${orderNum} reaberta e enviada à bancada!`
+      );
       onSuccess();
       onClose();
     } catch (err: any) {
@@ -58,7 +77,7 @@ export function ReopenOrderModal({
           Reabertura de Ordem de Serviço
         </h3>
         <p className="text-xs text-slate-500">
-          A ordem <strong>{order.order_number}</strong> voltará ao status &ldquo;Em Andamento&rdquo; e seus itens retornarão à bancada técnica.
+          A ordem <strong>{order.order_number}</strong> voltará ao status &ldquo;Em Andamento&rdquo;, os dados de entrega anterior serão limpos e seus itens retornarão à bancada técnica.
         </p>
 
         <form onSubmit={handleConfirmReopen} className="space-y-3">
@@ -73,6 +92,28 @@ export function ReopenOrderModal({
               className="h-9 text-xs rounded-xl"
             />
           </div>
+
+          {hasFinancialSettlement && (
+            <label className="flex items-start gap-2.5 p-3 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reversePayments}
+                onChange={e => setReversePayments(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded accent-amber-600 cursor-pointer"
+              />
+              <div className="space-y-1 text-xs">
+                <div className="font-bold text-slate-900 dark:text-slate-100">
+                  Estornar pagamento / baixa financeira anterior
+                  {paidAmount > 0 ? ` (${formatCurrency(paidAmount)})` : ''}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                  {reversePayments
+                    ? 'Zera o valor pago, remove os lançamentos de pagamento vinculados (e estorna do caixa aberto se recebido em dinheiro), voltando para Pendente — ideal para encerramento equivocado.'
+                    : 'Mantém o pagamento já registrado pelo cliente — ideal para reteste ou garantia sem nova cobrança.'}
+                </p>
+              </div>
+            </label>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button 

@@ -1125,6 +1125,7 @@ function EntriesListContent() {
         onClose={() => setOrderToReopen(null)}
         onSuccess={loadData}
         userName={currentUser?.full_name}
+        userId={currentUser?.id}
       />
 
       {/* Modular Delete Order Modal */}

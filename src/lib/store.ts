@@ -6743,15 +6743,78 @@ export class AppStore {
     return order;
   }
 
-  static reopenServiceOrder(orderId: string, reason: string, performedByName?: string): ServiceOrder {
+  static reopenServiceOrder(
+    orderId: string,
+    reason: string,
+    performedByName?: string,
+    options?: {
+      reversePayments?: boolean;
+      performedById?: string;
+    }
+  ): ServiceOrder {
     const data = this.getStoreData();
     const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === orderId);
     if (orderIdx === -1) throw new Error('Ordem de Serviço não encontrada.');
 
+    const nowIso = new Date().toISOString();
+    const shouldReversePayments = options?.reversePayments ?? true;
     const order = data.serviceOrders[orderIdx];
+    const previousPaidAmount = Number(order.paid_amount) || 0;
+    const orderPayments = (data.payments || []).filter((p: Payment) => p.service_order_id === orderId);
+    const hadFinancialSettlement =
+      previousPaidAmount > 0 ||
+      orderPayments.length > 0 ||
+      order.financial_status === 'PAGO' ||
+      order.financial_status === 'PAGO_PARCIAL';
+
     order.status = 'EM_ANDAMENTO';
     order.delivered_at = undefined;
     order.closed_at = undefined;
+    order.delivery_info = undefined;
+
+    const reversedCashMovements: CashRegisterMovement[] = [];
+
+    if (shouldReversePayments) {
+      const totalAmount = Math.max(0, Number(order.total_amount) || 0);
+      order.paid_amount = 0;
+      order.remaining_amount = totalAmount;
+      order.financial_status = totalAmount <= 0 ? 'PAGO' : 'PENDENTE';
+      order.payments = [];
+      data.payments = (data.payments || []).filter((p: Payment) => p.service_order_id !== orderId);
+
+      // Se houve recebimento em dinheiro em caixa atualmente aberto, lança sangria compensatória
+      for (const reg of data.cashRegisters || []) {
+        if (reg.tenant_id !== order.tenant_id || reg.status !== 'ABERTO') continue;
+        const cashReceived = (reg.movements || [])
+          .filter(
+            (m: CashRegisterMovement) =>
+              m.order_id === orderId &&
+              m.type === 'VENDA_ORDEM' &&
+              m.payment_method === 'DINHEIRO'
+          )
+          .reduce((acc: number, m: CashRegisterMovement) => acc + (Number(m.amount) || 0), 0);
+
+        if (cashReceived > 0) {
+          const reversalMovement: CashRegisterMovement = {
+            id: generateUUID(),
+            tenant_id: order.tenant_id,
+            register_id: reg.id,
+            type: 'SANGRIA',
+            amount: cashReceived,
+            payment_method: 'DINHEIRO',
+            order_id: orderId,
+            order_number: order.order_number,
+            description: `Estorno em dinheiro — Reabertura OS #${order.order_number}`,
+            performed_by: options?.performedById || order.opened_by || 'system',
+            performed_by_name: performedByName || 'Administrador',
+            created_at: nowIso
+          };
+          if (!Array.isArray(reg.movements)) reg.movements = [];
+          reg.movements.push(reversalMovement);
+          reversedCashMovements.push(reversalMovement);
+        }
+      }
+    }
 
     if (Array.isArray(order.items)) {
       order.items.forEach((it: ServiceOrderItem) => {
@@ -6764,15 +6827,23 @@ export class AppStore {
 
     this.saveStoreData(data);
 
+    const orderUpdatePayload: Record<string, any> = {
+      status: 'EM_ANDAMENTO',
+      delivered_at: null,
+      closed_at: null,
+      delivery_info: null,
+      updated_at: nowIso
+    };
+    if (shouldReversePayments) {
+      orderUpdatePayload.paid_amount = order.paid_amount;
+      orderUpdatePayload.remaining_amount = order.remaining_amount;
+      orderUpdatePayload.financial_status = order.financial_status;
+    }
+
     this.enqueueOrExecuteMutation({
       table: 'service_orders',
       action: 'UPDATE',
-      payload: {
-        status: 'EM_ANDAMENTO',
-        delivered_at: null,
-        closed_at: null,
-        updated_at: new Date().toISOString()
-      },
+      payload: orderUpdatePayload,
       matchField: 'id',
       matchValue: orderId,
       tenant_id: order.tenant_id
@@ -6784,12 +6855,39 @@ export class AppStore {
       payload: {
         status: 'RECEBIDO',
         completed_at: null,
-        updated_at: new Date().toISOString()
+        updated_at: nowIso
       },
       matchField: 'service_order_id',
       matchValue: orderId,
       tenant_id: order.tenant_id
     });
+
+    if (shouldReversePayments && (orderPayments.length > 0 || previousPaidAmount > 0)) {
+      this.enqueueOrExecuteMutation({
+        table: 'payments',
+        action: 'DELETE',
+        payload: null,
+        matchField: 'service_order_id',
+        matchValue: orderId,
+        tenant_id: order.tenant_id
+      });
+    }
+
+    for (const revMov of reversedCashMovements) {
+      this.enqueueOrExecuteMutation({
+        table: 'cash_register_movements',
+        action: 'INSERT',
+        payload: revMov,
+        tenant_id: order.tenant_id
+      });
+    }
+
+    const financialAuditNote =
+      shouldReversePayments && hadFinancialSettlement
+        ? ` | Estorno financeiro: R$ ${previousPaidAmount.toFixed(2).replace('.', ',')} revertido para ${order.financial_status}`
+        : !shouldReversePayments && previousPaidAmount > 0
+          ? ` | Pagamento anterior de R$ ${previousPaidAmount.toFixed(2).replace('.', ',')} mantido`
+          : '';
 
     this.logAudit({
       tenant_id: order.tenant_id,
@@ -6797,7 +6895,7 @@ export class AppStore {
       action: 'REABERTURA_ORDEM_SERVICO',
       resource: 'service_orders',
       resource_id: orderId,
-      details: `Reaberta OS nº ${order.order_number}. Motivo: ${reason}`
+      details: `Reaberta OS nº ${order.order_number}. Motivo: ${reason}${financialAuditNote}`
     });
 
     return order;
