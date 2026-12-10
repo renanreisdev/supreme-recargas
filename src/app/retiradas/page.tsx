@@ -586,7 +586,7 @@ export default function RetiradasPendentesPage() {
       </div>
 
       {/* Workspace Split: 3-Column Aging Kanban (Left) + Detail & History Side Panel (Right) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+      <div data-tour="pickups-list" className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Left 3 Columns */}
         <div className="xl:col-span-8 grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Column 1: On Time */}

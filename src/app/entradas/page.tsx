@@ -26,10 +26,14 @@ import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
 import { ServiceOrder, CompanySettings } from '@/types';
-import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, matchesDateRange, sanitizeSingleSpaceInput } from '@/lib/utils';
+import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, sanitizeSingleSpaceInput } from '@/lib/utils';
 import {
   computeDateRangeFromPreset,
+  ENTRIES_DATE_FIELD_OPTIONS,
+  EntriesDateField,
   EntriesStatusFilter,
+  getOrderClosingDate,
+  matchesEntriesDateFilter,
   matchesEntriesStatusFilter,
   SHORT_DATE_PRESET_OPTIONS,
   ShortDatePreset
@@ -74,6 +78,21 @@ const ENTRIES_TABLE_COLUMNS: ColumnDefinition[] = [
 function EntriesListContent() {
   const searchParams = useSearchParams();
   const initialSearch = searchParams.get('search') || '';
+  const urlDateFieldRaw = searchParams.get('dateField');
+  const urlDatePresetRaw = searchParams.get('datePreset');
+  const urlStatusRaw = searchParams.get('status');
+
+  const urlDateField: EntriesDateField | null =
+    urlDateFieldRaw === 'OPENED_AT' || urlDateFieldRaw === 'CLOSED_AT' ? urlDateFieldRaw : null;
+  const urlDatePreset: ShortDatePreset | null =
+    urlDatePresetRaw && ['TODOS', 'HOJE', 'ONTEM', '7_DIAS', 'ESTE_MES'].includes(urlDatePresetRaw)
+      ? (urlDatePresetRaw as ShortDatePreset)
+      : null;
+  const urlStatus: EntriesStatusFilter | null =
+    urlStatusRaw && ['ALL', 'PROCESSING', 'READY', 'DELIVERED'].includes(urlStatusRaw)
+      ? (urlStatusRaw as EntriesStatusFilter)
+      : null;
+  const hasUrlFilterOverride = Boolean(!initialSearch && (urlDateField || urlDatePreset || urlStatus));
 
   const { currentCompany, currentUser, hasPermission } = useAuth();
   const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
@@ -81,16 +100,24 @@ function EntriesListContent() {
   const [settings, setSettings] = useState<CompanySettings>(AppStore.getSettings(currentCompany.id));
   const [searchTerm, setSearchTerm] = useState(initialSearch);
   const initialEffective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
-  const initialRange = initialSearch ? { startDate: '', endDate: '' } : computeDateRangeFromPreset(initialEffective.datePreset);
-  const [statusFilter, setStatusFilter] = useState<EntriesStatusFilter>(initialSearch ? 'ALL' : initialEffective.status);
-  const [datePreset, setDatePreset] = useState<EntriesDatePreset>(initialSearch ? 'TODOS' : initialEffective.datePreset);
+  const resolvedInitialPreset: EntriesDatePreset = initialSearch
+    ? 'TODOS'
+    : (urlDatePreset || initialEffective.datePreset);
+  const initialRange = initialSearch ? { startDate: '', endDate: '' } : computeDateRangeFromPreset(resolvedInitialPreset);
+  const [statusFilter, setStatusFilter] = useState<EntriesStatusFilter>(
+    initialSearch ? 'ALL' : (urlStatus || initialEffective.status)
+  );
+  const [dateField, setDateField] = useState<EntriesDateField>(
+    initialSearch ? 'OPENED_AT' : (urlDateField || initialEffective.dateField)
+  );
+  const [datePreset, setDatePreset] = useState<EntriesDatePreset>(resolvedInitialPreset);
   const [startDate, setStartDate] = useState<string>(initialRange.startDate);
   const [endDate, setEndDate] = useState<string>(initialRange.endDate);
   const [hasPersonalDefault, setHasPersonalDefault] = useState<boolean>(() =>
     Boolean(AppStore.getUserScreenFilterPreferences(currentCompany.id, currentUser?.id).entradas)
   );
   const [savedFeedback, setSavedFeedback] = useState(false);
-  const hasManualFilterChangeRef = useRef(false);
+  const hasManualFilterChangeRef = useRef(hasUrlFilterOverride);
   
   // Modal selection states
   const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
@@ -123,6 +150,7 @@ function EntriesListContent() {
       const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
       const range = computeDateRangeFromPreset(effective.datePreset);
       setStatusFilter(effective.status);
+      setDateField(effective.dateField);
       setDatePreset(effective.datePreset);
       setStartDate(range.startDate);
       setEndDate(range.endDate);
@@ -130,7 +158,7 @@ function EntriesListContent() {
   };
 
   useEffect(() => {
-    hasManualFilterChangeRef.current = false;
+    hasManualFilterChangeRef.current = hasUrlFilterOverride;
     loadData();
     const handleUpdate = () => loadData();
     window.addEventListener('supreme_store_updated', handleUpdate);
@@ -141,18 +169,30 @@ function EntriesListContent() {
     setSearchTerm(initialSearch);
     if (initialSearch.trim()) {
       setStatusFilter('ALL');
+      setDateField('OPENED_AT');
       setDatePreset('TODOS');
       setStartDate('');
       setEndDate('');
+    } else if (hasUrlFilterOverride) {
+      hasManualFilterChangeRef.current = true;
+      const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
+      const nextPreset = urlDatePreset || effective.datePreset;
+      const range = computeDateRangeFromPreset(nextPreset);
+      setStatusFilter(urlStatus || effective.status);
+      setDateField(urlDateField || effective.dateField);
+      setDatePreset(nextPreset);
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
     } else if (!hasManualFilterChangeRef.current) {
       const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
       const range = computeDateRangeFromPreset(effective.datePreset);
       setStatusFilter(effective.status);
+      setDateField(effective.dateField);
       setDatePreset(effective.datePreset);
       setStartDate(range.startDate);
       setEndDate(range.endDate);
     }
-  }, [initialSearch, currentCompany.id, currentUser?.id]);
+  }, [initialSearch, hasUrlFilterOverride, urlDateField, urlDatePreset, urlStatus, currentCompany.id, currentUser?.id]);
 
   useEffect(() => {
     const handleHeaderSearchSync = (e: Event) => {
@@ -163,6 +203,7 @@ function EntriesListContent() {
       if (nextQuery.trim()) {
         if (!hasManualFilterChangeRef.current) {
           setStatusFilter('ALL');
+          setDateField('OPENED_AT');
           setDatePreset('TODOS');
           setStartDate('');
           setEndDate('');
@@ -171,6 +212,7 @@ function EntriesListContent() {
         const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser?.id).entradas;
         const range = computeDateRangeFromPreset(effective.datePreset);
         setStatusFilter(effective.status);
+        setDateField(effective.dateField);
         setDatePreset(effective.datePreset);
         setStartDate(range.startDate);
         setEndDate(range.endDate);
@@ -245,7 +287,8 @@ function EntriesListContent() {
     if (!currentUser?.id || datePreset === 'CUSTOM') return;
     AppStore.saveUserScreenFilterPreference(currentCompany.id, currentUser.id, 'entradas', {
       status: statusFilter,
-      datePreset
+      datePreset,
+      dateField
     });
     setHasPersonalDefault(true);
     setSavedFeedback(true);
@@ -260,6 +303,7 @@ function EntriesListContent() {
     const effective = AppStore.getEffectiveScreenFilters(currentCompany.id, currentUser.id).entradas;
     const range = computeDateRangeFromPreset(effective.datePreset);
     setStatusFilter(effective.status);
+    setDateField(effective.dateField);
     setDatePreset(effective.datePreset);
     setStartDate(range.startDate);
     setEndDate(range.endDate);
@@ -267,19 +311,28 @@ function EntriesListContent() {
 
   // Filter Orders & Tab Counts
   const dateAndSearchOrders = orders.filter(
-    o => matchesDateRange(o.opened_at || o.created_at, startDate, endDate) && matchesServiceOrderSearch(o, searchTerm)
+    o => matchesEntriesDateFilter(o, dateField, startDate, endDate) && matchesServiceOrderSearch(o, searchTerm)
   );
   const countAll = dateAndSearchOrders.length;
   const countProcessing = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, 'PROCESSING')).length;
   const countReady = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, 'READY')).length;
   const countDelivered = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, 'DELIVERED')).length;
 
-  const filteredOrders = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, statusFilter));
+  const rawFilteredOrders = dateAndSearchOrders.filter(o => matchesEntriesStatusFilter(o.status, statusFilter));
+  const filteredOrders =
+    dateField === 'CLOSED_AT'
+      ? [...rawFilteredOrders].sort((a, b) => {
+          const aTime = new Date(getOrderClosingDate(a) || 0).getTime();
+          const bTime = new Date(getOrderClosingDate(b) || 0).getTime();
+          return bTime - aTime;
+        })
+      : rawFilteredOrders;
+  const filteredTotalAmount = filteredOrders.reduce((acc, o) => acc + (Number(o.total_amount) || 0), 0);
   const paginatedOrders = paginateItems(filteredOrders, currentPage, pageSize);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [statusFilter, startDate, endDate, searchTerm]);
+  }, [statusFilter, dateField, startDate, endDate, searchTerm]);
 
   return (
     <div className="space-y-6 pb-20">
@@ -319,7 +372,7 @@ function EntriesListContent() {
       </div>
 
       {/* Filter Tabs & Search */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+      <div data-tour="entries-filters" className="flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/60 p-1 rounded-xl border border-slate-200 dark:border-slate-800 w-full sm:w-auto">
           <button
             type="button"
@@ -396,10 +449,30 @@ function EntriesListContent() {
       <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-3 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 mr-1">
-              <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Data de Abertura:</span>
-            </span>
+            <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 mr-1">
+              <Calendar className="w-3.5 h-3.5 text-emerald-600 ml-1.5 shrink-0" />
+              {ENTRIES_DATE_FIELD_OPTIONS.map(opt => {
+                const isSelected = dateField === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      hasManualFilterChangeRef.current = true;
+                      setDateField(opt.value);
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                      isSelected
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                    title={`Filtrar período pela ${opt.label.toLowerCase()}`}
+                  >
+                    {opt.value === 'OPENED_AT' ? 'Abertura' : 'Encerramento'}
+                  </button>
+                );
+              })}
+            </div>
             {SHORT_DATE_PRESET_OPTIONS.map(opt => (
               <button
                 key={opt.value}
@@ -454,9 +527,10 @@ function EntriesListContent() {
                 Limpar Data
               </Button>
             )}
-            {(statusFilter !== 'ALL' || startDate || endDate || searchTerm.trim()) && (
+            {(statusFilter !== 'ALL' || dateField !== 'OPENED_AT' || startDate || endDate || searchTerm.trim()) && (
               <Badge className="bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
                 Exibindo {filteredOrders.length} de {orders.length}
+                {(dateField === 'CLOSED_AT' || startDate || endDate) && ` • Total: ${formatCurrency(filteredTotalAmount)}`}
               </Badge>
             )}
             {savedFeedback && (
@@ -519,7 +593,7 @@ function EntriesListContent() {
       </Card>
 
       {/* Orders List Table (Desktop) & Cards (Mobile) */}
-      <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 overflow-hidden">
+      <Card data-tour="entries-list" className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 overflow-hidden">
         {/* Mobile Cards */}
         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/70">
           {filteredOrders.length === 0 ? (
@@ -676,9 +750,7 @@ function EntriesListContent() {
                       const statusConfig = getStatusBadgeConfig(order.status);
                       const isDelivered = order.status === 'ENTREGUE';
                       const finConfig = getPaymentStatusBadge(order.financial_status);
-                      const closedAt = isDelivered
-                        ? order.delivery_info?.delivered_at || order.delivered_at || order.closed_at
-                        : undefined;
+                      const closedAt = getOrderClosingDate(order);
 
                       const renderCell = (colId: string) => {
                         switch (colId) {

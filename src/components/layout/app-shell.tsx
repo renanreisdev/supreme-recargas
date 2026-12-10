@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
@@ -11,6 +11,21 @@ import { BottomNav } from './bottom-nav';
 import { MustChangePasswordModal } from '@/components/auth/MustChangePasswordModal';
 import { PresetCatalogWizard } from '@/components/presets/PresetCatalogWizard';
 import { BrandIcon } from '@/components/ui/brand-logo';
+import { HelpCenterDrawer } from '@/components/help/HelpCenterDrawer';
+import { InteractiveTourOverlay } from '@/components/help/InteractiveTourOverlay';
+import { AnnouncementsDrawer, AnnouncementPopupModal } from '@/components/help/AnnouncementsModal';
+import { TutorialGuide, markTutorialCompleted } from '@/lib/tutorials';
+import {
+  ANNOUNCEMENTS_UPDATED_EVENT,
+  fetchPublishedAnnouncements,
+  fetchUserReadAnnouncementIds,
+  getCachedUserReadIds,
+  getNextAutoPopupAnnouncement,
+  isAnnouncementVisibleForUser,
+  markAllAnnouncementsAsRead,
+  markAnnouncementAsRead
+} from '@/lib/announcements';
+import type { SystemAnnouncement } from '@/types';
 import { applyAccessibilityToDocument, resetAccessibilityOnDocument } from '@/lib/accessibility';
 import {
   SidebarMode,
@@ -36,11 +51,17 @@ const ROUTE_MODULE_MAP: Array<{ prefix: string; moduleKey: string }> = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { isAuthenticated, isLoading, currentCompany, currentUser, impersonatedTenantId, impersonateCompany } = useAuth();
+  const { isAuthenticated, isLoading, currentCompany, currentUser, impersonatedTenantId, impersonateCompany, hasPermission } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [platformSettings, setPlatformSettings] = useState(() => AppStore.getPlatformSettings());
   const [announcementDismissed, setAnnouncementDismissed] = useState(false);
   const [showPresetWizard, setShowPresetWizard] = useState(false);
+  const [showHelpDrawer, setShowHelpDrawer] = useState(false);
+  const [helpInitialTutorialId, setHelpInitialTutorialId] = useState<string | null>(null);
+  const [showAnnouncementsDrawer, setShowAnnouncementsDrawer] = useState(false);
+  const [activeTour, setActiveTour] = useState<TutorialGuide | null>(null);
+  const [announcements, setAnnouncements] = useState<SystemAnnouncement[]>([]);
+  const [readAnnouncementIds, setReadAnnouncementIds] = useState<string[]>([]);
   const [, setStoreVersion] = useState(0);
   const { uiPrefs, saveUiPrefs } = useUserUiPreferences();
 
@@ -263,6 +284,125 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     currentCompany?.id
   ]);
 
+  const loadAnnouncementsState = useCallback(async () => {
+    if (!isAuthenticated || !currentUser?.id) {
+      setAnnouncements([]);
+      setReadAnnouncementIds([]);
+      return;
+    }
+    setReadAnnouncementIds(getCachedUserReadIds(currentUser.id));
+    const [published, reads] = await Promise.all([
+      fetchPublishedAnnouncements(),
+      fetchUserReadAnnouncementIds(currentUser.id)
+    ]);
+    setAnnouncements(published);
+    setReadAnnouncementIds(reads);
+  }, [isAuthenticated, currentUser?.id]);
+
+  useEffect(() => {
+    if (!isAuthenticated || isPublicPage || !currentUser?.id) return;
+    loadAnnouncementsState();
+    const onUpdated = () => {
+      loadAnnouncementsState();
+    };
+    window.addEventListener(ANNOUNCEMENTS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(ANNOUNCEMENTS_UPDATED_EVENT, onUpdated);
+  }, [isAuthenticated, isPublicPage, currentUser?.id, loadAnnouncementsState]);
+
+  const visibleAnnouncements = useMemo(
+    () => announcements.filter((a) => isAnnouncementVisibleForUser(a, currentUser, hasPermission)),
+    [announcements, currentUser, hasPermission]
+  );
+
+  const unreadAnnouncementsCount = useMemo(() => {
+    const readSet = new Set(readAnnouncementIds);
+    return visibleAnnouncements.filter((a) => !readSet.has(a.id)).length;
+  }, [visibleAnnouncements, readAnnouncementIds]);
+
+  const autoPopupAnnouncement = useMemo(() => {
+    if (
+      isLoading ||
+      !isAuthenticated ||
+      isPublicPage ||
+      currentUser?.must_change_password ||
+      showPresetWizard ||
+      showHelpDrawer ||
+      showAnnouncementsDrawer ||
+      Boolean(activeTour)
+    ) {
+      return null;
+    }
+    return getNextAutoPopupAnnouncement(visibleAnnouncements, readAnnouncementIds, currentUser, hasPermission);
+  }, [
+    isLoading,
+    isAuthenticated,
+    isPublicPage,
+    currentUser,
+    hasPermission,
+    showPresetWizard,
+    showHelpDrawer,
+    showAnnouncementsDrawer,
+    activeTour,
+    visibleAnnouncements,
+    readAnnouncementIds
+  ]);
+
+  const handleMarkAnnouncementRead = async (announcementId: string) => {
+    if (!currentUser?.id) return;
+    const next = await markAnnouncementAsRead(currentUser.id, announcementId);
+    setReadAnnouncementIds(next);
+  };
+
+  const handleMarkAllAnnouncementsRead = async () => {
+    if (!currentUser?.id) return;
+    const next = await markAllAnnouncementsAsRead(
+      currentUser.id,
+      visibleAnnouncements.map((a) => a.id)
+    );
+    setReadAnnouncementIds(next);
+  };
+
+  const handleLaunchTutorial = async (
+    guide: TutorialGuide,
+    startInteractiveTour = true,
+    announcementId?: string
+  ) => {
+    if (announcementId && currentUser?.id) {
+      await handleMarkAnnouncementRead(announcementId);
+    }
+    setShowAnnouncementsDrawer(false);
+    setShowHelpDrawer(false);
+
+    if (!startInteractiveTour) {
+      setHelpInitialTutorialId(guide.id);
+      setShowHelpDrawer(true);
+      return;
+    }
+
+    const targetBase = guide.targetRoute.split('?')[0];
+    if (guide.targetRoute && pathname !== targetBase) {
+      router.push(guide.targetRoute);
+      window.setTimeout(() => {
+        setActiveTour(guide);
+      }, 320);
+      return;
+    }
+
+    setActiveTour(guide);
+  };
+
+  const handleNavigateAnnouncementAction = async (url: string, announcementId?: string) => {
+    if (announcementId && currentUser?.id) {
+      await handleMarkAnnouncementRead(announcementId);
+    }
+    setShowAnnouncementsDrawer(false);
+    if (url.startsWith('/')) {
+      router.push(url);
+    } else if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   if (isPublicPage) {
     return <main className="min-h-screen bg-slate-950 text-slate-100">{children}</main>;
   }
@@ -296,6 +436,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           onToggleMobileMenu={() => setMobileMenuOpen(!mobileMenuOpen)}
           sidebarMode={uiPrefs.sidebarMode}
           onChangeSidebarMode={mode => handleChangeSidebarMode(mode, false)}
+          onOpenHelp={() => {
+            setHelpInitialTutorialId(null);
+            setShowHelpDrawer(true);
+          }}
+          onOpenAnnouncements={() => setShowAnnouncementsDrawer(true)}
+          unreadAnnouncementsCount={unreadAnnouncementsCount}
         />
 
         {/* Super Admin Support Mode Banner */}
@@ -404,6 +550,58 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         isFirstAccess={true}
         onClose={() => setShowPresetWizard(false)}
         onComplete={() => setShowPresetWizard(false)}
+      />
+
+      {/* Contextual Help Drawer & Interactive Spotlight Tour */}
+      <HelpCenterDrawer
+        isOpen={showHelpDrawer}
+        onClose={() => {
+          setShowHelpDrawer(false);
+          setHelpInitialTutorialId(null);
+        }}
+        pathname={pathname}
+        currentUser={currentUser}
+        hasPermission={hasPermission}
+        initialTutorialId={helpInitialTutorialId}
+        onStartInteractiveTour={(guide) => handleLaunchTutorial(guide, true)}
+      />
+
+      <AnnouncementsDrawer
+        isOpen={showAnnouncementsDrawer}
+        onClose={() => setShowAnnouncementsDrawer(false)}
+        announcements={visibleAnnouncements}
+        readIds={readAnnouncementIds}
+        onMarkRead={handleMarkAnnouncementRead}
+        onMarkAllRead={handleMarkAllAnnouncementsRead}
+        onOpenTutorial={(guide, announcementId) =>
+          handleLaunchTutorial(guide, true, announcementId)
+        }
+        onNavigateAction={handleNavigateAnnouncementAction}
+      />
+
+      <AnnouncementPopupModal
+        announcement={autoPopupAnnouncement}
+        onDismiss={() => {
+          if (autoPopupAnnouncement) {
+            handleMarkAnnouncementRead(autoPopupAnnouncement.id);
+          }
+        }}
+        onOpenTutorial={(guide, announcementId) =>
+          handleLaunchTutorial(guide, true, announcementId)
+        }
+        onNavigateAction={handleNavigateAnnouncementAction}
+      />
+
+      <InteractiveTourOverlay
+        guide={activeTour}
+        onClose={() => setActiveTour(null)}
+        onComplete={(guideId) => {
+          if (currentUser?.id) {
+            markTutorialCompleted(currentUser.id, guideId);
+          }
+          setActiveTour(null);
+          toast.success('Tutorial concluído!');
+        }}
       />
     </div>
   );

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle, X, ArrowRight, Eye, RotateCcw, Keyboard, PanelLeftOpen } from 'lucide-react';
+import { Search, PlusCircle, ExternalLink, QrCode, LogOut, Menu, Zap, Cloud, Sparkles, Sun, Moon, CloudOff, RefreshCw, Server, AlertTriangle, X, ArrowRight, Eye, RotateCcw, Keyboard, PanelLeftOpen, HelpCircle } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useTheme } from '@/lib/theme-context';
@@ -30,12 +30,18 @@ interface HeaderProps {
   onToggleMobileMenu?: () => void;
   sidebarMode?: SidebarMode;
   onChangeSidebarMode?: (mode: SidebarMode) => void;
+  onOpenHelp?: () => void;
+  onOpenAnnouncements?: () => void;
+  unreadAnnouncementsCount?: number;
 }
 
 export function Header({
   onToggleMobileMenu,
   sidebarMode = 'EXPANDED',
-  onChangeSidebarMode
+  onChangeSidebarMode,
+  onOpenHelp,
+  onOpenAnnouncements,
+  unreadAnnouncementsCount = 0
 }: HeaderProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -232,7 +238,7 @@ export function Header({
       </div>
 
       {/* Global Omnibar Search */}
-      <form ref={searchBoxRef} onSubmit={handleSearch} data-ignore-save-shortcut="true" className="relative flex-1 max-w-[220px] sm:max-w-xs md:max-w-md">
+      <form ref={searchBoxRef} onSubmit={handleSearch} data-ignore-save-shortcut="true" data-tour="header-search" className="relative flex-1 max-w-[220px] sm:max-w-xs md:max-w-md">
         <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
         <input
           type="text"
@@ -326,6 +332,39 @@ export function Header({
 
       {/* Header Actions */}
       <div className="flex items-center gap-2 sm:gap-3">
+        {/* Announcements / What's New Trigger */}
+        {currentUser?.id && onOpenAnnouncements && (
+          <button
+            type="button"
+            data-tour="header-announcements"
+            onClick={onOpenAnnouncements}
+            className="relative h-9 px-2.5 rounded-xl border bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700/80 flex items-center gap-1.5 text-xs font-bold transition-all shadow-xs"
+            title="Novidades e atualizações relevantes do Agil OS"
+          >
+            <Sparkles className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+            <span className="hidden xl:inline">Novidades</span>
+            {unreadAnnouncementsCount > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-purple-600 text-white text-[10px] font-black flex items-center justify-center leading-none shadow-xs">
+                {unreadAnnouncementsCount > 9 ? '9+' : unreadAnnouncementsCount}
+              </span>
+            )}
+          </button>
+        )}
+
+        {/* Contextual Help & Interactive Tutorials Trigger */}
+        {currentUser?.id && onOpenHelp && (
+          <button
+            type="button"
+            data-tour="header-help"
+            onClick={onOpenHelp}
+            className="h-9 px-2.5 rounded-xl border bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700/80 flex items-center gap-1.5 text-xs font-bold transition-all shadow-xs"
+            title="Tutoriais rápidos e tour guiado desta tela"
+          >
+            <HelpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden xl:inline">Ajuda</span>
+          </button>
+        )}
+
         {/* Per-User Custom Keyboard Shortcuts Trigger */}
         {currentUser?.id && currentCompany?.id && (
           <button
@@ -513,6 +552,7 @@ export function Header({
         {/* Cloud & LAN Hub Sync Status Indicator */}
         <button
           type="button"
+          data-tour="header-sync"
           onClick={() => {
             if (syncState.conflictCount > 0) {
               router.push('/empresa?tab=sincronizacao');
@@ -606,6 +646,7 @@ export function Header({
         {hasPermission('create_entry') && (
           <Button
             size="sm"
+            data-tour="header-new-os"
             onClick={() => router.push('/entradas/nova')}
             className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs h-9 rounded-xl text-white shadow-md shadow-emerald-950/30 px-3 sm:px-4 transition-all hover:scale-[1.02]"
           >

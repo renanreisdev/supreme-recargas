@@ -503,7 +503,7 @@ export function Sidebar({
         )}
 
         {/* Navigation Items grouped by section */}
-        <nav className={cn('flex-1 overflow-y-auto scrollbar-thin', isCompact ? 'px-2 py-2.5 space-y-2' : 'px-3 py-3 space-y-4')}>
+        <nav data-tour="sidebar-nav" className={cn('flex-1 overflow-y-auto scrollbar-thin', isCompact ? 'px-2 py-2.5 space-y-2' : 'px-3 py-3 space-y-4')}>
           {navSections.map((section) => {
             const visibleItems = section.items.filter(i => i.show);
             if (visibleItems.length === 0) return null;

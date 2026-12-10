@@ -1319,7 +1319,7 @@ export default function TechnicianWorkbenchPage() {
       </div>
 
       {/* Kanban Board */}
-      <div className="flex gap-4 overflow-x-auto pb-4 scrollbar-thin">
+      <div data-tour="workbench-board" className="flex gap-4 overflow-x-auto pb-4 scrollbar-thin">
         {workflowStates.map(state => {
           const colItems = getItemsForState(state.code);
           const colorStyles = COLOR_MAP[state.color] || COLOR_MAP.slate;

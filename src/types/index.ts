@@ -1262,3 +1262,32 @@ export interface PresetImportResult {
   addedWorkflowStates: number;
   skippedWorkflowStates: number;
 }
+
+// ============================================================================
+// 10. SYSTEM ANNOUNCEMENTS & INTERACTIVE TUTORIALS
+// ============================================================================
+
+export type AnnouncementCategory = 'NOVIDADE' | 'MELHORIA' | 'IMPORTANTE';
+export type AnnouncementDisplayMode = 'BADGE_ONLY' | 'POPUP_ONCE';
+
+export interface SystemAnnouncement {
+  id: string;
+  title: string;
+  summary: string;
+  bullets: string[];
+  category: AnnouncementCategory;
+  display_mode: AnnouncementDisplayMode;
+  target_roles: UserRole[];
+  required_permissions: string[];
+  image_url?: string | null;
+  tutorial_id?: string | null;
+  action_url?: string | null;
+  action_label?: string | null;
+  version_tag?: string | null;
+  is_published: boolean;
+  published_at?: string | null;
+  expires_at?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}

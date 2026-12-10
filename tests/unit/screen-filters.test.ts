@@ -3,6 +3,8 @@ import { AppStore, MOCK_COMPANY_SUPREME } from '@/lib/store';
 import {
   computeDateRangeFromPreset,
   DEFAULT_SCREEN_FILTERS,
+  getOrderClosingDate,
+  matchesEntriesDateFilter,
   matchesEntriesStatusFilter,
   mergeScreenFilterDefaults,
   normalizeScreenFilterDefaults
@@ -106,7 +108,7 @@ describe('Personalização de Filtros Padrão das Telas (Data e Status)', () => 
 
     const companyEffective = AppStore.getEffectiveScreenFilters(tenantId, userId);
     expect(companyEffective.dashboard).toEqual({ status: 'FINALIZADO', datePreset: '7_DIAS' });
-    expect(companyEffective.entradas).toEqual({ status: 'PROCESSING', datePreset: 'HOJE' });
+    expect(companyEffective.entradas).toEqual({ status: 'PROCESSING', datePreset: 'HOJE', dateField: 'OPENED_AT' });
     expect(companyEffective.relatorios).toEqual({
       datePreset: 'ESTE_MES',
       operationalStatus: 'NAO_ENTREGUES',
@@ -116,11 +118,12 @@ describe('Personalização de Filtros Padrão das Telas (Data e Status)', () => 
     // 3. Usuário salva preferência pessoal na tela Entradas -> sobrepõe apenas Entradas para esse usuário
     AppStore.saveUserScreenFilterPreference(tenantId, userId, 'entradas', {
       status: 'READY',
-      datePreset: 'ESTE_MES'
+      datePreset: 'ESTE_MES',
+      dateField: 'CLOSED_AT'
     });
 
     const userEffective = AppStore.getEffectiveScreenFilters(tenantId, userId);
-    expect(userEffective.entradas).toEqual({ status: 'READY', datePreset: 'ESTE_MES' });
+    expect(userEffective.entradas).toEqual({ status: 'READY', datePreset: 'ESTE_MES', dateField: 'CLOSED_AT' });
     // Dashboard e Relatórios continuam usando o padrão da empresa
     expect(userEffective.dashboard).toEqual({ status: 'FINALIZADO', datePreset: '7_DIAS' });
     expect(userEffective.relatorios.datePreset).toBe('ESTE_MES');
@@ -128,7 +131,7 @@ describe('Personalização de Filtros Padrão das Telas (Data e Status)', () => 
     // 4. Usuário restaura preferência pessoal de Entradas -> volta exatamente para o padrão da empresa
     AppStore.clearUserScreenFilterPreference(tenantId, userId, 'entradas');
     const restoredEffective = AppStore.getEffectiveScreenFilters(tenantId, userId);
-    expect(restoredEffective.entradas).toEqual({ status: 'PROCESSING', datePreset: 'HOJE' });
+    expect(restoredEffective.entradas).toEqual({ status: 'PROCESSING', datePreset: 'HOJE', dateField: 'OPENED_AT' });
   });
 
   it('4. matchesEntriesStatusFilter exclui OS PRONTA (Pronto p/ Entrega), ENTREGUE e CANCELADA do filtro Em Andamento (PROCESSING)', () => {
@@ -152,5 +155,46 @@ describe('Personalização de Filtros Padrão das Telas (Data e Status)', () => 
     expect(matchesEntriesStatusFilter('PRONTA', 'ALL')).toBe(true);
     expect(matchesEntriesStatusFilter('EM_ANDAMENTO', 'ALL')).toBe(true);
     expect(matchesEntriesStatusFilter('ENTREGUE', 'ALL')).toBe(true);
+  });
+
+  it('5. matchesEntriesDateFilter e getOrderClosingDate permitem conferir OS encerradas no dia sem misturar OS em aberto ou reabertas', () => {
+    const abertaDiasAtrasEntregueHoje = {
+      status: 'ENTREGUE',
+      opened_at: '2026-12-01T10:00:00-03:00',
+      delivered_at: '2026-12-09T18:30:00-03:00',
+      delivery_info: { delivered_at: '2026-12-09T18:30:00-03:00' }
+    };
+    const abertaHojeAindaEmBancada = {
+      status: 'EM_ANDAMENTO',
+      opened_at: '2026-12-09T09:00:00-03:00'
+    };
+    const reabertaComDeliveredAntigo = {
+      status: 'EM_ANDAMENTO',
+      opened_at: '2026-12-05T09:00:00-03:00',
+      delivered_at: '2026-12-09T11:00:00-03:00'
+    };
+    const canceladaHoje = {
+      status: 'CANCELADA',
+      opened_at: '2026-12-03T14:00:00-03:00',
+      closed_at: '2026-12-09T16:00:00-03:00'
+    };
+
+    expect(getOrderClosingDate(abertaDiasAtrasEntregueHoje)).toBe('2026-12-09T18:30:00-03:00');
+    expect(getOrderClosingDate(abertaHojeAindaEmBancada)).toBeUndefined();
+    expect(getOrderClosingDate(reabertaComDeliveredAntigo)).toBeUndefined();
+    expect(getOrderClosingDate(canceladaHoje)).toBe('2026-12-09T16:00:00-03:00');
+
+    // Filtro por Encerramento em 09/12/2026
+    expect(matchesEntriesDateFilter(abertaDiasAtrasEntregueHoje, 'CLOSED_AT', '2026-12-09', '2026-12-09')).toBe(true);
+    expect(matchesEntriesDateFilter(abertaHojeAindaEmBancada, 'CLOSED_AT', '2026-12-09', '2026-12-09')).toBe(false);
+    expect(matchesEntriesDateFilter(reabertaComDeliveredAntigo, 'CLOSED_AT', '2026-12-09', '2026-12-09')).toBe(false);
+    expect(matchesEntriesDateFilter(canceladaHoje, 'CLOSED_AT', '2026-12-09', '2026-12-09')).toBe(true);
+
+    // Mesmo sem datas informadas (TODOS), modo CLOSED_AT oculta OS em aberto
+    expect(matchesEntriesDateFilter(abertaHojeAindaEmBancada, 'CLOSED_AT', '', '')).toBe(false);
+
+    // Modo Abertura continua filtrando por opened_at
+    expect(matchesEntriesDateFilter(abertaDiasAtrasEntregueHoje, 'OPENED_AT', '2026-12-09', '2026-12-09')).toBe(false);
+    expect(matchesEntriesDateFilter(abertaHojeAindaEmBancada, 'OPENED_AT', '2026-12-09', '2026-12-09')).toBe(true);
   });
 });

@@ -1,10 +1,11 @@
-import { toLocalDateYMD } from '@/lib/utils';
+import { matchesDateRange, toLocalDateYMD } from '@/lib/utils';
 
 export type ShortDatePreset = 'TODOS' | 'HOJE' | 'ONTEM' | '7_DIAS' | 'ESTE_MES';
 export type ReportsDatePreset = 'TODOS' | 'HOJE' | 'ONTEM' | '7_DIAS' | '30_DIAS' | 'ESTE_MES' | 'MES_ANTERIOR';
 
 export type DashboardStatusFilter = 'NAO_FINALIZADOS' | 'FINALIZADO' | 'ENTREGUE' | 'TODOS';
 export type EntriesStatusFilter = 'ALL' | 'PROCESSING' | 'READY' | 'DELIVERED';
+export type EntriesDateField = 'OPENED_AT' | 'CLOSED_AT';
 export type ReportsOperationalStatusFilter =
   | ''
   | 'NAO_ENTREGUES'
@@ -26,6 +27,7 @@ export interface DashboardFilterDefaults {
 export interface EntriesFilterDefaults {
   status?: EntriesStatusFilter;
   datePreset?: ShortDatePreset;
+  dateField?: EntriesDateField;
 }
 
 export interface ReportsFilterDefaults {
@@ -53,7 +55,8 @@ export const DEFAULT_SCREEN_FILTERS: ResolvedScreenFilters = {
   },
   entradas: {
     status: 'ALL',
-    datePreset: 'TODOS'
+    datePreset: 'TODOS',
+    dateField: 'OPENED_AT'
   },
   relatorios: {
     datePreset: 'TODOS',
@@ -94,6 +97,11 @@ export const ENTRIES_STATUS_OPTIONS: Array<{ value: EntriesStatusFilter; label: 
   { value: 'DELIVERED', label: 'Entregues' }
 ];
 
+export const ENTRIES_DATE_FIELD_OPTIONS: Array<{ value: EntriesDateField; label: string }> = [
+  { value: 'OPENED_AT', label: 'Data de Abertura' },
+  { value: 'CLOSED_AT', label: 'Data de Encerramento' }
+];
+
 export const REPORTS_OPERATIONAL_STATUS_OPTIONS: Array<{ value: ReportsOperationalStatusFilter; label: string }> = [
   { value: '', label: 'Todos os Status' },
   { value: 'NAO_ENTREGUES', label: 'Em Aberto (Não Entregues)' },
@@ -117,6 +125,7 @@ const SHORT_DATE_SET = new Set<string>(SHORT_DATE_PRESET_OPTIONS.map(o => o.valu
 const REPORTS_DATE_SET = new Set<string>(REPORTS_DATE_PRESET_OPTIONS.map(o => o.value));
 const DASHBOARD_STATUS_SET = new Set<string>(DASHBOARD_STATUS_OPTIONS.map(o => o.value));
 const ENTRIES_STATUS_SET = new Set<string>(ENTRIES_STATUS_OPTIONS.map(o => o.value));
+const ENTRIES_DATE_FIELD_SET = new Set<string>(ENTRIES_DATE_FIELD_OPTIONS.map(o => o.value));
 const REPORTS_OP_STATUS_SET = new Set<string>(REPORTS_OPERATIONAL_STATUS_OPTIONS.map(o => o.value));
 const REPORTS_PAY_STATUS_SET = new Set<string>(REPORTS_PAYMENT_STATUS_OPTIONS.map(o => o.value));
 
@@ -147,6 +156,9 @@ export function normalizeScreenFilterDefaults(raw?: unknown): ScreenFilterDefaul
     }
     if (typeof e.datePreset === 'string' && SHORT_DATE_SET.has(e.datePreset)) {
       normalizedEntries.datePreset = e.datePreset as ShortDatePreset;
+    }
+    if (typeof e.dateField === 'string' && ENTRIES_DATE_FIELD_SET.has(e.dateField)) {
+      normalizedEntries.dateField = e.dateField as EntriesDateField;
     }
     if (Object.keys(normalizedEntries).length > 0) {
       result.entradas = normalizedEntries;
@@ -249,4 +261,40 @@ export function matchesEntriesStatusFilter(
     return normalized !== 'PRONTA' && normalized !== 'ENTREGUE' && normalized !== 'CANCELADA';
   }
   return true;
+}
+
+export interface OrderDateCandidate {
+  status?: string;
+  opened_at?: string;
+  created_at?: string;
+  closed_at?: string;
+  delivered_at?: string;
+  delivery_info?: {
+    delivered_at?: string;
+  };
+}
+
+export function getOrderClosingDate(order: OrderDateCandidate): string | undefined {
+  const normalizedStatus = (order.status || '').trim().toUpperCase();
+  if (normalizedStatus === 'ENTREGUE') {
+    return order.delivery_info?.delivered_at || order.delivered_at || order.closed_at || undefined;
+  }
+  if (normalizedStatus === 'CANCELADA') {
+    return order.closed_at || undefined;
+  }
+  return undefined;
+}
+
+export function matchesEntriesDateFilter(
+  order: OrderDateCandidate,
+  dateField: EntriesDateField,
+  startDate: string,
+  endDate: string
+): boolean {
+  if (dateField === 'CLOSED_AT') {
+    const closingDate = getOrderClosingDate(order);
+    if (!closingDate) return false;
+    return matchesDateRange(closingDate, startDate, endDate);
+  }
+  return matchesDateRange(order.opened_at || order.created_at, startDate, endDate);
 }

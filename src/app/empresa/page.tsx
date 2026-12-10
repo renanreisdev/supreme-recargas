@@ -56,7 +56,9 @@ import {
   DASHBOARD_STATUS_OPTIONS,
   DashboardStatusFilter,
   DEFAULT_SCREEN_FILTERS,
+  ENTRIES_DATE_FIELD_OPTIONS,
   ENTRIES_STATUS_OPTIONS,
+  EntriesDateField,
   EntriesStatusFilter,
   mergeScreenFilterDefaults,
   REPORTS_DATE_PRESET_OPTIONS,
@@ -1111,7 +1113,7 @@ function CompanySettingsContent() {
       </div>
 
       {/* Navigation Tabs (5 Distinct Tabs: Equipe, Grupos, Empresa, Regras Operacionais, Impressão & Comandas) */}
-      <div className="flex items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto">
+      <div data-tour="company-tabs" className="flex items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto">
         <button
           type="button"
           onClick={() => setActiveTab('equipe')}
@@ -2557,6 +2559,30 @@ function CompanySettingsContent() {
                       className="text-xs rounded-xl"
                     >
                       {ENTRIES_STATUS_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      Filtrar período por
+                    </label>
+                    <Select
+                      value={defaultScreenFilters.entradas.dateField}
+                      onChange={e =>
+                        setDefaultScreenFilters(prev => ({
+                          ...prev,
+                          entradas: {
+                            ...prev.entradas,
+                            dateField: e.target.value as EntriesDateField
+                          }
+                        }))
+                      }
+                      className="text-xs rounded-xl"
+                    >
+                      {ENTRIES_DATE_FIELD_OPTIONS.map(opt => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>

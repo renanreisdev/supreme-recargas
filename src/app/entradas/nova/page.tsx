@@ -959,7 +959,7 @@ export default function NovaEntradaPage() {
           </div>
         </div>
         {/* Customer Selection Card */}
-        <Card className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 relative z-30">
+        <Card data-tour="new-os-customer" className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm bg-white dark:bg-slate-900 relative z-30">
           <CardHeader className="p-4 md:p-5 bg-slate-50/50 dark:bg-slate-950/40 border-b border-slate-100 dark:border-slate-800/80">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1048,7 +1048,7 @@ export default function NovaEntradaPage() {
         </Card>
 
         {/* Equipment & Service Items Section */}
-        <div className="space-y-4">
+        <div data-tour="new-os-items" className="space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center font-bold text-xs">
@@ -1581,6 +1581,7 @@ export default function NovaEntradaPage() {
               <Button
                 type="submit"
                 data-save-shortcut="true"
+                data-tour="new-os-submit"
                 className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl px-6 h-10 text-xs md:text-sm shadow-lg shadow-emerald-600/20 gap-2"
                 title={`Emitir Ordem de Serviço & Imprimir (Atalho: ${formatShortcutForDisplay(uiPrefs.shortcuts.global_save)})`}
               >

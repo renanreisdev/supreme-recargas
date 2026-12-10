@@ -62,6 +62,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
+import { AnnouncementsManagerTab } from '@/components/super-admin/AnnouncementsManagerTab';
 import { Company, Plan, Subscription, Profile, UserRole, BusinessSegment, SubscriptionStatus, PlatformSaasSettings } from '@/types';
 
 export default function SuperAdminPage() {
@@ -69,7 +70,7 @@ export default function SuperAdminPage() {
   const { currentUser, impersonateCompany } = useAuth();
 
   // State
-  const [activeTab, setActiveTab] = useState<'tenants' | 'plans' | 'users' | 'calculator' | 'settings'>('tenants');
+  const [activeTab, setActiveTab] = useState<'tenants' | 'plans' | 'users' | 'calculator' | 'announcements' | 'settings'>('tenants');
   const [companies, setCompanies] = useState<Company[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
@@ -1248,6 +1249,19 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
         </button>
 
         <button
+          onClick={() => setActiveTab('announcements')}
+          className={cn(
+            "flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all",
+            activeTab === 'announcements'
+              ? "border-purple-600 text-purple-600 dark:text-purple-400"
+              : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+          )}
+        >
+          <Megaphone className="w-4 h-4" />
+          <span>Novidades & Avisos</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('settings')}
           className={cn(
             "flex items-center gap-2 px-4 py-2.5 text-xs font-bold border-b-2 transition-all",
@@ -2317,6 +2331,11 @@ Incluso: Emissão de Comandas, Bancada Técnica Kanban, Rastreio e Impressão T�
           </form>
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* TAB 6: NOVIDADES & AVISOS PARA USUÁRIOS                              */}
+      {/* ===================================================================== */}
+      {activeTab === 'announcements' && <AnnouncementsManagerTab />}
 
       {/* ===================================================================== */}
       {/* MODAL: CADASTRAR NOVA EMPRESA (TENANT)                                */}
