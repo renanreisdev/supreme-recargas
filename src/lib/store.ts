@@ -6314,6 +6314,22 @@ export class AppStore {
 
     // Check parent order overall status using tenant workflow stage configuration
     const effectiveStates = this.resolveEffectiveTenantStates(data, parentOrder.tenant_id);
+    let completedAtDbUpdate: string | null | undefined = undefined;
+    if (updates.status) {
+      const nextIsCompleted = this.isItemStatusCompleted(parentOrder.tenant_id, updates.status, effectiveStates);
+      const nextIsCancelled = this.isItemStatusCancelled(parentOrder.tenant_id, updates.status, effectiveStates);
+      if (nextIsCompleted) {
+        if (!targetItem.completed_at) {
+          targetItem.completed_at = nowIso;
+          completedAtDbUpdate = nowIso;
+        }
+      } else if (!nextIsCancelled) {
+        if (targetItem.completed_at) {
+          targetItem.completed_at = undefined;
+          completedAtDbUpdate = null;
+        }
+      }
+    }
     parentOrder.status = this.computeOrderOperationalStatus(parentOrder, effectiveStates);
 
     this.saveStoreData(data);
@@ -6327,6 +6343,7 @@ export class AppStore {
       updated_at: targetItem.updated_at
     };
     if (updates.status) dbItemUpdates.status = updates.status;
+    if (completedAtDbUpdate !== undefined) dbItemUpdates.completed_at = completedAtDbUpdate;
     if (updates.current_state_id && isValidUUID(updates.current_state_id)) dbItemUpdates.current_state_id = updates.current_state_id;
     if (updates.result_code !== undefined) {
       dbItemUpdates.result_code = updates.result_code || null;
@@ -6614,7 +6631,10 @@ export class AppStore {
       notes: effectiveDeliveryNotes
     };
 
-    // Mark all items as ENTREGUE
+    // Mark all items as ENTREGUE preserving existing technical completed_at
+    const itemIdsMissingCompletedAt = Array.isArray(order.items)
+      ? order.items.filter((it: ServiceOrderItem) => !it.completed_at).map((it: ServiceOrderItem) => it.id)
+      : [];
     if (Array.isArray(order.items)) {
       order.items.forEach((it: ServiceOrderItem) => {
         it.status = 'ENTREGUE';
@@ -6666,13 +6686,26 @@ export class AppStore {
       action: 'UPDATE',
       payload: {
         status: 'ENTREGUE',
-        completed_at: deliveredAt,
         updated_at: deliveredAt
       },
       matchField: 'service_order_id',
       matchValue: orderId,
       tenant_id: order.tenant_id
     });
+
+    for (const missingItemId of itemIdsMissingCompletedAt) {
+      this.enqueueOrExecuteMutation({
+        table: 'service_order_items',
+        action: 'UPDATE',
+        payload: {
+          completed_at: deliveredAt,
+          updated_at: deliveredAt
+        },
+        matchField: 'id',
+        matchValue: missingItemId,
+        tenant_id: order.tenant_id
+      });
+    }
 
     for (const pay of checkoutPayments) {
       this.enqueueOrExecuteMutation({
@@ -6722,7 +6755,10 @@ export class AppStore {
 
     if (Array.isArray(order.items)) {
       order.items.forEach((it: ServiceOrderItem) => {
-        if (it.status === 'ENTREGUE') it.status = 'RECEBIDO';
+        if (it.status === 'ENTREGUE') {
+          it.status = 'RECEBIDO';
+          it.completed_at = undefined;
+        }
       });
     }
 
@@ -6747,6 +6783,7 @@ export class AppStore {
       action: 'UPDATE',
       payload: {
         status: 'RECEBIDO',
+        completed_at: null,
         updated_at: new Date().toISOString()
       },
       matchField: 'service_order_id',

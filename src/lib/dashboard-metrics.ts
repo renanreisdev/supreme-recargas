@@ -256,7 +256,7 @@ export function formatDurationCompact(hours: number | null): string {
   if (hours === null || !Number.isFinite(hours) || hours < 0) return '—';
   const totalMinutes = Math.round(hours * 60);
   if (totalMinutes < 60) {
-    return `${Math.max(1, totalMinutes)}min`;
+    return totalMinutes <= 0 ? '0min' : `${totalMinutes}min`;
   }
   if (hours < 24) {
     const wholeHours = Math.floor(hours);

@@ -742,6 +742,123 @@ describe('Dashboard Executivo & Radar Operacional', () => {
       expect(metrics.executive.openedDelta).toBeNull();
       expect(metrics.executive.closedDelta).toBeNull();
       expect(metrics.executive.revenueDelta).toBeNull();
+      expect(formatDurationCompact(0)).toBe('0min');
+    });
+
+    it('grava completed_at ao finalizar item na bancada, limpa ao reabrir e não sobrescreve na entrega', () => {
+      vi.useFakeTimers();
+      try {
+        const memStorage = new Map<string, string>();
+        const origLs = (globalThis as any).localStorage;
+        const origWin = (globalThis as any).window;
+        (globalThis as any).localStorage = {
+          getItem: (k: string) => memStorage.get(k) ?? null,
+          setItem: (k: string, v: string) => memStorage.set(k, String(v)),
+          removeItem: (k: string) => memStorage.delete(k),
+          clear: () => memStorage.clear()
+        };
+        if (!(globalThis as any).window) {
+          (globalThis as any).window = {
+            dispatchEvent: vi.fn(),
+            localStorage: (globalThis as any).localStorage
+          };
+        }
+
+        const enqueueSpy = vi.spyOn(AppStore, 'enqueueOrExecuteMutation').mockResolvedValue(undefined as any);
+        const tenantId = 'comp-supreme-001';
+        AppStore.updateSettings(tenantId, { cash_register_policy: 'OPTIONAL' }, 'Admin');
+
+        const customer = AppStore.addCustomer(
+          { tenant_id: tenantId, name: 'Cliente Lead Time', phone: '11988887777' },
+          'Admin'
+        );
+
+        vi.setSystemTime(new Date('2026-12-09T10:00:00-03:00'));
+        const order = AppStore.addServiceOrder(
+          {
+            tenant_id: tenantId,
+            customer_id: customer.id,
+            opened_by: 'usr-admin-01',
+            opened_by_name: 'Atendente',
+            items: [
+              {
+                model_id: 'mod-hp664',
+                internal_identifier: 'LT-001',
+                services: [{ service_id: 'srv-rec', unit_price: 50, quantity: 1 }]
+              }
+            ]
+          },
+          'Atendente'
+        );
+        const itemId = order.items![0].id;
+        expect(order.items![0].completed_at).toBeUndefined();
+
+        // 1. Técnico conclui na bancada às 11:30 -> completed_at gravado
+        vi.setSystemTime(new Date('2026-12-09T11:30:00-03:00'));
+        enqueueSpy.mockClear();
+        const completedItem = AppStore.updateOrderItemStatus(
+          itemId,
+          { status: 'FINALIZADO', result_code: '100% OK / Concluído' },
+          'Técnico'
+        );
+        const techCompletionAt = completedItem.completed_at;
+        expect(techCompletionAt).toBe(new Date('2026-12-09T11:30:00-03:00').toISOString());
+        const itemCompletedMut = enqueueSpy.mock.calls.find(
+          (c) => c[0]?.table === 'service_order_items' && c[0]?.action === 'UPDATE'
+        );
+        expect(itemCompletedMut?.[0].payload.completed_at).toBe(techCompletionAt);
+
+        // 2. Volta item para EM_RECARGA -> limpa completed_at localmente e no DB
+        enqueueSpy.mockClear();
+        const reopenedItem = AppStore.updateOrderItemStatus(
+          itemId,
+          { status: 'EM_RECARGA' },
+          'Técnico'
+        );
+        expect(reopenedItem.completed_at).toBeUndefined();
+        const itemReopenedMut = enqueueSpy.mock.calls.find(
+          (c) => c[0]?.table === 'service_order_items' && c[0]?.action === 'UPDATE'
+        );
+        expect(itemReopenedMut?.[0].payload.completed_at).toBeNull();
+
+        // 3. Conclui novamente às 12:00 e entrega no balcão às 15:00 -> completed_at permanece 12:00
+        vi.setSystemTime(new Date('2026-12-09T12:00:00-03:00'));
+        const finalItem = AppStore.updateOrderItemStatus(
+          itemId,
+          { status: 'FINALIZADO', result_code: '100% OK / Concluído' },
+          'Técnico'
+        );
+        const expectedCompletedIso = finalItem.completed_at!;
+
+        vi.setSystemTime(new Date('2026-12-09T15:00:00-03:00'));
+        enqueueSpy.mockClear();
+        const deliveredOrder = AppStore.deliverServiceOrder(
+          order.id,
+          {
+            receiver_name: 'Cliente Lead Time',
+            payments: [{ payment_method: 'PIX', amount: 50 }]
+          },
+          'Atendente',
+          'usr-admin-01'
+        );
+
+        expect(deliveredOrder.delivered_at).toBe(new Date('2026-12-09T15:00:00-03:00').toISOString());
+        expect(deliveredOrder.items![0].completed_at).toBe(expectedCompletedIso);
+
+        const bulkDeliveryItemMut = enqueueSpy.mock.calls.find(
+          (c) =>
+            c[0]?.table === 'service_order_items' &&
+            c[0]?.action === 'UPDATE' &&
+            c[0]?.matchField === 'service_order_id'
+        );
+        expect(bulkDeliveryItemMut?.[0].payload.status).toBe('ENTREGUE');
+        expect(bulkDeliveryItemMut?.[0].payload.completed_at).toBeUndefined();
+
+        (globalThis as any).localStorage = origLs;
+        (globalThis as any).window = origWin;
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });
