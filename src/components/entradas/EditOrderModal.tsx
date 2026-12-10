@@ -32,15 +32,32 @@ export function EditOrderModal({
   const [technicians, setTechnicians] = useState<Profile[]>([]);
   const [customerId, setCustomerId] = useState('');
   const [technicianId, setTechnicianId] = useState('');
+  const [fallbackTechOption, setFallbackTechOption] = useState<{ id: string; name: string } | null>(null);
   const [notes, setNotes] = useState('');
   const [internalNotes, setInternalNotes] = useState('');
 
   useEffect(() => {
     if (isOpen && order) {
       setCustomers(AppStore.getCustomers(tenantId));
-      setTechnicians(AppStore.getEligibleTechnicians(tenantId));
+      const eligibleTechs = AppStore.getEligibleTechnicians(tenantId);
+      setTechnicians(eligibleTechs);
       setCustomerId(order.customer_id || '');
-      setTechnicianId(order.assigned_technician_id || '');
+
+      const itemWithTech = (order.items || []).find(it => Boolean(it.assigned_technician_id));
+      const resolvedTechId = order.assigned_technician_id || itemWithTech?.assigned_technician_id || '';
+      const resolvedTechName =
+        order.assigned_technician_name || itemWithTech?.assigned_technician_name || '';
+
+      setTechnicianId(resolvedTechId);
+      if (resolvedTechId && !eligibleTechs.some(t => t.id === resolvedTechId)) {
+        setFallbackTechOption({
+          id: resolvedTechId,
+          name: resolvedTechName || 'Técnico atribuído'
+        });
+      } else {
+        setFallbackTechOption(null);
+      }
+
       setNotes(order.notes || '');
       setInternalNotes(order.internal_notes || '');
     }
@@ -58,13 +75,16 @@ export function EditOrderModal({
     }
 
     const tech = technicians.find(t => t.id === technicianId);
+    const resolvedTechName =
+      tech?.full_name ||
+      (fallbackTechOption?.id === technicianId ? fallbackTechOption.name : undefined);
     try {
       AppStore.updateServiceOrderDetails(
         order.id,
         {
           customer_id: customerId,
-          assigned_technician_id: technicianId || undefined,
-          assigned_technician_name: tech?.full_name || undefined,
+          assigned_technician_id: technicianId,
+          assigned_technician_name: resolvedTechName || undefined,
           notes: normalizeSingleSpaceText(notes),
           internal_notes: normalizeSingleSpaceText(internalNotes)
         },
@@ -136,6 +156,11 @@ export function EditOrderModal({
               className="text-xs rounded-xl h-10"
             >
               <option value="">Nenhum / Atribuir na Oficina</option>
+              {fallbackTechOption && (
+                <option value={fallbackTechOption.id}>
+                  {fallbackTechOption.name} (Atual)
+                </option>
+              )}
               {technicians.map(tech => (
                 <option key={tech.id} value={tech.id}>
                   {tech.full_name} ({tech.group_name || tech.role})

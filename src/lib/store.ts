@@ -6301,10 +6301,16 @@ export class AppStore {
           this.recalculateOrderTotals(order, nowIso);
         }
 
-        // Se a ordem não tiver técnico, atribui este
-        if (updates.assigned_technician_id && !order.assigned_technician_id) {
-          order.assigned_technician_id = updates.assigned_technician_id;
-          order.assigned_technician_name = techName || currentItem.assigned_technician_name;
+        // Sincroniza técnico responsável da OS quando os itens têm técnico atribuído ou removido
+        if (updates.assigned_technician_id !== undefined) {
+          const firstAssignedItem = order.items.find((it: ServiceOrderItem) => Boolean(it.assigned_technician_id));
+          order.assigned_technician_id = firstAssignedItem?.assigned_technician_id || undefined;
+          order.assigned_technician_name = firstAssignedItem
+            ? firstAssignedItem.assigned_technician_name ||
+              (firstAssignedItem.assigned_technician_id
+                ? (data.profiles || []).find((p: Profile) => p.id === firstAssignedItem.assigned_technician_id)?.full_name
+                : undefined)
+            : undefined;
         }
 
         break;
@@ -6386,6 +6392,14 @@ export class AppStore {
       action: 'UPDATE',
       payload: {
         status: parentOrder.status,
+        ...(updates.assigned_technician_id !== undefined
+          ? {
+              assigned_technician_id: isValidUUID(parentOrder.assigned_technician_id)
+                ? parentOrder.assigned_technician_id
+                : null,
+              assigned_technician_name: parentOrder.assigned_technician_name || null
+            }
+          : {}),
         ...(waivedAmount > 0 || restoredAmount > 0
           ? {
               subtotal_amount: parentOrder.subtotal_amount,
@@ -6992,8 +7006,17 @@ export class AppStore {
       diffs.push(`Cliente de "${old.customer?.name || 'N/A'}" para "${matchedCustomer.name}"`);
     }
 
-    let nextTechId = old.assigned_technician_id;
-    let nextTechName = old.assigned_technician_name;
+    const itemWithTech = (old.items || []).find(it => Boolean(it.assigned_technician_id));
+    const effectiveOldTechId = old.assigned_technician_id || itemWithTech?.assigned_technician_id || undefined;
+    const effectiveOldTechName =
+      old.assigned_technician_name ||
+      itemWithTech?.assigned_technician_name ||
+      (effectiveOldTechId
+        ? (data.profiles || []).find((p: Profile) => p.id === effectiveOldTechId)?.full_name
+        : undefined);
+
+    let nextTechId = effectiveOldTechId;
+    let nextTechName = effectiveOldTechName;
     let techChanged = false;
     if (updates.assigned_technician_id !== undefined) {
       const normalizedTechId = updates.assigned_technician_id || undefined;
@@ -7005,9 +7028,9 @@ export class AppStore {
       if (!normalizedTechId) {
         normalizedTechName = undefined;
       }
-      if (normalizedTechId !== old.assigned_technician_id) {
+      if (normalizedTechId !== effectiveOldTechId) {
         techChanged = true;
-        diffs.push(`Técnico de "${old.assigned_technician_name || 'Sem técnico'}" para "${normalizedTechName || 'Sem técnico'}"`);
+        diffs.push(`Técnico de "${effectiveOldTechName || 'Sem técnico'}" para "${normalizedTechName || 'Sem técnico'}"`);
       }
       nextTechId = normalizedTechId;
       nextTechName = normalizedTechName;
@@ -7028,15 +7051,19 @@ export class AppStore {
     }
 
     const wfStates: WorkflowState[] = data.workflowStates || [];
+    const updatedItemTechIds: string[] = [];
     const updatedItems = (old.items || []).map(it => {
-      const isFinishedItem =
-        this.isItemStatusCompleted(old.tenant_id, it.status, wfStates) ||
+      const isClosedOrCancelled =
         this.isItemStatusCancelled(old.tenant_id, it.status, wfStates) ||
         (it.status || '').trim().toUpperCase() === 'ENTREGUE';
+      const shouldSyncItemTech = techChanged && !isClosedOrCancelled;
+      if (shouldSyncItemTech) {
+        updatedItemTechIds.push(it.id);
+      }
       return {
         ...it,
         ...(nextCustomerObj ? { customer_name: nextCustomerObj.name, customer: nextCustomerObj } : {}),
-        ...(techChanged && !isFinishedItem
+        ...(shouldSyncItemTech
           ? {
               assigned_technician_id: nextTechId,
               assigned_technician_name: nextTechName
@@ -7062,19 +7089,42 @@ export class AppStore {
     data.serviceOrders[orderIdx] = updatedOrder;
     this.saveStoreData(data);
 
+    const orderUpdatePayload: Record<string, any> = {
+      customer_id: updatedOrder.customer_id,
+      notes: updatedOrder.notes || null,
+      internal_notes: updatedOrder.internal_notes || null,
+      updated_at: nowIso
+    };
+    if (updates.assigned_technician_id !== undefined || techChanged) {
+      orderUpdatePayload.assigned_technician_id = isValidUUID(updatedOrder.assigned_technician_id)
+        ? updatedOrder.assigned_technician_id
+        : null;
+      orderUpdatePayload.assigned_technician_name = updatedOrder.assigned_technician_name || null;
+    }
+
     this.enqueueOrExecuteMutation({
       table: 'service_orders',
       action: 'UPDATE',
-      payload: {
-        customer_id: updatedOrder.customer_id,
-        notes: updatedOrder.notes || null,
-        internal_notes: updatedOrder.internal_notes || null,
-        updated_at: nowIso
-      },
+      payload: orderUpdatePayload,
       matchField: 'id',
       matchValue: orderId,
       tenant_id: old.tenant_id
     });
+
+    for (const itemIdToSync of updatedItemTechIds) {
+      this.enqueueOrExecuteMutation({
+        table: 'service_order_items',
+        action: 'UPDATE',
+        payload: {
+          assigned_technician_id: isValidUUID(nextTechId) ? nextTechId : null,
+          assigned_technician_name: nextTechName || null,
+          updated_at: nowIso
+        },
+        matchField: 'id',
+        matchValue: itemIdToSync,
+        tenant_id: old.tenant_id
+      });
+    }
 
     this.logAudit({
       tenant_id: old.tenant_id,
@@ -9217,15 +9267,18 @@ export class AppStore {
           });
 
         const cust = (customersData || []).find(c => c.id === o.customer_id);
+        const firstAssignedItem = items.find(it => Boolean(it.assigned_technician_id));
+        const resolvedOrderTechId = o.assigned_technician_id || firstAssignedItem?.assigned_technician_id;
         const resolvedOrderTechName =
           o.assigned_technician_name ||
-          (o.assigned_technician_id ? profilesById.get(o.assigned_technician_id)?.full_name : undefined) ||
+          (resolvedOrderTechId ? profilesById.get(resolvedOrderTechId)?.full_name : undefined) ||
           items.find(it => it.assigned_technician_name)?.assigned_technician_name;
         const resolvedOpenedByName =
           o.opened_by_name || (o.opened_by ? profilesById.get(o.opened_by)?.full_name : undefined);
 
         return {
           ...o,
+          assigned_technician_id: resolvedOrderTechId,
           assigned_technician_name: resolvedOrderTechName,
           opened_by_name: resolvedOpenedByName,
           customer: cust,
