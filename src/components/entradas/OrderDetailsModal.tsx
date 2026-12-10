@@ -19,7 +19,8 @@ import {
   Banknote,
   Gift,
   CheckSquare,
-  ZoomIn
+  ZoomIn,
+  FilePenLine
 } from 'lucide-react';
 import {
   AuditLog,
@@ -65,11 +66,13 @@ export interface OrderDetailsModalProps {
   company?: Company;
   settings?: CompanySettings;
   canReopen?: boolean;
+  canEditDelivered?: boolean;
   canChangeItemModel?: boolean;
   currentUserName?: string;
   onOrderUpdated?: (order: ServiceOrder) => void;
   onOpenDelivery?: (order: ServiceOrder) => void;
   onOpenReopen?: (order: ServiceOrder) => void;
+  onOpenEditDelivered?: (order: ServiceOrder) => void;
   onSendWhatsApp?: (order: ServiceOrder) => void;
 }
 
@@ -99,11 +102,13 @@ export function OrderDetailsModal({
   company,
   settings,
   canReopen = false,
+  canEditDelivered = false,
   canChangeItemModel = false,
   currentUserName = 'Operador',
   onOrderUpdated,
   onOpenDelivery,
   onOpenReopen,
+  onOpenEditDelivered,
   onSendWhatsApp
 }: OrderDetailsModalProps) {
   const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; caption?: string } | null>(null);
@@ -291,6 +296,22 @@ export function OrderDetailsModal({
                 >
                   <PackageCheck className="w-3.5 h-3.5" />
                   <span>Baixa / Entrega</span>
+                </Button>
+              )}
+
+              {isDelivered && canEditDelivered && onOpenEditDelivered && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    onClose();
+                    onOpenEditDelivered(order);
+                  }}
+                  className="text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-800 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs font-bold h-8 rounded-xl px-2.5 gap-1"
+                >
+                  <FilePenLine className="w-3.5 h-3.5" />
+                  <span>Corrigir Baixa</span>
                 </Button>
               )}
 

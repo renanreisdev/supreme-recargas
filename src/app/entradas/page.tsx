@@ -18,7 +18,8 @@ import {
   StickyNote,
   BookmarkCheck,
   Eye,
-  Edit3
+  Edit3,
+  FilePenLine
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -52,6 +53,7 @@ import { DialogModal, DialogModalProps } from '@/components/ui/dialog-modal';
 import { DeliveryCheckoutModal } from '@/components/entradas/DeliveryCheckoutModal';
 import { OrderDetailsModal } from '@/components/entradas/OrderDetailsModal';
 import { EditOrderModal } from '@/components/entradas/EditOrderModal';
+import { EditDeliveredOrderModal } from '@/components/entradas/EditDeliveredOrderModal';
 import { ReopenOrderModal } from '@/components/entradas/ReopenOrderModal';
 import { DeleteOrderModal } from '@/components/entradas/DeleteOrderModal';
 import { PaginationBar } from '@/components/ui/pagination-bar';
@@ -142,6 +144,7 @@ function EntriesListContent() {
   const [selectedOrderForDetails, setSelectedOrderForDetails] = useState<ServiceOrder | null>(null);
   const [selectedOrderForDelivery, setSelectedOrderForDelivery] = useState<ServiceOrder | null>(null);
   const [orderToEdit, setOrderToEdit] = useState<ServiceOrder | null>(null);
+  const [orderToEditDelivered, setOrderToEditDelivered] = useState<ServiceOrder | null>(null);
   const [orderToReopen, setOrderToReopen] = useState<ServiceOrder | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<ServiceOrder | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -154,6 +157,7 @@ function EntriesListContent() {
   const canApplyDiscount = hasPermission('apply_discount_on_delivery') || hasPermission('orders_discount') || currentUser?.role === 'ADMINISTRADOR';
   const canAllowZeroValue = hasPermission('allow_zero_value_delivery') || currentUser?.role === 'ADMINISTRADOR';
   const canEditEntry = hasPermission('edit_entry') || hasPermission('orders_edit') || currentUser?.role === 'ADMINISTRADOR';
+  const canEditDeliveredOrder = hasPermission('edit_delivered_order') || currentUser?.role === 'ADMINISTRADOR';
   const canReopenEntry = hasPermission('reopen_entry') || hasPermission('orders_reopen') || currentUser?.role === 'ADMINISTRADOR';
   const canDeleteEntry = hasPermission('delete_entry') || hasPermission('orders_cancel') || currentUser?.role === 'ADMINISTRADOR';
   const canAdjustItemServices = hasPermission('adjust_item_services') || currentUser?.role === 'ADMINISTRADOR';
@@ -741,6 +745,17 @@ function EntriesListContent() {
                         </Button>
                       </>
                     )}
+                    {isDelivered && canEditDeliveredOrder && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setOrderToEditDelivered(order)}
+                        className="text-sky-600 border-sky-300 text-xs h-8 rounded-xl px-2.5 gap-1"
+                      >
+                        <FilePenLine className="w-3.5 h-3.5" />
+                        <span>Corrigir Baixa</span>
+                      </Button>
+                    )}
                     {isDelivered && canReopenEntry && (
                       <Button
                         size="sm"
@@ -961,6 +976,18 @@ function EntriesListContent() {
                                   </Button>
                                 )}
 
+                                {isDelivered && canEditDeliveredOrder && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setOrderToEditDelivered(order)}
+                                    className="text-sky-600 border-sky-300 dark:border-sky-900/50 hover:bg-sky-50 dark:hover:bg-sky-950/40 text-xs h-8 rounded-xl px-2"
+                                    title="Corrigir dados da OS já baixada (pagamento, NF, retirada)"
+                                  >
+                                    <FilePenLine className="w-3.5 h-3.5" />
+                                  </Button>
+                                )}
+
                                 {isDelivered && canReopenEntry && (
                                   <Button
                                     size="sm"
@@ -1092,6 +1119,7 @@ function EntriesListContent() {
         company={currentCompany}
         settings={settings}
         canReopen={canReopenEntry}
+        canEditDelivered={canEditDeliveredOrder}
         canChangeItemModel={canChangeItemModel}
         currentUserName={currentUser?.full_name || 'Operador'}
         onOrderUpdated={(updatedOrder) => {
@@ -1100,7 +1128,24 @@ function EntriesListContent() {
         }}
         onOpenDelivery={(ord) => setSelectedOrderForDelivery(ord)}
         onOpenReopen={(ord) => setOrderToReopen(ord)}
+        onOpenEditDelivered={(ord) => setOrderToEditDelivered(ord)}
         onSendWhatsApp={(ord) => handleSendWhatsAppOrder(ord)}
+      />
+
+      {/* Post-Delivery Correction Modal */}
+      <EditDeliveredOrderModal
+        isOpen={!!orderToEditDelivered}
+        order={orderToEditDelivered}
+        onClose={() => setOrderToEditDelivered(null)}
+        onSuccess={(updatedOrder) => {
+          loadData();
+          if (selectedOrderForDetails?.id === updatedOrder.id) {
+            setSelectedOrderForDetails({ ...updatedOrder, items: [...(updatedOrder.items || [])] });
+          }
+        }}
+        tenantId={currentCompany.id}
+        userName={currentUser?.full_name}
+        userId={currentUser?.id}
       />
 
       {/* Modular Delivery Checkout Modal */}

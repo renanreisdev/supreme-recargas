@@ -125,6 +125,7 @@ const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'change_item_model', label: 'Trocar Modelo / Item Cadastrado na OS & Bancada', description: 'Permite substituir o modelo/equipamento de um item já aberto na OS (ex.: 667 Preto XL → 667 Preto normal) com registro histórico em auditoria e recálculo opcional de preços', category: 'Oficina' },
   { key: 'customize_kanban', label: 'Personalizar Colunas do Kanban', description: 'Permite editar nomes, cores e etapas das colunas da bancada', category: 'Oficina' },
   { key: 'reopen_entry', label: 'Reabrir Comandas Finalizadas/Entregues', description: 'Permite reverter o status de comandas entregues ou pagas para novo processamento', category: 'Gestão' },
+  { key: 'edit_delivered_order', label: 'Corrigir Dados de OS Já Baixada / Entregue', description: 'Permite corrigir forma de pagamento, número da NF/NFC-e, dados da retirada e observações em OS já entregue (sem alterar valores ou data de encerramento)', category: 'Gestão' },
   { key: 'delete_entry', label: 'Excluir Comandas', description: 'Permite excluir permanentemente comandas e seus itens do sistema', category: 'Gestão' },
   { key: 'change_assigned_technician', label: 'Alterar Técnico da OS para Outro Técnico', description: 'Permite reatribuir ou alterar o técnico responsável de uma comanda para outro profissional (não é puxar para si, mas definir outro técnico)', category: 'Gestão' },
   { key: 'manage_models', label: 'Gerenciar Catálogo & Preços', description: 'Permite cadastrar modelos e alterar preços padrão', category: 'Gestão' },

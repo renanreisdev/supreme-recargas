@@ -44,7 +44,7 @@ import {
   normalizeUserUiPreferences
 } from '@/lib/user-ui-preferences';
 import type { KanbanCardLayoutConfig } from '@/lib/kanban-card-layout';
-import { normalizeSingleSpaceText } from '@/lib/utils';
+import { formatCurrency, getPaymentMethodLabel, normalizeSingleSpaceText } from '@/lib/utils';
 import { 
   Profile, 
   UserRole, 
@@ -1197,6 +1197,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       change_item_model: true,
       customize_kanban: true,
       reopen_entry: true,
+      edit_delivered_order: true,
       delete_entry: true,
       change_assigned_technician: true,
       manage_models: true,
@@ -1241,6 +1242,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       change_item_model: false,
       customize_kanban: false,
       reopen_entry: false,
+      edit_delivered_order: false,
       delete_entry: false,
       change_assigned_technician: false,
       manage_models: false,
@@ -1285,6 +1287,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       change_item_model: false,
       customize_kanban: false,
       reopen_entry: false,
+      edit_delivered_order: false,
       delete_entry: false,
       change_assigned_technician: false,
       manage_models: false,
@@ -7141,6 +7144,304 @@ export class AppStore {
     return updatedOrder;
   }
 
+  static updateDeliveredServiceOrder(
+    orderId: string,
+    updates: {
+      payment_updates?: Array<{ payment_id: string; payment_method: PaymentMethod }>;
+      retroactive_payment_method?: PaymentMethod;
+      nfce_number?: string;
+      receiver_name?: string;
+      receiver_document?: string;
+      receiver_relation?: string;
+      delivery_notes?: string;
+      notes?: string;
+      internal_notes?: string;
+      reason: string;
+    },
+    performedByName?: string,
+    performedById?: string
+  ): {
+    order: ServiceOrder;
+    openCashMovementsUpdated: number;
+    hasClosedCashRegisterPayment: boolean;
+  } {
+    const cleanReason = normalizeSingleSpaceText(updates.reason || '');
+    if (cleanReason.length < 5) {
+      throw new Error('Informe o motivo da correção (mínimo 5 caracteres).');
+    }
+
+    const data = this.getStoreData();
+    const orderIdx = (data.serviceOrders || []).findIndex((o: ServiceOrder) => o.id === orderId);
+    if (orderIdx === -1) throw new Error('Ordem de Serviço não encontrada.');
+
+    const old = data.serviceOrders[orderIdx] as ServiceOrder;
+    if (old.status !== 'ENTREGUE') {
+      throw new Error('Esta correção só pode ser aplicada em Ordens de Serviço já entregues/baixadas.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const diffs: string[] = [];
+    const paymentMutations: Array<{ id: string; payload: Record<string, any> }> = [];
+    const insertedPayments: Payment[] = [];
+    const cashMovementMutations: Array<{ id: string; payload: Record<string, any> }> = [];
+    const matchedCashMovementIds = new Set<string>();
+    let openCashMovementsUpdated = 0;
+    let hasClosedCashRegisterPayment = false;
+
+    const orderPayments = (data.payments || []).filter((p: Payment) => p.service_order_id === orderId);
+
+    // 1. Correção de formas de pagamento existentes (sem alterar valor)
+    if (Array.isArray(updates.payment_updates) && updates.payment_updates.length > 0) {
+      for (const itemUpd of updates.payment_updates) {
+        const payObj = (data.payments || []).find(
+          (p: Payment) => p.id === itemUpd.payment_id && p.service_order_id === orderId
+        );
+        if (!payObj || payObj.payment_method === itemUpd.payment_method) continue;
+
+        const oldMethod = payObj.payment_method;
+        const newMethod = itemUpd.payment_method;
+        payObj.payment_method = newMethod;
+        paymentMutations.push({
+          id: payObj.id,
+          payload: { payment_method: newMethod }
+        });
+        diffs.push(
+          `Pagamento (${formatCurrency(Number(payObj.amount) || 0)}): ${getPaymentMethodLabel(oldMethod)} → ${getPaymentMethodLabel(newMethod)}`
+        );
+
+        // Sincroniza movimento no caixa apenas se o caixa correspondente ainda estiver ABERTO
+        for (const reg of data.cashRegisters || []) {
+          if (reg.tenant_id !== old.tenant_id || !Array.isArray(reg.movements)) continue;
+          const matchingMov = reg.movements.find(
+            (m: CashRegisterMovement) =>
+              !matchedCashMovementIds.has(m.id) &&
+              m.order_id === orderId &&
+              m.type === 'VENDA_ORDEM' &&
+              m.payment_method === oldMethod &&
+              Math.abs((Number(m.amount) || 0) - (Number(payObj.amount) || 0)) < 0.01
+          );
+          if (!matchingMov) continue;
+
+          matchedCashMovementIds.add(matchingMov.id);
+          if (reg.status === 'ABERTO') {
+            matchingMov.payment_method = newMethod;
+            matchingMov.description = `Recebimento da OS #${old.order_number} (${newMethod})`;
+            openCashMovementsUpdated += 1;
+            cashMovementMutations.push({
+              id: matchingMov.id,
+              payload: {
+                payment_method: newMethod,
+                description: matchingMov.description
+              }
+            });
+          } else {
+            hasClosedCashRegisterPayment = true;
+          }
+          break;
+        }
+      }
+    }
+
+    // 2. Anotação retroativa quando OS foi baixada sem registros na tabela payments (ex: Outro PDV)
+    if (
+      updates.retroactive_payment_method &&
+      orderPayments.length === 0 &&
+      (Number(old.paid_amount) || 0) > 0
+    ) {
+      const paidVal = Number(old.paid_amount) || 0;
+      const newPayment: Payment = {
+        id: generateUUID(),
+        tenant_id: old.tenant_id,
+        service_order_id: orderId,
+        amount: paidVal,
+        payment_method: updates.retroactive_payment_method,
+        received_by: performedById || old.delivery_info?.delivered_by || old.opened_by,
+        received_by_name: performedByName || old.delivery_info?.delivered_by_name || 'Administrador',
+        paid_at: old.delivered_at || old.closed_at || nowIso,
+        notes: 'Forma de pagamento anotada posteriormente (ajuste pós-baixa)',
+        created_at: nowIso
+      };
+      if (!Array.isArray(data.payments)) data.payments = [];
+      data.payments.push(newPayment);
+      insertedPayments.push(newPayment);
+      diffs.push(
+        `Forma de pagamento anotada: ${getPaymentMethodLabel(updates.retroactive_payment_method)} (${formatCurrency(paidVal)})`
+      );
+    }
+
+    // 3. Dados da entrega / retirada & NFC-e (preservando delivered_at, delivered_by e valores originais)
+    const oldDelivery: Delivery = old.delivery_info || {
+      delivered_at: old.delivered_at || old.closed_at || nowIso,
+      delivered_by: old.opened_by,
+      delivered_by_name: old.opened_by_name || 'Atendente',
+      receiver_name: old.customer?.name || 'Cliente'
+    };
+
+    const nextReceiverName =
+      updates.receiver_name !== undefined
+        ? normalizeSingleSpaceText(updates.receiver_name) || oldDelivery.receiver_name
+        : oldDelivery.receiver_name;
+    if (updates.receiver_name !== undefined && nextReceiverName !== (oldDelivery.receiver_name || '')) {
+      diffs.push(`Recebedor: "${oldDelivery.receiver_name || '--'}" → "${nextReceiverName}"`);
+    }
+
+    const nextReceiverDoc =
+      updates.receiver_document !== undefined
+        ? updates.receiver_document.trim() || undefined
+        : oldDelivery.receiver_document;
+    if (updates.receiver_document !== undefined && (nextReceiverDoc || '') !== (oldDelivery.receiver_document || '')) {
+      diffs.push(`Doc. recebedor: "${oldDelivery.receiver_document || '--'}" → "${nextReceiverDoc || '--'}"`);
+    }
+
+    const nextReceiverRelation =
+      updates.receiver_relation !== undefined
+        ? normalizeSingleSpaceText(updates.receiver_relation) || undefined
+        : oldDelivery.receiver_relation;
+    if (updates.receiver_relation !== undefined && (nextReceiverRelation || '') !== (oldDelivery.receiver_relation || '')) {
+      diffs.push(`Vínculo: "${oldDelivery.receiver_relation || '--'}" → "${nextReceiverRelation || '--'}"`);
+    }
+
+    const nextNfce =
+      updates.nfce_number !== undefined
+        ? updates.nfce_number.replace(/\s+/g, ' ').trim() || undefined
+        : oldDelivery.nfce_number;
+    if (updates.nfce_number !== undefined && (nextNfce || '') !== (oldDelivery.nfce_number || '')) {
+      diffs.push(`NF/NFC-e: "${oldDelivery.nfce_number || '--'}" → "${nextNfce || '--'}"`);
+    }
+
+    const nextDeliveryNotes =
+      updates.delivery_notes !== undefined
+        ? normalizeSingleSpaceText(updates.delivery_notes) || undefined
+        : oldDelivery.notes;
+    if (updates.delivery_notes !== undefined && (nextDeliveryNotes || '') !== (oldDelivery.notes || '')) {
+      diffs.push('Observação da entrega atualizada');
+    }
+
+    const nextDeliveryInfo: Delivery = {
+      ...oldDelivery,
+      receiver_name: nextReceiverName,
+      receiver_document: nextReceiverDoc,
+      receiver_relation: nextReceiverRelation,
+      nfce_number: nextNfce,
+      notes: nextDeliveryNotes
+    };
+
+    // 4. Observações gerais da OS
+    const nextNotes =
+      updates.notes !== undefined ? normalizeSingleSpaceText(updates.notes) || undefined : old.notes;
+    if (updates.notes !== undefined && (nextNotes || '') !== (old.notes || '')) {
+      diffs.push('Observação da comanda atualizada');
+    }
+
+    const nextInternalNotes =
+      updates.internal_notes !== undefined
+        ? normalizeSingleSpaceText(updates.internal_notes) || undefined
+        : old.internal_notes;
+    if (updates.internal_notes !== undefined && (nextInternalNotes || '') !== (old.internal_notes || '')) {
+      diffs.push('Nota interna atualizada');
+    }
+
+    if (diffs.length === 0) {
+      throw new Error('Nenhuma alteração foi detectada para salvar.');
+    }
+
+    const updatedOrderPayments = (data.payments || []).filter(
+      (p: Payment) => p.service_order_id === orderId
+    );
+    const updatedOrder: ServiceOrder = {
+      ...old,
+      delivery_info: nextDeliveryInfo,
+      notes: nextNotes,
+      internal_notes: nextInternalNotes,
+      payments: updatedOrderPayments.length > 0 ? updatedOrderPayments : old.payments,
+      items: (old.items || []).map(it => ({
+        ...it,
+        order_notes: nextNotes
+      })),
+      updated_at: nowIso
+    };
+
+    data.serviceOrders[orderIdx] = updatedOrder;
+    this.saveStoreData(data);
+
+    // Enfileira apenas campos permitidos (nunca valores ou datas de encerramento)
+    this.enqueueOrExecuteMutation({
+      table: 'service_orders',
+      action: 'UPDATE',
+      payload: {
+        delivery_info: nextDeliveryInfo,
+        notes: nextNotes || null,
+        internal_notes: nextInternalNotes || null,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: orderId,
+      tenant_id: old.tenant_id
+    });
+
+    for (const pm of paymentMutations) {
+      this.enqueueOrExecuteMutation({
+        table: 'payments',
+        action: 'UPDATE',
+        payload: pm.payload,
+        matchField: 'id',
+        matchValue: pm.id,
+        tenant_id: old.tenant_id
+      });
+    }
+
+    for (const newPay of insertedPayments) {
+      this.enqueueOrExecuteMutation({
+        table: 'payments',
+        action: 'INSERT',
+        payload: {
+          id: newPay.id,
+          tenant_id: newPay.tenant_id,
+          service_order_id: newPay.service_order_id,
+          amount: newPay.amount,
+          payment_method: newPay.payment_method,
+          received_by: newPay.received_by,
+          paid_at: newPay.paid_at,
+          notes: newPay.notes
+        },
+        tenant_id: newPay.tenant_id
+      });
+    }
+
+    for (const cm of cashMovementMutations) {
+      this.enqueueOrExecuteMutation({
+        table: 'cash_register_movements',
+        action: 'UPDATE',
+        payload: cm.payload,
+        matchField: 'id',
+        matchValue: cm.id,
+        tenant_id: old.tenant_id
+      });
+    }
+
+    const cashNote =
+      openCashMovementsUpdated > 0
+        ? ' (caixa aberto sincronizado)'
+        : hasClosedCashRegisterPayment
+          ? ' (caixa histórico fechado preservado)'
+          : '';
+
+    this.logAudit({
+      tenant_id: old.tenant_id,
+      user_name: performedByName || 'Administrador',
+      action: 'AJUSTE_OS_BAIXADA',
+      resource: 'service_orders',
+      resource_id: orderId,
+      details: `Ajuste pós-baixa OS #${old.order_number}: ${diffs.join('; ')}${cashNote}. Motivo: ${cleanReason}`
+    });
+
+    return {
+      order: updatedOrder,
+      openCashMovementsUpdated,
+      hasClosedCashRegisterPayment
+    };
+  }
+
   static changeServiceOrderItemModel(
     orderId: string,
     itemId: string,
@@ -8073,6 +8374,27 @@ export class AppStore {
   static getPayments(tenantId: string): Payment[] {
     const data = this.getStoreData();
     return (data.payments || []).filter((p: Payment) => p.tenant_id === tenantId);
+  }
+
+  static getPaymentsByOrder(orderId: string): Payment[] {
+    const data = this.getStoreData();
+    const list = (data.payments || []).filter((p: Payment) => p.service_order_id === orderId);
+    if (list.length > 0) return list;
+    const order = (data.serviceOrders || []).find((o: ServiceOrder) => o.id === orderId);
+    return Array.isArray(order?.payments) ? order.payments : [];
+  }
+
+  static hasClosedCashRegisterMovementForOrder(tenantId: string, orderId: string): boolean {
+    const data = this.getStoreData();
+    return (data.cashRegisters || []).some(
+      (reg: CashRegisterSession) =>
+        reg.tenant_id === tenantId &&
+        reg.status === 'FECHADO' &&
+        Array.isArray(reg.movements) &&
+        reg.movements.some(
+          (m: CashRegisterMovement) => m.order_id === orderId && m.type === 'VENDA_ORDEM'
+        )
+    );
   }
 
   private static getCashRegisterConfig(tenantId: string): {

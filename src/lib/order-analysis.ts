@@ -124,6 +124,8 @@ function mapActionToTitleAndTone(actionRaw?: string): { title: string; tone: Ord
       return { title: action === 'AJUSTE_VALOR_SERVICO' ? 'Valor do serviço ajustado' : 'Serviços atualizados', tone: 'purple' };
     case 'ENTREGA_ORDEM_SERVICO':
       return { title: 'Entregue e baixada', tone: 'emerald' };
+    case 'AJUSTE_OS_BAIXADA':
+      return { title: 'Ajuste pós-baixa', tone: 'amber' };
     case 'REABERTURA_ORDEM_SERVICO':
       return { title: 'OS reaberta', tone: 'rose' };
     case 'CORTESIA_SERVICO':

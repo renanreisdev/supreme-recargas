@@ -49,6 +49,7 @@ export function evaluateUserPermission(
     case 'view_revenue_dashboard':
     case 'view_audit_logs':
     case 'edit_entry':
+    case 'edit_delivered_order':
     case 'reopen_entry':
     case 'delete_entry':
     case 'close_uncompleted_entry':
