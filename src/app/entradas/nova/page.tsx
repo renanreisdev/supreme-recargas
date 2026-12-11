@@ -76,32 +76,16 @@ import { CategoryCombobox } from '@/components/CategoryCombobox';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { dispatchWhatsAppOfficialOrderNotification } from '@/lib/whatsapp-official';
 import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
+import {
+  createDefaultNewOrderItem,
+  mergeInitialNewOrderItems,
+  type NewOrderItemInput,
+  type NewOrderItemServiceInput
+} from '@/lib/new-order-items';
 import { toast } from '@/lib/toast';
 
-interface ServiceItemServiceInput {
-  service_id: string;
-  selected: boolean;
-  unit_price: number;
-  quantity: number;
-  discount_amount: number;
-  is_courtesy?: boolean;
-  field_data?: Record<string, any>;
-}
-
-interface ServiceOrderItemInput {
-  id: string;
-  category_id: string;
-  model_id: string;
-  variant_id?: string;
-  internal_identifier: string; // Serial / IMEI / Final de série
-  reported_issue: string;
-  reception_notes: string;
-  accessories?: string;
-  checklist?: Array<{ item: string; checked: boolean }>;
-  custom_field_values?: Record<string, any>;
-  input_weight_grams?: number;
-  services: ServiceItemServiceInput[];
-}
+type ServiceItemServiceInput = NewOrderItemServiceInput;
+type ServiceOrderItemInput = NewOrderItemInput;
 
 export default function NovaEntradaPage() {
   const router = useRouter();
@@ -166,33 +150,7 @@ export default function NovaEntradaPage() {
     setSettings(stts);
     setTechnicians(AppStore.getEligibleTechnicians(currentCompany.id));
 
-    if (items.length === 0 && cats.length > 0) {
-      const defaultCat = cats[0];
-      const compatibleServices = srvs.filter(s => !s.category_ids || s.category_ids.length === 0 || s.category_ids.includes(defaultCat.id));
-      const initialChecklist = (defaultCat?.checklist_items || []).map(item => ({ item, checked: false }));
-      
-      setItems([
-        {
-          id: '1',
-          category_id: defaultCat.id,
-          model_id: '',
-          internal_identifier: '',
-          reported_issue: '',
-          reception_notes: '',
-          accessories: '',
-          checklist: initialChecklist,
-          custom_field_values: {},
-          input_weight_grams: undefined,
-          services: compatibleServices.map((s, sIdx) => ({
-            service_id: s.id,
-            selected: sIdx === 0, // default first service selected
-            unit_price: s.default_price || 0,
-            quantity: 1,
-            discount_amount: 0
-          }))
-        }
-      ]);
-    }
+    setItems(prevItems => mergeInitialNewOrderItems(prevItems, cats, srvs));
   };
 
   useEffect(() => {
@@ -252,30 +210,7 @@ export default function NovaEntradaPage() {
 
     const defaultCat = categories[0];
     if (defaultCat) {
-      const compatibleServices = allServices.filter(
-        s => !s.category_ids || s.category_ids.length === 0 || s.category_ids.includes(defaultCat.id)
-      );
-      setItems([
-        {
-          id: '1',
-          category_id: defaultCat.id,
-          model_id: '',
-          internal_identifier: '',
-          reported_issue: '',
-          reception_notes: '',
-          accessories: '',
-          checklist: (defaultCat?.checklist_items || []).map(item => ({ item, checked: false })),
-          custom_field_values: {},
-          input_weight_grams: undefined,
-          services: compatibleServices.map((s, sIdx) => ({
-            service_id: s.id,
-            selected: sIdx === 0,
-            unit_price: s.default_price || 0,
-            quantity: 1,
-            discount_amount: 0
-          }))
-        }
-      ]);
+      setItems([createDefaultNewOrderItem(defaultCat, allServices, '1')]);
     } else {
       setItems([]);
     }
@@ -301,62 +236,42 @@ export default function NovaEntradaPage() {
   const handleAddItem = (focusNewItem = false) => {
     const nextId = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const defaultCat = categories[0] || { id: 'cat-default', name: 'Geral', identifier_label: 'Nº de Série' };
-    const compatibleServices = allServices.filter(s => !s.category_ids || s.category_ids.length === 0 || s.category_ids.includes(defaultCat.id));
-    const initialChecklist = (defaultCat?.checklist_items || []).map(item => ({ item, checked: false }));
 
     if (focusNewItem) {
       pendingFocusItemIdRef.current = nextId;
     }
 
-    setItems([
-      ...items,
-      {
-        id: nextId,
-        category_id: defaultCat.id,
-        model_id: '',
-        internal_identifier: '',
-        reported_issue: '',
-        reception_notes: '',
-        accessories: '',
-        checklist: initialChecklist,
-        custom_field_values: {},
-        input_weight_grams: undefined,
-        services: compatibleServices.map((s, sIdx) => ({
-          service_id: s.id,
-          selected: sIdx === 0,
-          unit_price: s.default_price || 0,
-          quantity: 1,
-          discount_amount: 0
-        }))
-      }
-    ]);
+    setItems(prev => [...prev, createDefaultNewOrderItem(defaultCat, allServices, nextId)]);
   };
 
   const handleRemoveItem = (id: string) => {
-    if (items.length <= 1) return;
-    setItems(items.filter(i => i.id !== id));
+    setItems(prev => (prev.length <= 1 ? prev : prev.filter(i => i.id !== id)));
   };
 
   const handleDuplicateItem = (itemId: string) => {
-    const idx = items.findIndex(it => it.id === itemId);
-    if (idx === -1) return;
-    const source = items[idx];
+    const currentIdx = items.findIndex(it => it.id === itemId);
+    if (currentIdx === -1) return;
     const nextId = `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     pendingFocusItemIdRef.current = nextId;
-    const { input_weight_grams: _ignoredWeight, ...clonedCustomFields } = source.custom_field_values || {};
-    const duplicated: ServiceOrderItemInput = {
-      ...source,
-      id: nextId,
-      internal_identifier: '',
-      input_weight_grams: undefined,
-      custom_field_values: clonedCustomFields,
-      checklist: (source.checklist || []).map(chk => ({ ...chk, checked: false })),
-      services: (source.services || []).map(srv => ({ ...srv }))
-    };
-    const nextItems = [...items];
-    nextItems.splice(idx + 1, 0, duplicated);
-    setItems(nextItems);
-    toast.info(`Item #${idx + 1} duplicado — informe o identificador do novo item.`);
+    setItems(prev => {
+      const idx = prev.findIndex(it => it.id === itemId);
+      if (idx === -1) return prev;
+      const source = prev[idx];
+      const { input_weight_grams: _ignoredWeight, ...clonedCustomFields } = source.custom_field_values || {};
+      const duplicated: ServiceOrderItemInput = {
+        ...source,
+        id: nextId,
+        internal_identifier: '',
+        input_weight_grams: undefined,
+        custom_field_values: clonedCustomFields,
+        checklist: (source.checklist || []).map(chk => ({ ...chk, checked: false })),
+        services: (source.services || []).map(srv => ({ ...srv }))
+      };
+      const nextItems = [...prev];
+      nextItems.splice(idx + 1, 0, duplicated);
+      return nextItems;
+    });
+    toast.info(`Item #${currentIdx + 1} duplicado — informe o identificador do novo item.`);
   };
 
   addItemShortcutRef.current = () => handleAddItem(true);
