@@ -26,8 +26,9 @@ import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
 import { dispatchOrderPrint } from '@/lib/direct-print';
 import { buildWhatsAppOrderMessage, buildWhatsAppWebUrl } from '@/lib/whatsapp-messages';
-import { ServiceOrder, CompanySettings } from '@/types';
-import { formatCurrency, formatDateTime, getPaymentStatusBadge, getStatusBadgeConfig, sanitizeSingleSpaceInput, stripLegacyExternalDeliveryTag } from '@/lib/utils';
+import { ServiceOrder, CompanySettings, Payment } from '@/types';
+import { formatCurrency, formatDateTime, getPaymentMethodLabel, getPaymentStatusBadge, getStatusBadgeConfig, sanitizeSingleSpaceInput, stripLegacyExternalDeliveryTag } from '@/lib/utils';
+import { formatElapsedCompact, getExpectedDeadlineState } from '@/lib/kanban-card-layout';
 import {
   computeDateRangeFromPreset,
   ENTRIES_DATE_FIELD_OPTIONS,
@@ -74,7 +75,35 @@ const ENTRIES_TABLE_COLUMNS: ColumnDefinition[] = [
   { id: 'status', label: 'Status Operacional' },
   { id: 'financial_status', label: 'Financeiro' },
   { id: 'total_amount', label: 'Valor Total' },
+  // Colunas extras opcionais (ocultas por padrão, configuráveis por usuário)
+  { id: 'attendant', label: 'Atendente (Abertura)' },
+  { id: 'technician', label: 'Técnico Responsável' },
+  { id: 'delivered_by', label: 'Atendente (Baixa)' },
+  { id: 'receiver', label: 'Recebedor (Retirada)' },
+  { id: 'payment_methods', label: 'Forma de Pagamento' },
+  { id: 'paid_remaining', label: 'Pago / Restante' },
+  { id: 'discount_surcharge', label: 'Desconto / Acréscimo' },
+  { id: 'item_count', label: 'Qtd. Itens' },
+  { id: 'verdicts', label: 'Parecer Técnico' },
+  { id: 'expected_at', label: 'Previsão / Prazo' },
+  { id: 'cycle_time', label: 'Tempo Total (Ciclo)' },
+  { id: 'notes_col', label: 'Observações / Nota Interna' },
   { id: 'actions', label: 'Ações', locked: true }
+];
+
+const ENTRIES_OPTIONAL_HIDDEN_COLUMNS: string[] = [
+  'attendant',
+  'technician',
+  'delivered_by',
+  'receiver',
+  'payment_methods',
+  'paid_remaining',
+  'discount_surcharge',
+  'item_count',
+  'verdicts',
+  'expected_at',
+  'cycle_time',
+  'notes_col'
 ];
 
 function EntriesListContent() {
@@ -618,7 +647,10 @@ function EntriesListContent() {
             <ColumnCustomizer
               columns={ENTRIES_TABLE_COLUMNS}
               config={uiPrefs.tableColumns.entradas}
-              defaultHidden={settings.external_payment_mode ? [] : ['nfce']}
+              defaultHidden={[
+                ...(settings.external_payment_mode ? [] : ['nfce']),
+                ...ENTRIES_OPTIONAL_HIDDEN_COLUMNS
+              ]}
               onChange={next =>
                 saveUiPrefs({
                   tableColumns: {
@@ -634,7 +666,10 @@ function EntriesListContent() {
                     entradas: normalizeTableColumnConfig(
                       null,
                       ENTRIES_TABLE_COLUMNS.map(c => c.id),
-                      settings.external_payment_mode ? [] : ['nfce']
+                      [
+                        ...(settings.external_payment_mode ? [] : ['nfce']),
+                        ...ENTRIES_OPTIONAL_HIDDEN_COLUMNS
+                      ]
                     )
                   }
                 })
@@ -776,13 +811,23 @@ function EntriesListContent() {
 
         {/* Desktop Table */}
         {(() => {
-          const defaultHiddenCols = settings.external_payment_mode ? [] : ['nfce'];
+          const defaultHiddenCols = [
+            ...(settings.external_payment_mode ? [] : ['nfce']),
+            ...ENTRIES_OPTIONAL_HIDDEN_COLUMNS
+          ];
           const visibleColIds = getOrderedVisibleColumnIds(
             ENTRIES_TABLE_COLUMNS.map(c => c.id),
             uiPrefs.tableColumns.entradas,
             defaultHiddenCols
           );
+          const hasDedicatedTechnicianCol = visibleColIds.includes('technician');
           const colLabelMap = new Map(ENTRIES_TABLE_COLUMNS.map(c => [c.id, c.label]));
+          const paymentsByOrderId = new Map<string, Payment[]>();
+          for (const p of payments as Payment[]) {
+            const list = paymentsByOrderId.get(p.service_order_id) || [];
+            list.push(p);
+            paymentsByOrderId.set(p.service_order_id, list);
+          }
 
           return (
             <div className="hidden md:block overflow-x-auto">
@@ -793,7 +838,14 @@ function EntriesListContent() {
                       <th
                         key={colId}
                         className={`py-3 px-4 whitespace-nowrap ${
-                          colId === 'total_amount' || colId === 'actions' ? 'text-right' : ''
+                          colId === 'total_amount' ||
+                          colId === 'paid_remaining' ||
+                          colId === 'discount_surcharge' ||
+                          colId === 'actions'
+                            ? 'text-right'
+                            : colId === 'item_count'
+                              ? 'text-center'
+                              : ''
                         }`}
                       >
                         {colLabelMap.get(colId)}
@@ -840,7 +892,7 @@ function EntriesListContent() {
                                   <Phone className="w-3 h-3 text-emerald-600" />
                                   <span>{order.customer?.phone}</span>
                                 </div>
-                                {order.assigned_technician_name && (
+                                {!hasDedicatedTechnicianCol && order.assigned_technician_name && (
                                   <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
                                     <span className="font-semibold text-emerald-600 dark:text-emerald-400">Téc:</span>
                                     <span className="truncate">{order.assigned_technician_name}</span>
@@ -940,6 +992,247 @@ function EntriesListContent() {
                                 {formatCurrency(order.total_amount)}
                               </td>
                             );
+                          case 'attendant':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-[11px] text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                {order.opened_by_name ? (
+                                  <span className="font-semibold">{order.opened_by_name}</span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                            );
+                          case 'technician': {
+                            const techName =
+                              order.assigned_technician_name ||
+                              order.items?.find(it => it.assigned_technician_name)?.assigned_technician_name ||
+                              '';
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-[11px] whitespace-nowrap">
+                                {techName ? (
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                                    <span className="w-4 h-4 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center text-[9px] font-bold shrink-0">
+                                      {techName.charAt(0).toUpperCase()}
+                                    </span>
+                                    <span>{techName}</span>
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                            );
+                          }
+                          case 'delivered_by':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-[11px] text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                {order.delivery_info?.delivered_by_name ? (
+                                  <span className="font-semibold">{order.delivery_info.delivered_by_name}</span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                            );
+                          case 'receiver':
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-[11px]">
+                                {order.delivery_info?.receiver_name ? (
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                      {order.delivery_info.receiver_name}
+                                    </div>
+                                    {order.delivery_info.receiver_relation && (
+                                      <div className="text-[10px] text-slate-400 truncate">
+                                        {order.delivery_info.receiver_relation}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                            );
+                          case 'payment_methods': {
+                            const ordPays = paymentsByOrderId.get(order.id) || order.payments || [];
+                            const uniqueMethods = Array.from(
+                              new Set(ordPays.map(p => p.payment_method).filter(Boolean))
+                            );
+                            return (
+                              <td key={colId} className="py-3.5 px-4">
+                                {uniqueMethods.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1">
+                                    {uniqueMethods.map(m => (
+                                      <Badge
+                                        key={m}
+                                        className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold"
+                                      >
+                                        {getPaymentMethodLabel(m)}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                ) : isDelivered && (Number(order.paid_amount) || 0) > 0 ? (
+                                  <Badge className="bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[10px]">
+                                    Outro PDV
+                                  </Badge>
+                                ) : (
+                                  <span className="text-slate-400 text-[11px]">—</span>
+                                )}
+                              </td>
+                            );
+                          }
+                          case 'paid_remaining': {
+                            const paidVal = Number(order.paid_amount) || 0;
+                            const remVal = Number(order.remaining_amount) || 0;
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-right whitespace-nowrap text-[11px]">
+                                <div className="font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                                  {formatCurrency(paidVal)}
+                                </div>
+                                {remVal > 0 && (
+                                  <div className="text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-400">
+                                    Falta: {formatCurrency(remVal)}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          }
+                          case 'discount_surcharge': {
+                            const disc = Number(order.discount_amount) || 0;
+                            const surch = Number(order.surcharge_amount) || 0;
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-right whitespace-nowrap text-[11px] font-mono">
+                                {disc === 0 && surch === 0 ? (
+                                  <span className="text-slate-400 font-sans">—</span>
+                                ) : (
+                                  <div className="space-y-0.5">
+                                    {disc > 0 && (
+                                      <div className="font-bold text-amber-600 dark:text-amber-400">
+                                        -{formatCurrency(disc)}
+                                      </div>
+                                    )}
+                                    {surch > 0 && (
+                                      <div className="font-bold text-sky-600 dark:text-sky-400">
+                                        +{formatCurrency(surch)}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          }
+                          case 'item_count': {
+                            const count = order.items?.length || 0;
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-center whitespace-nowrap">
+                                <Badge className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-mono text-[10px]">
+                                  {count}
+                                </Badge>
+                              </td>
+                            );
+                          }
+                          case 'verdicts': {
+                            const uniqueVerdicts = Array.from(
+                              new Set(
+                                (order.items || [])
+                                  .map(it => (it.result_code || '').trim())
+                                  .filter(Boolean)
+                              )
+                            );
+                            return (
+                              <td key={colId} className="py-3.5 px-4">
+                                {uniqueVerdicts.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1 max-w-[200px]">
+                                    {uniqueVerdicts.map(v => (
+                                      <Badge
+                                        key={v}
+                                        className="bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-semibold"
+                                      >
+                                        {v}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400 text-[11px]">—</span>
+                                )}
+                              </td>
+                            );
+                          }
+                          case 'expected_at': {
+                            const deadline = getExpectedDeadlineState(order.expected_at);
+                            return (
+                              <td key={colId} className="py-3.5 px-4 whitespace-nowrap text-[11px]">
+                                {!order.expected_at ? (
+                                  <span className="text-slate-400">—</span>
+                                ) : !isDelivered && deadline?.status === 'overdue' ? (
+                                  <Badge className="bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[10px] font-bold">
+                                    {deadline.label}
+                                  </Badge>
+                                ) : !isDelivered && deadline?.status === 'today' ? (
+                                  <Badge className="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10px] font-bold">
+                                    {deadline.label}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-slate-600 dark:text-slate-300">
+                                    {formatDateTime(order.expected_at)}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          }
+                          case 'cycle_time': {
+                            const endMs = closedAt ? new Date(closedAt).getTime() : Date.now();
+                            const elapsed = formatElapsedCompact(order.opened_at, endMs);
+                            return (
+                              <td key={colId} className="py-3.5 px-4 whitespace-nowrap text-[11px]">
+                                {elapsed ? (
+                                  <span
+                                    className={
+                                      closedAt
+                                        ? 'font-mono font-semibold text-emerald-700 dark:text-emerald-400'
+                                        : 'font-mono text-slate-500 dark:text-slate-400'
+                                    }
+                                    title={closedAt ? 'Tempo total até o encerramento' : 'Tempo decorrido desde a abertura'}
+                                  >
+                                    {elapsed}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                            );
+                          }
+                          case 'notes_col': {
+                            const cleanDelivery = isDelivered
+                              ? stripLegacyExternalDeliveryTag(order.delivery_info?.notes)
+                              : '';
+                            const hasAnyNote = Boolean(
+                              order.notes?.trim() || order.internal_notes?.trim() || cleanDelivery
+                            );
+                            return (
+                              <td key={colId} className="py-3.5 px-4 text-[11px] max-w-xs">
+                                {!hasAnyNote ? (
+                                  <span className="text-slate-400">—</span>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {order.notes?.trim() && (
+                                      <div className="text-slate-700 dark:text-slate-200 break-words">
+                                        <span className="font-bold">Obs.:</span> {order.notes.trim()}
+                                      </div>
+                                    )}
+                                    {order.internal_notes?.trim() && (
+                                      <div className="text-slate-500 dark:text-slate-400 break-words">
+                                        <span className="font-bold">Interna:</span> {order.internal_notes.trim()}
+                                      </div>
+                                    )}
+                                    {cleanDelivery && (
+                                      <div className="text-emerald-700 dark:text-emerald-400 break-words">
+                                        <span className="font-bold">Entrega:</span> {cleanDelivery}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          }
                           case 'actions':
                             return (
                               <td key={colId} className="py-3.5 px-4 text-right whitespace-nowrap space-x-1.5">

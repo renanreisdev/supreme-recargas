@@ -333,9 +333,11 @@ export function normalizeTableColumnConfig(
   defaultHidden: string[] = []
 ): TableColumnConfig {
   const allowedSet = new Set(allowedIds);
+  const defaultHiddenSet = new Set(defaultHidden.filter(id => allowedSet.has(id)));
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
 
   const rawOrder = Array.isArray(obj?.order) ? obj!.order.map(String) : [];
+  const savedOrderSet = new Set(rawOrder);
   const seen = new Set<string>();
   const order: string[] = [];
 
@@ -352,13 +354,21 @@ export function normalizeTableColumnConfig(
     }
   }
 
-  const rawHidden = Array.isArray(obj?.hidden)
-    ? obj!.hidden.map(String).filter(id => allowedSet.has(id))
-    : defaultHidden.filter(id => allowedSet.has(id));
+  let hidden: string[];
+  if (Array.isArray(obj?.hidden)) {
+    const savedHidden = obj!.hidden.map(String).filter(id => allowedSet.has(id));
+    // Colunas recém-introduzidas que ainda não existiam na preferência salva entram ocultas por padrão
+    const newDefaultHidden = obj?.order
+      ? allowedIds.filter(id => !savedOrderSet.has(id) && defaultHiddenSet.has(id))
+      : [];
+    hidden = Array.from(new Set([...savedHidden, ...newDefaultHidden]));
+  } else {
+    hidden = defaultHidden.filter(id => allowedSet.has(id));
+  }
 
   return {
     order,
-    hidden: Array.from(new Set(rawHidden))
+    hidden
   };
 }
 

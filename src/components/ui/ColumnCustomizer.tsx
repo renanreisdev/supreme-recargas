@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Columns3, ArrowUp, ArrowDown, GripVertical, RotateCcw, Eye, EyeOff } from 'lucide-react';
+import { Columns3, ArrowUp, ArrowDown, GripVertical, RotateCcw, Eye, EyeOff, Search, X } from 'lucide-react';
 import { TableColumnConfig, normalizeTableColumnConfig } from '@/lib/user-ui-preferences';
 
 export interface ColumnDefinition {
@@ -27,6 +27,7 @@ export function ColumnCustomizer({
 }: ColumnCustomizerProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const allowedIds = columns.map(c => c.id);
@@ -35,7 +36,10 @@ export function ColumnCustomizer({
   const colMap = new Map(columns.map(c => [c.id, c]));
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setSearch('');
+      return;
+    }
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setIsOpen(false);
@@ -105,6 +109,14 @@ export function ColumnCustomizer({
 
   const visibleCount = normalized.order.filter(id => !hiddenSet.has(id)).length;
   const hiddenCount = normalized.order.length - visibleCount;
+  const normalizedSearch = search.trim().toLowerCase();
+  const isFiltering = normalizedSearch.length > 0;
+  const displayedOrder = isFiltering
+    ? normalized.order.filter(id => {
+        const def = colMap.get(id);
+        return def ? def.label.toLowerCase().includes(normalizedSearch) : false;
+      })
+    : normalized.order;
 
   return (
     <div ref={containerRef} className="relative">
@@ -152,80 +164,113 @@ export function ColumnCustomizer({
             </button>
           </div>
 
-          <div className="max-h-72 overflow-y-auto space-y-1 pr-0.5">
-            {normalized.order.map((id, idx) => {
-              const def = colMap.get(id);
-              if (!def) return null;
-              const isHidden = hiddenSet.has(id);
-              const isLocked = Boolean(def.locked);
-
-              return (
-                <div
-                  key={id}
-                  draggable
-                  onDragStart={() => setDraggedId(id)}
-                  onDragOver={e => e.preventDefault()}
-                  onDrop={() => handleDropOn(id)}
-                  onDragEnd={() => setDraggedId(null)}
-                  className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl border text-xs transition-colors ${
-                    draggedId === id
-                      ? 'opacity-50 border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/30'
-                      : isHidden
-                        ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 text-slate-400'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/60 text-slate-800 dark:text-slate-100'
-                  }`}
+          {columns.length > 10 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="Filtrar colunas..."
+                className="w-full h-8 pl-8 pr-7 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 outline-none focus:border-emerald-500"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Limpar busca de colunas"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <GripVertical className="w-3.5 h-3.5 text-slate-400 cursor-grab shrink-0" />
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onClick={() => toggleVisibility(id)}
-                      className={`flex items-center gap-1.5 min-w-0 flex-1 text-left ${
-                        isLocked ? 'cursor-default' : 'cursor-pointer'
-                      }`}
-                      title={
-                        isLocked
-                          ? 'Coluna fixa (sempre visível)'
-                          : isHidden
-                            ? 'Clique para exibir coluna'
-                            : 'Clique para ocultar coluna'
-                      }
-                    >
-                      {isHidden ? (
-                        <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      )}
-                      <span className={`truncate font-semibold ${isHidden ? 'line-through' : ''}`}>
-                        {def.label}
-                      </span>
-                    </button>
-                  </div>
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
 
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => moveColumn(idx, -1)}
-                      aria-label={`Mover ${def.label} para cima`}
-                      className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:cursor-not-allowed"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === normalized.order.length - 1}
-                      onClick={() => moveColumn(idx, 1)}
-                      aria-label={`Mover ${def.label} para baixo`}
-                      className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:cursor-not-allowed"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                    </button>
+          <div className="max-h-80 overflow-y-auto space-y-1 pr-0.5">
+            {displayedOrder.length === 0 ? (
+              <div className="py-5 text-center text-[11px] text-slate-400">
+                Nenhuma coluna encontrada para &ldquo;{search.trim()}&rdquo;.
+              </div>
+            ) : (
+              displayedOrder.map((id, idx) => {
+                const def = colMap.get(id);
+                if (!def) return null;
+                const isHidden = hiddenSet.has(id);
+                const isLocked = Boolean(def.locked);
+
+                return (
+                  <div
+                    key={id}
+                    draggable={!isFiltering}
+                    onDragStart={() => !isFiltering && setDraggedId(id)}
+                    onDragOver={e => !isFiltering && e.preventDefault()}
+                    onDrop={() => !isFiltering && handleDropOn(id)}
+                    onDragEnd={() => setDraggedId(null)}
+                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl border text-xs transition-colors ${
+                      draggedId === id
+                        ? 'opacity-50 border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/30'
+                        : isHidden
+                          ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 text-slate-400'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/60 text-slate-800 dark:text-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {!isFiltering && (
+                        <GripVertical className="w-3.5 h-3.5 text-slate-400 cursor-grab shrink-0" />
+                      )}
+                      <button
+                        type="button"
+                        disabled={isLocked}
+                        onClick={() => toggleVisibility(id)}
+                        className={`flex items-center gap-1.5 min-w-0 flex-1 text-left ${
+                          isLocked ? 'cursor-default' : 'cursor-pointer'
+                        }`}
+                        title={
+                          isLocked
+                            ? 'Coluna fixa (sempre visível)'
+                            : isHidden
+                              ? 'Clique para exibir coluna'
+                              : 'Clique para ocultar coluna'
+                        }
+                      >
+                        {isHidden ? (
+                          <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        )}
+                        <span className={`truncate font-semibold ${isHidden ? 'line-through' : ''}`}>
+                          {def.label}
+                        </span>
+                      </button>
+                    </div>
+
+                    {!isFiltering && (
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveColumn(idx, -1)}
+                          aria-label={`Mover ${def.label} para cima`}
+                          className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:cursor-not-allowed"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === normalized.order.length - 1}
+                          onClick={() => moveColumn(idx, 1)}
+                          aria-label={`Mover ${def.label} para baixo`}
+                          className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 disabled:cursor-not-allowed"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </div>
       )}

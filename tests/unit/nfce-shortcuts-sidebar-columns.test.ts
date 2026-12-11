@@ -212,5 +212,32 @@ describe('NFC-e na Baixa Externa, Atalhos Personalizáveis, Menu Lateral 3 Está
 
     expect(p2.sidebarMode).toBe('EXPANDED');
     expect(p2.shortcuts.global_save).toBe('Ctrl+Enter');
+
+    // Retrocompatibilidade: quando novas colunas opcionais (ocultas por padrão) são adicionadas após usuário já ter salvo preferência antiga
+    const expandedCols = [...allCols, 'attendant', 'technician', 'payment_methods'];
+    const migrated = normalizeTableColumnConfig(
+      {
+        order: ['order_number', 'closed_at', 'customer', 'items', 'opened_at', 'nfce', 'status', 'actions'],
+        hidden: ['nfce']
+      },
+      expandedCols,
+      ['nfce', 'attendant', 'technician', 'payment_methods']
+    );
+    expect(migrated.order.slice(0, 3)).toEqual(['order_number', 'closed_at', 'customer']);
+    expect(migrated.hidden).toContain('attendant');
+    expect(migrated.hidden).toContain('technician');
+    expect(migrated.hidden).toContain('payment_methods');
+
+    // Quando o usuário exibe uma das novas colunas, ela permanece visível ao renormalizar
+    const withTechEnabled = normalizeTableColumnConfig(
+      {
+        order: migrated.order,
+        hidden: migrated.hidden.filter(id => id !== 'technician')
+      },
+      expandedCols,
+      ['nfce', 'attendant', 'technician', 'payment_methods']
+    );
+    expect(withTechEnabled.hidden).not.toContain('technician');
+    expect(withTechEnabled.hidden).toContain('attendant');
   });
 });
