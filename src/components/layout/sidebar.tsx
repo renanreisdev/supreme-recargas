@@ -109,7 +109,7 @@ export function Sidebar({
 
   let workbenchInProgressCount = 0;
   let readyOrdersCount = 0;
-  let pickupOverdueCount = 0;
+  let pickupBadgeCount = 0;
   let pickupCriticalCount = 0;
   if (currentCompany && !isGlobalSuperAdmin) {
     const wfStates = AppStore.getWorkflowStates(currentCompany.id);
@@ -122,7 +122,7 @@ export function Sidebar({
     ).length;
     readyOrdersCount = tenantOrders.filter(o => o.status === 'PRONTA').length;
     const pickupSummary = getOverduePickupSummary(tenantOrders, companySettings?.pickup_reminder_config);
-    pickupOverdueCount = pickupSummary.total;
+    pickupBadgeCount = pickupSummary.badgeCount;
     pickupCriticalCount = pickupSummary.criticalCount;
   }
 
@@ -297,7 +297,7 @@ export function Sidebar({
           title: 'Retiradas Pendentes',
           href: '/retiradas',
           icon: BellRing,
-          badge: pickupOverdueCount > 0 ? String(pickupOverdueCount) : undefined,
+          badge: pickupBadgeCount > 0 ? String(pickupBadgeCount) : undefined,
           badgeTone: pickupCriticalCount > 0 ? 'rose' : 'amber',
           show: hasPermission('view_pickup_reminders') && AppStore.isModuleEnabledForTenant(currentCompany.id, 'balcao_os')
         }

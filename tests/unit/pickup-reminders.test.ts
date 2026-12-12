@@ -304,7 +304,7 @@ describe('Módulo: Controle de OS Não Retiradas (Retiradas Pendentes & Régua)'
     expect(techGroup?.permissions.manage_pickup_reminders).toBe(false);
   });
 
-  it('deve contar no resumo do badge todas as OS prontas em Alerta ou Crítico, mesmo após envio do 1º aviso', () => {
+  it('deve contar no badge apenas OS com aviso pendente hoje ou em Atraso Crítico, ocultando alertas já avisados e não atrasados', () => {
     const now = new Date('2026-12-12T12:00:00Z');
     const daysAgo = (d: number) => new Date(now.getTime() - d * 86400000).toISOString();
 
@@ -346,52 +346,87 @@ describe('Módulo: Controle de OS Não Retiradas (Retiradas Pendentes & Régua)'
       dispatch_mode: 'MANUAL_WHATSAPP_WEB' as const
     };
 
-    // Caso 1: apenas OS No Prazo -> total 0
+    // Caso 1: apenas OS No Prazo ou já entregue -> badgeCount 0
     expect(
       getOverduePickupSummary([makeOrder('os-on-time', 2), makeOrder('os-delivered', 20, 'ENTREGUE')], cfg, now)
     ).toEqual({
       total: 0,
       alertCount: 0,
       criticalCount: 0,
-      dueTodayCount: 0
+      dueTodayCount: 0,
+      badgeCount: 0
     });
 
-    // Caso 2: OS pronta há 7 dias com Aviso #1 já enviado hoje (isDueToday === false, como OS #2026-000025)
-    const afterFirstWarning = getOverduePickupSummary(
-      [
-        makeOrder('os-on-time', 1),
-        makeOrder('os-alert-sent', 7, 'PRONTA', [
-          { id: 'r1', sent_at: daysAgo(0), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Tais', reminder_number: 1 }
-        ])
-      ],
-      cfg,
-      now
-    );
-    expect(afterFirstWarning).toEqual({
+    // Caso 2: OS em Alerta (7d) com Aviso #1 já enviado (isDueToday === false) -> badgeCount 0
+    expect(
+      getOverduePickupSummary(
+        [
+          makeOrder('os-on-time', 1),
+          makeOrder('os-alert-sent', 7, 'PRONTA', [
+            { id: 'r1', sent_at: daysAgo(0), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Tais', reminder_number: 1 }
+          ])
+        ],
+        cfg,
+        now
+      )
+    ).toEqual({
       total: 1,
       alertCount: 1,
       criticalCount: 0,
-      dueTodayCount: 0
+      dueTodayCount: 0,
+      badgeCount: 0
     });
 
-    // Caso 3: mistura de OS em Alerta e Crítico (mesmo com limite atingido)
-    const mixed = getOverduePickupSummary(
-      [
-        makeOrder('os-alert', 10),
-        makeOrder('os-critical-maxed', 35, 'PRONTA', [
-          { id: 'r1', sent_at: daysAgo(25), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 1 },
-          { id: 'r2', sent_at: daysAgo(15), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 2 },
-          { id: 'r3', sent_at: daysAgo(5), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 3 }
-        ])
-      ],
-      cfg,
-      now
-    );
-    expect(mixed).toEqual({
+    // Caso 3: OS em Alerta (7d) ainda NÃO avisada (isDueToday === true) -> badgeCount 1
+    expect(
+      getOverduePickupSummary([makeOrder('os-alert-pending', 7)], cfg, now)
+    ).toEqual({
+      total: 1,
+      alertCount: 1,
+      criticalCount: 0,
+      dueTodayCount: 1,
+      badgeCount: 1
+    });
+
+    // Caso 4: OS em Alerta (10d) adiada -> badgeCount 0
+    expect(
+      getOverduePickupSummary(
+        [
+          makeOrder('os-alert-snoozed', 10, 'PRONTA', [
+            { id: 'n1', sent_at: daysAgo(0), channel: 'NOTE', status: 'NOTE', sent_by: 'Tais', snooze_until: daysAgo(-3) }
+          ])
+        ],
+        cfg,
+        now
+      )
+    ).toEqual({
+      total: 1,
+      alertCount: 1,
+      criticalCount: 0,
+      dueTodayCount: 0,
+      badgeCount: 0
+    });
+
+    // Caso 5: OS em Atraso Crítico (35d, mesmo com limite atingido) + OS em Alerta vencendo hoje -> badgeCount 2
+    expect(
+      getOverduePickupSummary(
+        [
+          makeOrder('os-alert-due', 10),
+          makeOrder('os-critical-maxed', 35, 'PRONTA', [
+            { id: 'r1', sent_at: daysAgo(25), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 1 },
+            { id: 'r2', sent_at: daysAgo(15), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 2 },
+            { id: 'r3', sent_at: daysAgo(5), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 3 }
+          ])
+        ],
+        cfg,
+        now
+      )
+    ).toEqual({
       total: 2,
       alertCount: 1,
       criticalCount: 1,
-      dueTodayCount: 1
+      dueTodayCount: 1,
+      badgeCount: 2
     });
   });
 });

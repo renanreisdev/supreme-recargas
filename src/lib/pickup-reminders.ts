@@ -39,6 +39,7 @@ export interface OverduePickupBadgeSummary {
   alertCount: number;
   criticalCount: number;
   dueTodayCount: number;
+  badgeCount: number;
 }
 
 export function normalizePickupReminderConfig(
@@ -194,8 +195,10 @@ export function getPendingPickupOrders(
 }
 
 /**
- * Resume as OS prontas já em atraso de retirada (Em Alerta ou Atraso Crítico),
- * mantendo a contagem ativa na barra lateral mesmo após o envio do 1º aviso.
+ * Resume as OS prontas em atraso de retirada.
+ * `badgeCount` contabiliza apenas pendências acionáveis no dia (`isDueToday`)
+ * ou OS em Atraso Crítico (`stage === 'CRITICAL'`), ocultando o badge de itens
+ * em alerta que já foram avisados e ainda aguardam a recorrência/adiamento.
  */
 export function getOverduePickupSummary(
   orders: ServiceOrder[],
@@ -206,17 +209,22 @@ export function getOverduePickupSummary(
   let alertCount = 0;
   let criticalCount = 0;
   let dueTodayCount = 0;
+  let badgeCount = 0;
 
   for (const item of pending) {
     if (item.evaluation.stage === 'ALERT') alertCount += 1;
     if (item.evaluation.stage === 'CRITICAL') criticalCount += 1;
     if (item.evaluation.isDueToday) dueTodayCount += 1;
+    if (item.evaluation.isDueToday || item.evaluation.stage === 'CRITICAL') {
+      badgeCount += 1;
+    }
   }
 
   return {
     total: alertCount + criticalCount,
     alertCount,
     criticalCount,
-    dueTodayCount
+    dueTodayCount,
+    badgeCount
   };
 }
