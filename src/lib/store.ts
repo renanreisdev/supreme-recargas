@@ -10846,18 +10846,24 @@ if (typeof window !== 'undefined') {
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
-      if (
-        document.visibilityState === 'visible' &&
-        (typeof navigator === 'undefined' || navigator.onLine !== false) &&
-        Date.now() - AppStore.getLastSyncedAt() > 30000
-      ) {
-        const tenant = AppStore.resolveActiveTenantId();
-        if (tenant) {
-          AppStore.syncFromSupabase(tenant);
+      if (document.visibilityState === 'visible') {
+        lanHubClient.reconnectNow();
+        if (
+          (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+          Date.now() - AppStore.getLastSyncedAt() > 30000
+        ) {
+          const tenant = AppStore.resolveActiveTenantId();
+          if (tenant) {
+            AppStore.syncFromSupabase(tenant);
+          }
         }
       }
     });
   }
+
+  window.addEventListener('focus', () => {
+    lanHubClient.reconnectNow();
+  });
 
   setInterval(() => {
     if (typeof navigator !== 'undefined' && navigator.onLine !== false && AppStore.getOfflineQueue().length > 0) {

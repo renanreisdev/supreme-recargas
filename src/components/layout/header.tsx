@@ -14,6 +14,8 @@ import {
 import { SidebarMode, formatShortcutForDisplay } from '@/lib/user-ui-preferences';
 import { useUserUiPreferences } from '@/lib/use-user-shortcuts';
 import { KeyboardShortcutsModal } from '@/components/layout/KeyboardShortcutsModal';
+import { HubConnectionModal } from '@/components/layout/HubConnectionModal';
+import { resolveHubReconnectState } from '@/lib/lan-hub-client';
 import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -50,6 +52,7 @@ export function Header({
   const [syncState, setSyncState] = useState(() => AppStore.getSyncStatus());
   const [showA11yPopover, setShowA11yPopover] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showHubModal, setShowHubModal] = useState(false);
   const [a11yPrefs, setA11yPrefs] = useState<UserAccessibilityPreferences>(DEFAULT_ACCESSIBILITY_PREFS);
   const { uiPrefs } = useUserUiPreferences();
   const searchBoxRef = useRef<HTMLFormElement | null>(null);
@@ -191,6 +194,13 @@ export function Header({
   };
 
   const roleConfig = currentUser ? getRoleBadgeConfig(currentUser.role) : null;
+  const companySettings = currentCompany?.id ? AppStore.getSettings(currentCompany.id) : null;
+  const hubState = resolveHubReconnectState({
+    syncMode: syncState.mode,
+    printDispatchMode: companySettings?.print_dispatch_mode,
+    companyHubUrl: companySettings?.lan_hub_url,
+    lanHubConnected: syncState.lanHubConnected
+  });
 
   return (
     <>
@@ -554,14 +564,18 @@ export function Header({
           type="button"
           data-tour="header-sync"
           onClick={() => {
-            if (syncState.conflictCount > 0) {
+            if (syncState.conflictCount > 0 && hasPermission('manage_company')) {
               router.push('/empresa?tab=sincronizacao');
+              return;
+            }
+            if (hubState.usesHub) {
+              setShowHubModal(true);
               return;
             }
             handleManualSync();
           }}
-          disabled={isSyncing}
-          className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold transition-all shadow-xs ${
+          disabled={isSyncing && !hubState.usesHub}
+          className={`${hubState.needsHubAttention ? 'flex' : 'hidden sm:flex'} items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold transition-all shadow-xs ${
             syncState.conflictCount > 0
               ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40 hover:bg-rose-500/25'
               : !syncState.isOnline && syncState.lanHubConnected
@@ -572,6 +586,8 @@ export function Header({
               ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/30'
               : syncState.pendingCount > 0
               ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800/60 hover:bg-amber-100'
+              : hubState.needsHubAttention
+              ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-700 hover:bg-amber-100'
               : syncState.mode === 'HYBRID_LAN_HUB' && syncState.lanHubConnected
               ? 'bg-purple-50 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60 hover:bg-purple-100'
               : 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60 hover:bg-emerald-100'
@@ -587,8 +603,10 @@ export function Header({
               ? 'Transmitindo alterações para a nuvem...'
               : syncState.pendingCount > 0
               ? `${syncState.pendingCount} operações pendentes para subir. Clique para sincronizar agora.`
+              : hubState.needsHubAttention
+              ? 'Nuvem online, mas o Hub Local está desconectado neste PC. Clique para liberar o certificado e reconectar.'
               : syncState.mode === 'HYBRID_LAN_HUB' && syncState.lanHubConnected
-              ? `Nível 2 ativo: Nuvem + Hub Local LAN sincronizando (${syncState.lanHubClients} PCs).`
+              ? `Nível 2 ativo: Nuvem + Hub Local LAN sincronizando (${syncState.lanHubClients} PCs). Clique para ver status ou testar.`
               : 'Nuvem conectada e sincronizada. Clique para forçar atualização imediata.'
           }
         >
@@ -616,6 +634,11 @@ export function Header({
             <>
               <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shadow-sm" />
               <span>{syncState.pendingCount} Pendente{syncState.pendingCount > 1 ? 's' : ''}</span>
+            </>
+          ) : hubState.needsHubAttention ? (
+            <>
+              <Server className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Hub Desconectado</span>
             </>
           ) : syncState.mode === 'HYBRID_LAN_HUB' && syncState.lanHubConnected ? (
             <>
@@ -687,6 +710,16 @@ export function Header({
       <KeyboardShortcutsModal
         isOpen={showShortcutsModal}
         onClose={() => setShowShortcutsModal(false)}
+      />
+
+      <HubConnectionModal
+        isOpen={showHubModal}
+        onClose={() => setShowHubModal(false)}
+        syncState={syncState}
+        companyId={currentCompany?.id || ''}
+        companySettings={companySettings}
+        onSyncCloudNow={handleManualSync}
+        isSyncingCloud={isSyncing}
       />
     </>
   );

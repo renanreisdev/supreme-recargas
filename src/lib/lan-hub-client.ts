@@ -4,7 +4,15 @@
 // e transmissão em tempo real entre balcões e bancada técnica sem internet.
 // ============================================================================
 
-import { LanHubHealthStatus, TerminalSyncConfig } from '@/types';
+import { LanHubHealthStatus, SyncOperationMode, TerminalSyncConfig } from '@/types';
+
+export interface HubReconnectState {
+  usesHub: boolean;
+  effectiveHubUrl: string;
+  certUrl: string | null;
+  needsHubAttention: boolean;
+  isHttps: boolean;
+}
 
 const TERMINAL_CONFIG_KEY = 'agilos_terminal_sync_v1';
 
@@ -97,6 +105,36 @@ export function fixHttpsHttpPortMismatch(
 export function resolveEffectiveHubUrl(companyDefaultUrl?: string): string {
   const terminal = getTerminalSyncConfig();
   return normalizeHubUrl(terminal.localHubUrlOverride || companyDefaultUrl);
+}
+
+export function resolveHubReconnectState(params: {
+  syncMode?: SyncOperationMode;
+  printDispatchMode?: string;
+  companyHubUrl?: string;
+  lanHubConnected: boolean;
+  localHubUrlOverride?: string;
+}): HubReconnectState {
+  const effectiveHubUrl =
+    params.localHubUrlOverride !== undefined
+      ? normalizeHubUrl(params.localHubUrlOverride || params.companyHubUrl)
+      : resolveEffectiveHubUrl(params.companyHubUrl);
+  const usesHub =
+    (params.syncMode === 'HYBRID_LAN_HUB' || params.printDispatchMode === 'HUB_DIRECT') &&
+    Boolean(effectiveHubUrl);
+  const isHttps = effectiveHubUrl.startsWith('https://');
+  const certUrl = isHttps ? `${effectiveHubUrl}/api/health` : null;
+  const needsHubAttention =
+    params.syncMode === 'HYBRID_LAN_HUB' &&
+    Boolean(effectiveHubUrl) &&
+    !params.lanHubConnected;
+
+  return {
+    usesHub,
+    effectiveHubUrl,
+    certUrl,
+    needsHubAttention,
+    isHttps
+  };
 }
 
 export async function testLanHubConnection(hubUrl: string, token?: string, httpPort = 4321): Promise<LanHubHealthStatus> {
@@ -290,6 +328,22 @@ class LanHubClient {
 
   private openStream() {
     void this.openStreamAsync();
+  }
+
+  reconnectNow() {
+    if (typeof window === 'undefined' || !this.activeUrl || this.connected) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.eventSource) {
+      try {
+        this.eventSource.close();
+      } catch { }
+      this.eventSource = null;
+    }
+    this.reconnectDelayMs = 3000;
+    this.openStream();
   }
 
   private async openStreamAsync() {
