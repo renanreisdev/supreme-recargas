@@ -7,6 +7,7 @@ import {
 import {
   DEFAULT_PICKUP_REMINDER_CONFIG,
   evaluateOrderPickupStatus,
+  getOverduePickupSummary,
   getPendingPickupOrders,
   normalizePickupReminderConfig
 } from '@/lib/pickup-reminders';
@@ -301,5 +302,96 @@ describe('Módulo: Controle de OS Não Retiradas (Retiradas Pendentes & Régua)'
 
     expect(techGroup?.permissions.view_pickup_reminders).toBe(false);
     expect(techGroup?.permissions.manage_pickup_reminders).toBe(false);
+  });
+
+  it('deve contar no resumo do badge todas as OS prontas em Alerta ou Crítico, mesmo após envio do 1º aviso', () => {
+    const now = new Date('2026-12-12T12:00:00Z');
+    const daysAgo = (d: number) => new Date(now.getTime() - d * 86400000).toISOString();
+
+    const makeOrder = (
+      id: string,
+      readyDaysAgo: number,
+      status: ServiceOrder['status'] = 'PRONTA',
+      pickupReminders: any[] = []
+    ): ServiceOrder =>
+      ({
+        id,
+        tenant_id: MOCK_COMPANY_SUPREME.id,
+        order_number: id,
+        order_sequence: 1,
+        order_year: 2026,
+        customer_id: 'c1',
+        opened_by: 'u1',
+        opened_at: daysAgo(readyDaysAgo + 1),
+        closed_at: daysAgo(readyDaysAgo),
+        status,
+        financial_status: 'PENDENTE',
+        subtotal_amount: 100,
+        discount_amount: 0,
+        surcharge_amount: 0,
+        total_amount: 100,
+        paid_amount: 0,
+        remaining_amount: 100,
+        tracking_token: 'tok',
+        pickup_reminders: pickupReminders,
+        created_at: daysAgo(readyDaysAgo + 1)
+      }) as ServiceOrder;
+
+    const cfg = {
+      enabled: true,
+      first_alert_days: 7,
+      recurrence_days: 10,
+      max_reminders: 3,
+      critical_days: 30,
+      dispatch_mode: 'MANUAL_WHATSAPP_WEB' as const
+    };
+
+    // Caso 1: apenas OS No Prazo -> total 0
+    expect(
+      getOverduePickupSummary([makeOrder('os-on-time', 2), makeOrder('os-delivered', 20, 'ENTREGUE')], cfg, now)
+    ).toEqual({
+      total: 0,
+      alertCount: 0,
+      criticalCount: 0,
+      dueTodayCount: 0
+    });
+
+    // Caso 2: OS pronta há 7 dias com Aviso #1 já enviado hoje (isDueToday === false, como OS #2026-000025)
+    const afterFirstWarning = getOverduePickupSummary(
+      [
+        makeOrder('os-on-time', 1),
+        makeOrder('os-alert-sent', 7, 'PRONTA', [
+          { id: 'r1', sent_at: daysAgo(0), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Tais', reminder_number: 1 }
+        ])
+      ],
+      cfg,
+      now
+    );
+    expect(afterFirstWarning).toEqual({
+      total: 1,
+      alertCount: 1,
+      criticalCount: 0,
+      dueTodayCount: 0
+    });
+
+    // Caso 3: mistura de OS em Alerta e Crítico (mesmo com limite atingido)
+    const mixed = getOverduePickupSummary(
+      [
+        makeOrder('os-alert', 10),
+        makeOrder('os-critical-maxed', 35, 'PRONTA', [
+          { id: 'r1', sent_at: daysAgo(25), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 1 },
+          { id: 'r2', sent_at: daysAgo(15), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 2 },
+          { id: 'r3', sent_at: daysAgo(5), channel: 'WHATSAPP_WEB', status: 'SENT', sent_by: 'Ana', reminder_number: 3 }
+        ])
+      ],
+      cfg,
+      now
+    );
+    expect(mixed).toEqual({
+      total: 2,
+      alertCount: 1,
+      criticalCount: 1,
+      dueTodayCount: 1
+    });
   });
 });

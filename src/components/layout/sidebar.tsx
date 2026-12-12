@@ -35,7 +35,7 @@ import {
   EyeOff,
   BellRing
 } from 'lucide-react';
-import { getPendingPickupOrders } from '@/lib/pickup-reminders';
+import { getOverduePickupSummary } from '@/lib/pickup-reminders';
 import { SidebarMode } from '@/lib/user-ui-preferences';
 import { useAuth, getBrowserDeviceDescription, resolveDefaultHomeRoute } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -53,6 +53,7 @@ interface NavItem {
   show: boolean;
   highlight?: boolean;
   badge?: string;
+  badgeTone?: 'amber' | 'rose';
 }
 
 interface NavSection {
@@ -76,7 +77,7 @@ export function Sidebar({
   const pathname = usePathname();
   const router = useRouter();
   const { currentUser, currentCompany, logout, changePassword, updateMyInactivityTimeout, hasPermission, impersonatedTenantId, impersonateCompany } = useAuth();
-  const [hoveredCompactItem, setHoveredCompactItem] = useState<{ title: string; badge?: string; top: number } | null>(null);
+  const [hoveredCompactItem, setHoveredCompactItem] = useState<{ title: string; badge?: string; badgeTone?: 'amber' | 'rose'; top: number } | null>(null);
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [accountTab, setAccountTab] = useState<'timeout' | 'password'>('timeout');
   const [myTimeout, setMyTimeout] = useState<number>(0);
@@ -108,7 +109,8 @@ export function Sidebar({
 
   let workbenchInProgressCount = 0;
   let readyOrdersCount = 0;
-  let pickupDueCount = 0;
+  let pickupOverdueCount = 0;
+  let pickupCriticalCount = 0;
   if (currentCompany && !isGlobalSuperAdmin) {
     const wfStates = AppStore.getWorkflowStates(currentCompany.id);
     const tenantItems = AppStore.getCartridges(currentCompany.id);
@@ -119,9 +121,9 @@ export function Sidebar({
         !AppStore.isItemStatusCancelled(currentCompany.id, it.status, wfStates)
     ).length;
     readyOrdersCount = tenantOrders.filter(o => o.status === 'PRONTA').length;
-    pickupDueCount = getPendingPickupOrders(tenantOrders, companySettings?.pickup_reminder_config).filter(
-      p => p.evaluation.isDueToday
-    ).length;
+    const pickupSummary = getOverduePickupSummary(tenantOrders, companySettings?.pickup_reminder_config);
+    pickupOverdueCount = pickupSummary.total;
+    pickupCriticalCount = pickupSummary.criticalCount;
   }
 
   const handleOpenAccountModal = (tab: 'timeout' | 'password' = 'timeout') => {
@@ -295,7 +297,8 @@ export function Sidebar({
           title: 'Retiradas Pendentes',
           href: '/retiradas',
           icon: BellRing,
-          badge: pickupDueCount > 0 ? String(pickupDueCount) : undefined,
+          badge: pickupOverdueCount > 0 ? String(pickupOverdueCount) : undefined,
+          badgeTone: pickupCriticalCount > 0 ? 'rose' : 'amber',
           show: hasPermission('view_pickup_reminders') && AppStore.isModuleEnabledForTenant(currentCompany.id, 'balcao_os')
         }
       ]
@@ -536,6 +539,7 @@ export function Sidebar({
                         setHoveredCompactItem({
                           title: item.title,
                           badge: item.badge,
+                          badgeTone: item.badgeTone,
                           top: rect.top + rect.height / 2
                         });
                       }}
@@ -560,13 +564,25 @@ export function Sidebar({
                       {!isCompact && <span className="truncate flex-1">{item.title}</span>}
 
                       {!isCompact && item.badge && (
-                        <span className="ml-auto text-[9px] bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 px-1.5 py-0.2 rounded-full border border-amber-200 dark:border-amber-500/30 font-bold">
+                        <span
+                          className={cn(
+                            'ml-auto text-[9px] px-1.5 py-0.2 rounded-full border font-bold',
+                            item.badgeTone === 'rose'
+                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300 border-rose-200 dark:border-rose-500/30'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                          )}
+                        >
                           {item.badge}
                         </span>
                       )}
 
                       {isCompact && compactBadgeShort && (
-                        <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-[#0c1222]">
+                        <span
+                          className={cn(
+                            'absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white dark:ring-[#0c1222]',
+                            item.badgeTone === 'rose' ? 'bg-rose-500' : 'bg-amber-500'
+                          )}
+                        >
                           {compactBadgeShort}
                         </span>
                       )}
@@ -673,7 +689,14 @@ export function Sidebar({
         >
           <span>{hoveredCompactItem.title}</span>
           {hoveredCompactItem.badge && (
-            <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+            <span
+              className={cn(
+                'px-1.5 py-0.2 rounded-full text-[10px] font-extrabold',
+                hoveredCompactItem.badgeTone === 'rose'
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-amber-500 text-slate-950'
+              )}
+            >
               {hoveredCompactItem.badge}
             </span>
           )}

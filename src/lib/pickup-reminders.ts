@@ -34,6 +34,13 @@ export interface PendingPickupOrderItem {
   evaluation: OrderPickupEvaluation;
 }
 
+export interface OverduePickupBadgeSummary {
+  total: number;
+  alertCount: number;
+  criticalCount: number;
+  dueTodayCount: number;
+}
+
 export function normalizePickupReminderConfig(
   raw?: Partial<PickupReminderConfig> | null
 ): PickupReminderConfig {
@@ -184,4 +191,32 @@ export function getPendingPickupOrders(
       evaluation: evaluateOrderPickupStatus(order, config, now)
     }))
     .sort((a, b) => b.evaluation.daysReady - a.evaluation.daysReady);
+}
+
+/**
+ * Resume as OS prontas já em atraso de retirada (Em Alerta ou Atraso Crítico),
+ * mantendo a contagem ativa na barra lateral mesmo após o envio do 1º aviso.
+ */
+export function getOverduePickupSummary(
+  orders: ServiceOrder[],
+  rawConfig?: Partial<PickupReminderConfig> | null,
+  now: Date = new Date()
+): OverduePickupBadgeSummary {
+  const pending = getPendingPickupOrders(orders, rawConfig, now);
+  let alertCount = 0;
+  let criticalCount = 0;
+  let dueTodayCount = 0;
+
+  for (const item of pending) {
+    if (item.evaluation.stage === 'ALERT') alertCount += 1;
+    if (item.evaluation.stage === 'CRITICAL') criticalCount += 1;
+    if (item.evaluation.isDueToday) dueTodayCount += 1;
+  }
+
+  return {
+    total: alertCount + criticalCount,
+    alertCount,
+    criticalCount,
+    dueTodayCount
+  };
 }
