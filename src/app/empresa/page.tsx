@@ -130,6 +130,7 @@ const AVAILABLE_PERMISSIONS: PermissionOption[] = [
   { key: 'change_assigned_technician', label: 'Alterar Técnico da OS para Outro Técnico', description: 'Permite reatribuir ou alterar o técnico responsável de uma comanda para outro profissional (não é puxar para si, mas definir outro técnico)', category: 'Gestão' },
   { key: 'manage_models', label: 'Gerenciar Catálogo & Preços', description: 'Permite cadastrar modelos e alterar preços padrão', category: 'Gestão' },
   { key: 'manage_services', label: 'Gerenciar Serviços & Procedimentos', description: 'Permite criar, editar e precificar serviços solicitados da oficina', category: 'Gestão' },
+  { key: 'manage_prices', label: 'Gerenciar Tabela de Preços & Reajustes', description: 'Permite editar preços em grade (serviços padrão e customizados por modelo), aplicar reajustes em lote e agendar alterações automáticas por data', category: 'Gestão' },
   { key: 'view_dashboard', label: 'Visualizar Dashboard (Visão Geral)', description: 'Permite acessar o painel executivo de indicadores, ritmo de 7 dias e radar da oficina', category: 'Gestão' },
   { key: 'view_financial_reports', label: 'Relatórios Financeiros', description: 'Permite visualizar faturamento e formas de pagamento', category: 'Gestão' },
   { key: 'cash_register_operate', label: 'Operar Frente de Caixa (Abrir & Lançar Entradas)', description: 'Permite abrir o caixa e lançar suprimentos e vendas avulsas no balcão', category: 'Financeiro & Caixa' },

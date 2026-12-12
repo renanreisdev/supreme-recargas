@@ -90,8 +90,14 @@ import {
   ItemModelChangeRecord,
   ReceiptCopyConfig,
   SyncOperationMode,
-  PickupReminderEntry
+  PickupReminderEntry,
+  PriceAdjustmentChangeItem,
+  ScheduledPriceAdjustment
 } from '@/types';
+import {
+  applyPriceChangesToCatalog,
+  buildRevertChanges
+} from '@/lib/price-adjustments';
 import { normalizePickupReminderConfig } from '@/lib/pickup-reminders';
 import { supabase } from './supabase';
 import { hashPassword, verifyPassword, isPasswordHashed, buildLgpdAnonymizedCustomer } from '@/lib/security';
@@ -1202,6 +1208,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       change_assigned_technician: true,
       manage_models: true,
       manage_services: true,
+      manage_prices: true,
       view_financial_reports: true,
       view_dashboard: true,
       view_audit_logs: true,
@@ -1247,6 +1254,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       change_assigned_technician: false,
       manage_models: false,
       manage_services: false,
+      manage_prices: false,
       view_financial_reports: false,
       view_dashboard: true,
       view_audit_logs: false,
@@ -1292,6 +1300,7 @@ export const DEFAULT_PERMISSION_GROUPS: PermissionGroup[] = [
       change_assigned_technician: false,
       manage_models: false,
       manage_services: false,
+      manage_prices: false,
       view_financial_reports: false,
       view_dashboard: true,
       view_audit_logs: false,
@@ -1674,6 +1683,7 @@ export class AppStore {
           payments: [...INITIAL_PAYMENTS],
           auditLogs: [...INITIAL_AUDIT_LOGS],
           cashRegisters: [],
+          scheduledPriceAdjustments: [],
           settings: { ...MOCK_COMPANY_SETTINGS },
           platformSettings: { ...DEFAULT_PLATFORM_SETTINGS },
           company: { ...MOCK_COMPANY_SUPREME }
@@ -1701,6 +1711,7 @@ export class AppStore {
         payments: INITIAL_PAYMENTS,
         auditLogs: INITIAL_AUDIT_LOGS,
         cashRegisters: [],
+        scheduledPriceAdjustments: [],
         settings: MOCK_COMPANY_SETTINGS,
         platformSettings: DEFAULT_PLATFORM_SETTINGS,
         company: MOCK_COMPANY_SUPREME
@@ -1737,6 +1748,7 @@ export class AppStore {
       if (!Array.isArray(parsed.payments)) parsed.payments = [];
       if (!Array.isArray(parsed.auditLogs)) parsed.auditLogs = [];
       if (!Array.isArray(parsed.cashRegisters)) parsed.cashRegisters = [];
+      if (!Array.isArray(parsed.scheduledPriceAdjustments)) parsed.scheduledPriceAdjustments = [];
       if (!parsed.settings) parsed.settings = MOCK_COMPANY_SETTINGS;
       if (!parsed.settingsByTenant || typeof parsed.settingsByTenant !== 'object') {
         parsed.settingsByTenant = parsed.settings?.tenant_id
@@ -1768,6 +1780,7 @@ export class AppStore {
         payments: INITIAL_PAYMENTS,
         auditLogs: INITIAL_AUDIT_LOGS,
         cashRegisters: [],
+        scheduledPriceAdjustments: [],
         settings: MOCK_COMPANY_SETTINGS,
         company: MOCK_COMPANY_SUPREME
       };
@@ -9466,6 +9479,11 @@ export class AppStore {
       const activeTenant = this.resolveActiveTenantId();
       const targetTenant = tenantId || activeTenant || (companiesData && companiesData[0]?.id) || MOCK_COMPANY_SUPREME.id;
 
+      // Fallback automático: aplica reajustes de preço cujo horário agendado já venceu antes de puxar catálogo
+      try {
+        await supabase.rpc('apply_due_price_adjustments_for_tenant', { p_tenant_id: targetTenant });
+      } catch {}
+
       // 5. Fetch Settings
       const { data: settingsData } = await supabase
         .from('company_settings')
@@ -9505,6 +9523,12 @@ export class AppStore {
         .from('services')
         .select('*')
         .eq('tenant_id', targetTenant);
+
+      const { data: scheduledPriceAdjustmentsData } = await supabase
+        .from('scheduled_price_adjustments')
+        .select('*')
+        .eq('tenant_id', targetTenant)
+        .order('scheduled_for', { ascending: false });
 
       const { data: workflowStatesData } = await supabase
         .from('workflow_states')
@@ -9646,6 +9670,12 @@ export class AppStore {
       const pendingModelIds = new Set(
         pendingQueue.filter(q => q.table === 'item_models').map(q => q.payload?.id || q.matchValue).filter(Boolean)
       );
+      const pendingAdjustmentIds = new Set(
+        pendingQueue
+          .filter(q => q.table === 'scheduled_price_adjustments')
+          .map(q => q.payload?.id || q.matchValue)
+          .filter(Boolean)
+      );
       const pendingSettingsTenants = new Set(
         pendingQueue
           .filter(q => q.table === 'company_settings')
@@ -9696,6 +9726,25 @@ export class AppStore {
         current.models = [...localOnlyModels, ...mergedRemoteModels];
       }
       if (Array.isArray(servicesData)) current.services = servicesData;
+      if (Array.isArray(scheduledPriceAdjustmentsData)) {
+        const otherTenantAdjustments = (current.scheduledPriceAdjustments || []).filter(
+          (b: ScheduledPriceAdjustment) => b.tenant_id && b.tenant_id !== targetTenant
+        );
+        const localMap = new Map<string, ScheduledPriceAdjustment>(
+          (current.scheduledPriceAdjustments || [])
+            .filter((b: ScheduledPriceAdjustment) => b.tenant_id === targetTenant)
+            .map((b: ScheduledPriceAdjustment) => [b.id, b])
+        );
+        const remoteIds = new Set(scheduledPriceAdjustmentsData.map((b: ScheduledPriceAdjustment) => b.id));
+        const localPendingOnly = (current.scheduledPriceAdjustments || []).filter(
+          (b: ScheduledPriceAdjustment) =>
+            b.tenant_id === targetTenant && !remoteIds.has(b.id) && pendingAdjustmentIds.has(b.id)
+        );
+        const mergedRemote = scheduledPriceAdjustmentsData.map((b: ScheduledPriceAdjustment) =>
+          pendingAdjustmentIds.has(b.id) && localMap.has(b.id) ? localMap.get(b.id)! : b
+        );
+        current.scheduledPriceAdjustments = [...otherTenantAdjustments, ...localPendingOnly, ...mergedRemote];
+      }
       if (workflowStatesData && workflowStatesData.length > 0) {
         const otherStates = (current.workflowStates || []).filter((s: WorkflowState) => s.tenant_id && s.tenant_id !== targetTenant);
         current.workflowStates = [...otherStates, ...workflowStatesData];
@@ -9865,6 +9914,7 @@ export class AppStore {
         'cash_register_movements',
         'item_models',
         'services',
+        'scheduled_price_adjustments',
         'item_categories',
         'brands',
         'workflow_states',
@@ -10373,6 +10423,411 @@ export class AppStore {
       defaultChecklistItems: preset.checklist?.items?.map(i => i.item_name) || [],
       defaultCategories: preset.categories.map(c => c.name)
     };
+  }
+
+  // ============================================================================
+  // SCHEDULED & BULK PRICE ADJUSTMENTS
+  // ============================================================================
+
+  static getScheduledPriceAdjustments(tenantId: string): ScheduledPriceAdjustment[] {
+    const data = this.getStoreData();
+    return (data.scheduledPriceAdjustments || [])
+      .filter((b: ScheduledPriceAdjustment) => b.tenant_id === tenantId)
+      .sort(
+        (a: ScheduledPriceAdjustment, b: ScheduledPriceAdjustment) =>
+          new Date(b.scheduled_for || b.created_at).getTime() -
+          new Date(a.scheduled_for || a.created_at).getTime()
+      );
+  }
+
+  private static persistCatalogPriceChanges(
+    data: any,
+    tenantId: string,
+    changes: PriceAdjustmentChangeItem[],
+    nowIso: string
+  ) {
+    const allServices: Service[] = data.services || INITIAL_SERVICES;
+    const allModels: ItemModel[] = data.models || INITIAL_MODELS;
+    const tenantServices = allServices.filter((s: Service) => s.tenant_id === tenantId || !s.tenant_id);
+    const tenantModels = allModels.filter((m: ItemModel) => m.tenant_id === tenantId);
+
+    const { updatedServices, updatedModels, changedServiceIds, changedModelIds } =
+      applyPriceChangesToCatalog(tenantServices, tenantModels, changes, nowIso);
+
+    const updatedServiceMap = new Map(updatedServices.map(s => [s.id, s]));
+    const updatedModelMap = new Map(updatedModels.map(m => [m.id, m]));
+
+    data.services = allServices.map((s: Service) =>
+      s.tenant_id === tenantId && updatedServiceMap.has(s.id) ? updatedServiceMap.get(s.id)! : s
+    );
+    data.models = allModels.map((m: ItemModel) =>
+      m.tenant_id === tenantId && updatedModelMap.has(m.id) ? updatedModelMap.get(m.id)! : m
+    );
+
+    for (const sId of changedServiceIds) {
+      const srv = updatedServiceMap.get(sId);
+      if (!srv) continue;
+      this.enqueueOrExecuteMutation({
+        table: 'services',
+        action: 'UPDATE',
+        payload: { default_price: srv.default_price, updated_at: nowIso },
+        matchField: 'id',
+        matchValue: srv.id,
+        tenant_id: tenantId
+      });
+    }
+
+    for (const mId of changedModelIds) {
+      const mod = updatedModelMap.get(mId);
+      if (!mod) continue;
+      const dbPayload = this.sanitizeItemModelDbPayload({
+        service_prices: mod.service_prices || {},
+        updated_at: nowIso
+      });
+      this.enqueueOrExecuteMutation({
+        table: 'item_models',
+        action: 'UPDATE',
+        payload: dbPayload,
+        matchField: 'id',
+        matchValue: mod.id,
+        tenant_id: tenantId
+      });
+    }
+  }
+
+  static createPriceAdjustmentBatch(params: {
+    tenantId: string;
+    title: string;
+    notes?: string;
+    changes: PriceAdjustmentChangeItem[];
+    applyNow: boolean;
+    scheduledFor?: string;
+    createdById?: string;
+    createdByName?: string;
+  }): ScheduledPriceAdjustment {
+    const cleanTitle = normalizeSingleSpaceText(params.title || '');
+    if (!cleanTitle) {
+      throw new Error('Informe um título para identificar este reajuste de preços.');
+    }
+    if (!Array.isArray(params.changes) || params.changes.length === 0) {
+      throw new Error('Nenhuma alteração de preço foi selecionada para este lote.');
+    }
+
+    const nowIso = new Date().toISOString();
+    let targetIso = nowIso;
+    if (!params.applyNow) {
+      if (!params.scheduledFor) {
+        throw new Error('Informe a data e horário para o agendamento automático.');
+      }
+      const parsedMs = new Date(params.scheduledFor).getTime();
+      if (!Number.isFinite(parsedMs)) {
+        throw new Error('Data/hora de agendamento inválida.');
+      }
+      if (parsedMs <= Date.now()) {
+        throw new Error('A data e hora do agendamento devem estar no futuro.');
+      }
+      targetIso = new Date(parsedMs).toISOString();
+    }
+
+    const data = this.getStoreData();
+    if (!Array.isArray(data.scheduledPriceAdjustments)) {
+      data.scheduledPriceAdjustments = [];
+    }
+
+    const actorName = params.createdByName || 'Administrador';
+    const normalizedChanges: PriceAdjustmentChangeItem[] = params.changes.map(ch => ({
+      ...ch,
+      old_price: ch.old_price === null || ch.old_price === undefined ? null : Number(ch.old_price),
+      new_price: ch.new_price === null || ch.new_price === undefined ? null : Number(ch.new_price)
+    }));
+
+    const batch: ScheduledPriceAdjustment = {
+      id: generateUUID(),
+      tenant_id: params.tenantId,
+      title: cleanTitle,
+      notes: normalizeSingleSpaceText(params.notes || '') || null,
+      status: params.applyNow ? 'APPLIED' : 'PENDING',
+      scheduled_for: targetIso,
+      changes: normalizedChanges,
+      items_count: normalizedChanges.length,
+      created_by: params.createdById || null,
+      created_by_name: actorName,
+      applied_at: params.applyNow ? nowIso : null,
+      applied_by_name: params.applyNow ? actorName : null,
+      reverted_at: null,
+      reverted_by_name: null,
+      error_message: null,
+      created_at: nowIso,
+      updated_at: nowIso
+    };
+
+    if (params.applyNow) {
+      this.persistCatalogPriceChanges(data, params.tenantId, normalizedChanges, nowIso);
+    }
+
+    data.scheduledPriceAdjustments = [batch, ...data.scheduledPriceAdjustments];
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'scheduled_price_adjustments',
+      action: 'INSERT',
+      payload: {
+        id: batch.id,
+        tenant_id: batch.tenant_id,
+        title: batch.title,
+        notes: batch.notes,
+        status: batch.status,
+        scheduled_for: batch.scheduled_for,
+        changes: batch.changes,
+        items_count: batch.items_count,
+        created_by: batch.created_by,
+        created_by_name: batch.created_by_name,
+        applied_at: batch.applied_at,
+        applied_by_name: batch.applied_by_name,
+        created_at: batch.created_at,
+        updated_at: batch.updated_at
+      },
+      tenant_id: params.tenantId
+    });
+
+    this.logAudit({
+      tenant_id: params.tenantId,
+      user_id: params.createdById,
+      user_name: actorName,
+      action: params.applyNow ? 'REAJUSTE_PRECOS_APLICADO' : 'REAJUSTE_PRECOS_AGENDADO',
+      resource: 'pricing',
+      resource_id: batch.id,
+      details: params.applyNow
+        ? `Reajuste de preços "${batch.title}" aplicado imediatamente (${batch.items_count} alterações).`
+        : `Reajuste de preços "${batch.title}" agendado para ${new Date(batch.scheduled_for).toLocaleString('pt-BR')} (${batch.items_count} alterações).`
+    });
+
+    return batch;
+  }
+
+  static updateScheduledPriceAdjustment(
+    batchId: string,
+    updates: {
+      title?: string;
+      notes?: string | null;
+      scheduledFor?: string;
+      changes?: PriceAdjustmentChangeItem[];
+    },
+    performedByName?: string
+  ): ScheduledPriceAdjustment {
+    const data = this.getStoreData();
+    const list: ScheduledPriceAdjustment[] = data.scheduledPriceAdjustments || [];
+    const idx = list.findIndex((b: ScheduledPriceAdjustment) => b.id === batchId);
+    if (idx === -1) throw new Error('Agendamento de reajuste não encontrado.');
+    const old = list[idx];
+    if (old.status !== 'PENDING') {
+      throw new Error('Somente agendamentos pendentes podem ser editados.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextTitle = updates.title !== undefined ? normalizeSingleSpaceText(updates.title) : old.title;
+    if (!nextTitle) throw new Error('Informe um título válido para o agendamento.');
+
+    let nextScheduledFor = old.scheduled_for;
+    if (updates.scheduledFor !== undefined) {
+      const parsedMs = new Date(updates.scheduledFor).getTime();
+      if (!Number.isFinite(parsedMs) || parsedMs <= Date.now()) {
+        throw new Error('A data e hora do agendamento devem estar no futuro.');
+      }
+      nextScheduledFor = new Date(parsedMs).toISOString();
+    }
+
+    const nextChanges = updates.changes !== undefined ? updates.changes : old.changes;
+    if (!Array.isArray(nextChanges) || nextChanges.length === 0) {
+      throw new Error('O agendamento precisa conter pelo menos uma alteração de preço.');
+    }
+
+    const updated: ScheduledPriceAdjustment = {
+      ...old,
+      title: nextTitle,
+      notes: updates.notes !== undefined ? (normalizeSingleSpaceText(updates.notes || '') || null) : old.notes,
+      scheduled_for: nextScheduledFor,
+      changes: nextChanges,
+      items_count: nextChanges.length,
+      updated_at: nowIso
+    };
+
+    list[idx] = updated;
+    data.scheduledPriceAdjustments = list;
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'scheduled_price_adjustments',
+      action: 'UPDATE',
+      payload: {
+        title: updated.title,
+        notes: updated.notes,
+        scheduled_for: updated.scheduled_for,
+        changes: updated.changes,
+        items_count: updated.items_count,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: updated.id,
+      tenant_id: old.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: old.tenant_id,
+      user_name: performedByName || 'Administrador',
+      action: 'REAJUSTE_PRECOS_EDITADO',
+      resource: 'pricing',
+      resource_id: updated.id,
+      details: `Agendamento "${updated.title}" atualizado (${updated.items_count} alterações, previsto para ${new Date(updated.scheduled_for).toLocaleString('pt-BR')}).`
+    });
+
+    return updated;
+  }
+
+  static cancelScheduledPriceAdjustment(batchId: string, performedByName?: string): ScheduledPriceAdjustment {
+    const data = this.getStoreData();
+    const list: ScheduledPriceAdjustment[] = data.scheduledPriceAdjustments || [];
+    const idx = list.findIndex((b: ScheduledPriceAdjustment) => b.id === batchId);
+    if (idx === -1) throw new Error('Agendamento de reajuste não encontrado.');
+    const old = list[idx];
+    if (old.status !== 'PENDING') {
+      throw new Error('Apenas agendamentos pendentes podem ser cancelados.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: ScheduledPriceAdjustment = {
+      ...old,
+      status: 'CANCELLED',
+      updated_at: nowIso
+    };
+    list[idx] = updated;
+    data.scheduledPriceAdjustments = list;
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'scheduled_price_adjustments',
+      action: 'UPDATE',
+      payload: { status: 'CANCELLED', updated_at: nowIso },
+      matchField: 'id',
+      matchValue: updated.id,
+      tenant_id: old.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: old.tenant_id,
+      user_name: performedByName || 'Administrador',
+      action: 'REAJUSTE_PRECOS_CANCELADO',
+      resource: 'pricing',
+      resource_id: updated.id,
+      details: `Agendamento de preços "${old.title}" cancelado antes da execução.`
+    });
+
+    return updated;
+  }
+
+  static applyScheduledPriceAdjustmentNow(batchId: string, performedByName?: string): ScheduledPriceAdjustment {
+    const data = this.getStoreData();
+    const list: ScheduledPriceAdjustment[] = data.scheduledPriceAdjustments || [];
+    const idx = list.findIndex((b: ScheduledPriceAdjustment) => b.id === batchId);
+    if (idx === -1) throw new Error('Agendamento de reajuste não encontrado.');
+    const old = list[idx];
+    if (old.status !== 'PENDING') {
+      throw new Error('Este lote não está mais pendente para aplicação.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName = performedByName || 'Administrador';
+    this.persistCatalogPriceChanges(data, old.tenant_id, old.changes || [], nowIso);
+
+    const updated: ScheduledPriceAdjustment = {
+      ...old,
+      status: 'APPLIED',
+      applied_at: nowIso,
+      applied_by_name: actorName,
+      error_message: null,
+      updated_at: nowIso
+    };
+    list[idx] = updated;
+    data.scheduledPriceAdjustments = list;
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'scheduled_price_adjustments',
+      action: 'UPDATE',
+      payload: {
+        status: 'APPLIED',
+        applied_at: nowIso,
+        applied_by_name: actorName,
+        error_message: null,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: updated.id,
+      tenant_id: old.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: old.tenant_id,
+      user_name: actorName,
+      action: 'REAJUSTE_PRECOS_APLICADO',
+      resource: 'pricing',
+      resource_id: updated.id,
+      details: `Agendamento "${old.title}" antecipado e aplicado manualmente (${old.items_count} alterações).`
+    });
+
+    return updated;
+  }
+
+  static revertAppliedPriceAdjustment(batchId: string, performedByName?: string): ScheduledPriceAdjustment {
+    const data = this.getStoreData();
+    const list: ScheduledPriceAdjustment[] = data.scheduledPriceAdjustments || [];
+    const idx = list.findIndex((b: ScheduledPriceAdjustment) => b.id === batchId);
+    if (idx === -1) throw new Error('Lote de reajuste não encontrado.');
+    const old = list[idx];
+    if (old.status !== 'APPLIED') {
+      throw new Error('Somente reajustes já aplicados podem ser revertidos.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName = performedByName || 'Administrador';
+    const revertChanges = buildRevertChanges(old.changes || []);
+    this.persistCatalogPriceChanges(data, old.tenant_id, revertChanges, nowIso);
+
+    const updated: ScheduledPriceAdjustment = {
+      ...old,
+      status: 'REVERTED',
+      reverted_at: nowIso,
+      reverted_by_name: actorName,
+      updated_at: nowIso
+    };
+    list[idx] = updated;
+    data.scheduledPriceAdjustments = list;
+    this.saveStoreData(data);
+
+    this.enqueueOrExecuteMutation({
+      table: 'scheduled_price_adjustments',
+      action: 'UPDATE',
+      payload: {
+        status: 'REVERTED',
+        reverted_at: nowIso,
+        reverted_by_name: actorName,
+        updated_at: nowIso
+      },
+      matchField: 'id',
+      matchValue: updated.id,
+      tenant_id: old.tenant_id
+    });
+
+    this.logAudit({
+      tenant_id: old.tenant_id,
+      user_name: actorName,
+      action: 'REAJUSTE_PRECOS_REVERTIDO',
+      resource: 'pricing',
+      resource_id: updated.id,
+      details: `Reajuste "${old.title}" revertido aos preços anteriores (${revertChanges.length} itens restaurados).`
+    });
+
+    return updated;
   }
 }
 

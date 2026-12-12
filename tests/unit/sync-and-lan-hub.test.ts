@@ -652,6 +652,7 @@ describe('Nível 1 & Nível 2: Resiliência Offline, Resolução de Colisões & 
       'cash_register_movements',
       'item_models',
       'services',
+      'scheduled_price_adjustments',
       'item_categories',
       'brands',
       'workflow_states',
@@ -662,7 +663,7 @@ describe('Nível 1 & Nível 2: Resiliência Offline, Resolução de Colisões & 
     ];
 
     expect(subscribeMock).toHaveBeenCalledTimes(1);
-    expect(subscribedTables.length).toBe(16);
+    expect(subscribedTables.length).toBe(17);
     for (const tbl of expectedTables) {
       expect(subscribedTables).toContain(tbl);
     }

@@ -18,7 +18,8 @@ import {
   FileSpreadsheet,
   CheckCircle2,
   X,
-  Sparkles
+  Sparkles,
+  DollarSign
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { AppStore } from '@/lib/store';
@@ -27,7 +28,8 @@ import {
   ItemCategory, 
   Brand, 
   Service, 
-  WorkflowState 
+  WorkflowState,
+  ScheduledPriceAdjustment
 } from '@/types';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -39,6 +41,7 @@ import { ServicesTab } from '@/components/modelos/ServicesTab';
 import { CategoriesTab } from '@/components/modelos/CategoriesTab';
 import { BrandsTab } from '@/components/modelos/BrandsTab';
 import { WorkflowTab } from '@/components/modelos/WorkflowTab';
+import { PriceManagementTab } from '@/components/modelos/PriceManagementTab';
 import { PresetCatalogWizard } from '@/components/presets/PresetCatalogWizard';
 
 export interface DialogModalState {
@@ -56,7 +59,13 @@ export interface DialogModalState {
 
 export default function CatalogAndModelsPage() {
   const { currentCompany, currentUser, hasPermission } = useAuth();
-  const [activeTab, setActiveTab] = useState<'MODELS' | 'SERVICES' | 'CATEGORIES' | 'BRANDS' | 'WORKFLOW'>('MODELS');
+  const isAdmin = currentUser?.role === 'ADMINISTRADOR' || currentUser?.role === 'SUPER_ADMIN';
+  const canManage = hasPermission('manage_models') || hasPermission('catalog_manage') || currentUser?.role === 'ADMINISTRADOR';
+  const canManagePrices = hasPermission('manage_prices') || currentUser?.role === 'ADMINISTRADOR';
+
+  const [activeTab, setActiveTab] = useState<'MODELS' | 'SERVICES' | 'CATEGORIES' | 'BRANDS' | 'WORKFLOW' | 'PRICING'>(
+    !canManage && canManagePrices ? 'PRICING' : 'MODELS'
+  );
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   
   const [models, setModels] = useState<ItemModel[]>([]);
@@ -64,6 +73,7 @@ export default function CatalogAndModelsPage() {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [services, setServices] = useState<Service[]>([]);
   const [workflowStates, setWorkflowStates] = useState<WorkflowState[]>([]);
+  const [scheduledAdjustments, setScheduledAdjustments] = useState<ScheduledPriceAdjustment[]>([]);
   
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [dialogModal, setDialogModal] = useState<DialogModalState | null>(null);
@@ -74,9 +84,6 @@ export default function CatalogAndModelsPage() {
   const [isImportingModels, setIsImportingModels] = useState(false);
   const [importModelsFileName, setImportModelsFileName] = useState('');
   const [showPresetWizard, setShowPresetWizard] = useState(false);
-
-  const isAdmin = currentUser?.role === 'ADMINISTRADOR' || currentUser?.role === 'SUPER_ADMIN';
-  const canManage = hasPermission('manage_models') || hasPermission('catalog_manage') || currentUser?.role === 'ADMINISTRADOR';
 
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
     if (type === 'error') {
@@ -137,12 +144,14 @@ export default function CatalogAndModelsPage() {
     const brs = AppStore.getBrands(currentCompany.id);
     const srvs = AppStore.getServices(currentCompany.id);
     const wfs = AppStore.getWorkflowStates(currentCompany.id);
+    const sch = AppStore.getScheduledPriceAdjustments(currentCompany.id);
 
     setModels(mods);
     setCategories(cats);
     setBrands(brs);
     setServices(srvs);
     setWorkflowStates(wfs);
+    setScheduledAdjustments(sch);
   };
 
   const handleDownloadModelsTemplate = () => {
@@ -288,6 +297,12 @@ export default function CatalogAndModelsPage() {
     return () => window.removeEventListener('supreme_store_updated', handleUpdate);
   }, [currentCompany.id]);
 
+  useEffect(() => {
+    if (!canManage && canManagePrices && activeTab !== 'PRICING') {
+      setActiveTab('PRICING');
+    }
+  }, [canManage, canManagePrices, activeTab]);
+
   if (!currentUser) return null;
 
   return (
@@ -426,19 +441,19 @@ export default function CatalogAndModelsPage() {
                 </Button>
               </div>
             )}
-            {activeTab === 'SERVICES' && (
+            {canManage && activeTab === 'SERVICES' && (
               <Button onClick={() => setIsCreateOpen(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-2 text-xs shadow-lg shadow-emerald-600/20">
                 <PlusCircle className="w-4 h-4" />
                 Novo Serviço
               </Button>
             )}
-            {activeTab === 'CATEGORIES' && (
+            {canManage && activeTab === 'CATEGORIES' && (
               <Button onClick={() => setIsCreateOpen(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-2 text-xs shadow-lg shadow-emerald-600/20">
                 <PlusCircle className="w-4 h-4" />
                 Nova Categoria
               </Button>
             )}
-            {activeTab === 'BRANDS' && (
+            {canManage && activeTab === 'BRANDS' && (
               <Button onClick={() => setIsCreateOpen(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-2 text-xs shadow-lg shadow-emerald-600/20">
                 <PlusCircle className="w-4 h-4" />
                 Nova Marca
@@ -456,85 +471,109 @@ export default function CatalogAndModelsPage() {
 
       {/* Tabs Navigation */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
-        <button
-          onClick={() => { setActiveTab('MODELS'); setIsCreateOpen(false); }}
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
-            activeTab === 'MODELS'
-              ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
-              : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-          )}
-        >
-          <Tag className="w-4 h-4" />
-          <span>Modelos & Produtos</span>
-          <Badge className={cn("text-[10px] ml-1", activeTab === 'MODELS' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
-            {models.length}
-          </Badge>
-        </button>
+        {canManage && (
+          <>
+            <button
+              onClick={() => { setActiveTab('MODELS'); setIsCreateOpen(false); }}
+              className={cn(
+                "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
+                activeTab === 'MODELS'
+                  ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+              )}
+            >
+              <Tag className="w-4 h-4" />
+              <span>Modelos & Produtos</span>
+              <Badge className={cn("text-[10px] ml-1", activeTab === 'MODELS' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
+                {models.length}
+              </Badge>
+            </button>
 
-        <button
-          onClick={() => { setActiveTab('SERVICES'); setIsCreateOpen(false); }}
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
-            activeTab === 'SERVICES'
-              ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
-              : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-          )}
-        >
-          <Wrench className="w-4 h-4" />
-          <span>Tabela de Serviços & Preços</span>
-          <Badge className={cn("text-[10px] ml-1", activeTab === 'SERVICES' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
-            {services.length}
-          </Badge>
-        </button>
+            <button
+              onClick={() => { setActiveTab('SERVICES'); setIsCreateOpen(false); }}
+              className={cn(
+                "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
+                activeTab === 'SERVICES'
+                  ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+              )}
+            >
+              <Wrench className="w-4 h-4" />
+              <span>Tabela de Serviços & Preços</span>
+              <Badge className={cn("text-[10px] ml-1", activeTab === 'SERVICES' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
+                {services.length}
+              </Badge>
+            </button>
 
-        <button
-          onClick={() => { setActiveTab('CATEGORIES'); setIsCreateOpen(false); }}
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
-            activeTab === 'CATEGORIES'
-              ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
-              : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-          )}
-        >
-          <Layers className="w-4 h-4" />
-          <span>Categorias & Especificações</span>
-          <Badge className={cn("text-[10px] ml-1", activeTab === 'CATEGORIES' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
-            {categories.length}
-          </Badge>
-        </button>
+            <button
+              onClick={() => { setActiveTab('CATEGORIES'); setIsCreateOpen(false); }}
+              className={cn(
+                "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
+                activeTab === 'CATEGORIES'
+                  ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+              )}
+            >
+              <Layers className="w-4 h-4" />
+              <span>Categorias & Especificações</span>
+              <Badge className={cn("text-[10px] ml-1", activeTab === 'CATEGORIES' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
+                {categories.length}
+              </Badge>
+            </button>
 
-        <button
-          onClick={() => { setActiveTab('BRANDS'); setIsCreateOpen(false); }}
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
-            activeTab === 'BRANDS'
-              ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
-              : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-          )}
-        >
-          <Building className="w-4 h-4" />
-          <span>Marcas & Fabricantes</span>
-          <Badge className={cn("text-[10px] ml-1", activeTab === 'BRANDS' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
-            {brands.length}
-          </Badge>
-        </button>
+            <button
+              onClick={() => { setActiveTab('BRANDS'); setIsCreateOpen(false); }}
+              className={cn(
+                "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
+                activeTab === 'BRANDS'
+                  ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+              )}
+            >
+              <Building className="w-4 h-4" />
+              <span>Marcas & Fabricantes</span>
+              <Badge className={cn("text-[10px] ml-1", activeTab === 'BRANDS' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
+                {brands.length}
+              </Badge>
+            </button>
 
-        <button
-          onClick={() => { setActiveTab('WORKFLOW'); setIsCreateOpen(false); }}
-          className={cn(
-            "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
-            activeTab === 'WORKFLOW'
-              ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
-              : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
-          )}
-        >
-          <Kanban className="w-4 h-4" />
-          <span>Etapas do Kanban (Situações)</span>
-          <Badge className={cn("text-[10px] ml-1", activeTab === 'WORKFLOW' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
-            {workflowStates.length}
-          </Badge>
-        </button>
+            <button
+              onClick={() => { setActiveTab('WORKFLOW'); setIsCreateOpen(false); }}
+              className={cn(
+                "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
+                activeTab === 'WORKFLOW'
+                  ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-md"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+              )}
+            >
+              <Kanban className="w-4 h-4" />
+              <span>Etapas do Kanban (Situações)</span>
+              <Badge className={cn("text-[10px] ml-1", activeTab === 'WORKFLOW' ? "bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-900" : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400")}>
+                {workflowStates.length}
+              </Badge>
+            </button>
+          </>
+        )}
+
+        {canManagePrices && (
+          <button
+            onClick={() => { setActiveTab('PRICING'); setIsCreateOpen(false); }}
+            className={cn(
+              "flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all",
+              activeTab === 'PRICING'
+                ? "bg-emerald-600 text-white shadow-md"
+                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+            )}
+          >
+            <DollarSign className="w-4 h-4" />
+            <span>Tabela de Preços & Reajustes</span>
+            {scheduledAdjustments.filter(s => s.status === 'PENDING').length > 0 && (
+              <Badge className="bg-amber-400 text-slate-950 text-[10px] ml-1 font-extrabold">
+                {scheduledAdjustments.filter(s => s.status === 'PENDING').length} agendado(s)
+              </Badge>
+            )}
+          </button>
+        )}
       </div>
 
       {/* Tab Panels */}
@@ -617,6 +656,21 @@ export default function CatalogAndModelsPage() {
           showConfirm={showConfirm}
           isCreateOpen={isCreateOpen}
           onCloseCreate={() => setIsCreateOpen(false)}
+        />
+      )}
+
+      {activeTab === 'PRICING' && canManagePrices && (
+        <PriceManagementTab
+          models={models}
+          categories={categories}
+          brands={brands}
+          services={services}
+          scheduledAdjustments={scheduledAdjustments}
+          currentCompany={currentCompany}
+          currentUser={currentUser}
+          onRefresh={loadData}
+          showToast={showToast}
+          showConfirm={showConfirm}
         />
       )}
 

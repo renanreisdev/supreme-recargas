@@ -316,7 +316,7 @@ export function Sidebar({
           title: 'Modelos & Serviços',
           href: '/modelos',
           icon: Receipt,
-          show: hasPermission('manage_models') && AppStore.isModuleEnabledForTenant(currentCompany.id, 'catalogo_modelos')
+          show: (hasPermission('manage_models') || hasPermission('manage_prices')) && AppStore.isModuleEnabledForTenant(currentCompany.id, 'catalogo_modelos')
         },
         {
           title: 'Impressão de Comandas',

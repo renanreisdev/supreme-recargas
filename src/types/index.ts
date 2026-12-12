@@ -1293,3 +1293,56 @@ export interface SystemAnnouncement {
   created_at: string;
   updated_at?: string | null;
 }
+
+// ============================================================================
+// 11. PRICE TABLE & SCHEDULED PRICE ADJUSTMENTS
+// ============================================================================
+
+export type PriceAdjustmentChangeKind = 'SERVICE_DEFAULT' | 'MODEL_SERVICE_OVERRIDE';
+
+export interface PriceAdjustmentChangeItem {
+  kind: PriceAdjustmentChangeKind;
+  service_id: string;
+  service_name: string;
+  model_id?: string | null;
+  model_name?: string | null;
+  old_price: number | null;
+  new_price: number | null;
+}
+
+export type ScheduledPriceAdjustmentStatus =
+  | 'PENDING'
+  | 'APPLIED'
+  | 'CANCELLED'
+  | 'REVERTED'
+  | 'FAILED';
+
+export interface ScheduledPriceAdjustment {
+  id: string;
+  tenant_id: string;
+  title: string;
+  notes?: string | null;
+  status: ScheduledPriceAdjustmentStatus;
+  scheduled_for: string;
+  changes: PriceAdjustmentChangeItem[];
+  items_count: number;
+  created_by?: string | null;
+  created_by_name?: string | null;
+  applied_at?: string | null;
+  applied_by_name?: string | null;
+  reverted_at?: string | null;
+  reverted_by_name?: string | null;
+  error_message?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export type BulkPriceAdjustmentMode = 'PERCENT' | 'FIXED_DELTA' | 'SET_EXACT';
+
+export type PriceRoundingMode = 'NONE' | 'NEAREST_050' | 'NEAREST_100' | 'NEAREST_500' | 'CEIL_100';
+
+export type BulkPriceScope =
+  | 'BOTH_DEFAULT_AND_CUSTOM'
+  | 'SERVICES_ONLY'
+  | 'MODELS_CUSTOM_ONLY'
+  | 'MODELS_ALL_EFFECTIVE';
