@@ -9,11 +9,13 @@ import {
   ChevronUp,
   Clock,
   DollarSign,
+  Download,
   Edit3,
   History,
   Info,
   Layers,
   Play,
+  Printer,
   RotateCcw,
   Search,
   Sparkles,
@@ -45,6 +47,12 @@ import {
   isPriceableService,
   isServiceCompatibleWithModel
 } from '@/lib/price-adjustments';
+import {
+  buildPriceAdjustmentReportData,
+  downloadPriceAdjustmentReportCsv,
+  PriceAdjustmentReportData,
+  printPriceAdjustmentReport
+} from '@/lib/price-adjustment-report';
 import { cn, formatCurrency } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -573,6 +581,63 @@ export function PriceManagementTab({
 
   const toggleExpandBatch = (batchId: string) => {
     setExpandedBatches(prev => ({ ...prev, [batchId]: !prev[batchId] }));
+  };
+
+  const buildReportFromDraft = (): PriceAdjustmentReportData => {
+    const scheduledIso =
+      executionMode === 'SCHEDULED' && scheduleDate
+        ? new Date(`${scheduleDate}T${scheduleTime || '00:00'}:00`).toISOString()
+        : null;
+    return buildPriceAdjustmentReportData({
+      companyName: currentCompany.trade_name || currentCompany.corporate_name,
+      title: batchTitle.trim() || 'Rascunho de Reajuste de Preços',
+      notes: batchNotes.trim() || null,
+      statusLabel: editingBatchId ? 'Edição de Agendamento' : 'Rascunho (Não Salvo)',
+      scheduledForIso: scheduledIso,
+      actorName: currentUser?.full_name || 'Administrador',
+      changes: draftChanges,
+      services,
+      models,
+      categories,
+      brands,
+      draftModelOverrides
+    });
+  };
+
+  const buildReportFromBatch = (batch: ScheduledPriceAdjustment): PriceAdjustmentReportData => {
+    const statusMap: Record<ScheduledPriceAdjustment['status'], string> = {
+      PENDING: 'Agendado',
+      APPLIED: 'Aplicado',
+      REVERTED: 'Revertido',
+      CANCELLED: 'Cancelado',
+      FAILED: 'Falhou'
+    };
+    return buildPriceAdjustmentReportData({
+      companyName: currentCompany.trade_name || currentCompany.corporate_name,
+      title: batch.title,
+      notes: batch.notes || null,
+      statusLabel: statusMap[batch.status] || batch.status,
+      scheduledForIso: batch.scheduled_for,
+      appliedAtIso: batch.applied_at || null,
+      actorName: batch.applied_by_name || batch.created_by_name || 'Sistema',
+      changes: batch.changes || [],
+      services,
+      models,
+      categories,
+      brands
+    });
+  };
+
+  const handlePrintReport = (report: PriceAdjustmentReportData) => {
+    const ok = printPriceAdjustmentReport(report);
+    if (!ok) {
+      showToast('Permita pop-ups no navegador para abrir o relatório para impressão/PDF.', 'error');
+    }
+  };
+
+  const handleExportReportCsv = (report: PriceAdjustmentReportData) => {
+    downloadPriceAdjustmentReportCsv(report);
+    showToast('Relatório CSV de mudanças de preço baixado com sucesso!');
   };
 
   const defaultChangesCount = draftChanges.filter(c => c.kind === 'SERVICE_DEFAULT').length;
@@ -1162,6 +1227,13 @@ export function PriceManagementTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {draftChanges.length > 0 && (
+                  <ReportButtons
+                    onPrint={() => handlePrintReport(buildReportFromDraft())}
+                    onCsv={() => handleExportReportCsv(buildReportFromDraft())}
+                    dark
+                  />
+                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -1249,6 +1321,10 @@ export function PriceManagementTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <ReportButtons
+                        onPrint={() => handlePrintReport(buildReportFromBatch(batch))}
+                        onCsv={() => handleExportReportCsv(buildReportFromBatch(batch))}
+                      />
                       <Button
                         type="button"
                         variant="outline"
@@ -1391,6 +1467,10 @@ export function PriceManagementTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <ReportButtons
+                        onPrint={() => handlePrintReport(buildReportFromBatch(batch))}
+                        onCsv={() => handleExportReportCsv(buildReportFromBatch(batch))}
+                      />
                       <Button
                         type="button"
                         variant="outline"
@@ -1579,28 +1659,34 @@ export function PriceManagementTab({
               />
             </div>
 
-            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/70 dark:bg-slate-950/40">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setShowReviewModal(false)}
-                className="h-9 text-xs font-bold"
-              >
-                Voltar à Grade
-              </Button>
-              <Button
-                type="submit"
-                className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold gap-1.5 px-4"
-              >
-                <Check className="w-4 h-4" />
-                <span>
-                  {editingBatchId
-                    ? 'Salvar Agendamento'
-                    : executionMode === 'NOW'
-                      ? 'Confirmar e Aplicar Agora'
-                      : 'Confirmar Agendamento Automático'}
-                </span>
-              </Button>
+            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-950/40">
+              <ReportButtons
+                onPrint={() => handlePrintReport(buildReportFromDraft())}
+                onCsv={() => handleExportReportCsv(buildReportFromDraft())}
+              />
+              <div className="flex items-center gap-2 ml-auto">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowReviewModal(false)}
+                  className="h-9 text-xs font-bold"
+                >
+                  Voltar à Grade
+                </Button>
+                <Button
+                  type="submit"
+                  className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold gap-1.5 px-4"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>
+                    {editingBatchId
+                      ? 'Salvar Agendamento'
+                      : executionMode === 'NOW'
+                        ? 'Confirmar e Aplicar Agora'
+                        : 'Confirmar Agendamento Automático'}
+                  </span>
+                </Button>
+              </div>
             </div>
           </form>
         </div>
@@ -1718,6 +1804,51 @@ function BatchChangesPreviewTable({
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function ReportButtons({
+  onPrint,
+  onCsv,
+  dark = false
+}: {
+  onPrint: () => void;
+  onCsv: () => void;
+  dark?: boolean;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={onPrint}
+        title="Gerar relatório formatado para impressão ou PDF"
+        className={cn(
+          'h-8 text-xs font-bold gap-1',
+          dark && 'border-slate-700 text-slate-200 hover:bg-slate-800 hover:text-white bg-transparent'
+        )}
+      >
+        <Printer className="w-3.5 h-3.5" />
+        <span>Imprimir / PDF</span>
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={onCsv}
+        title="Baixar planilha CSV com todos os modelos impactados"
+        className={cn(
+          'h-8 text-xs font-bold gap-1',
+          dark
+            ? 'border-slate-700 text-emerald-300 hover:bg-slate-800 hover:text-emerald-200 bg-transparent'
+            : 'border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+        )}
+      >
+        <Download className="w-3.5 h-3.5" />
+        <span>CSV</span>
+      </Button>
     </div>
   );
 }
