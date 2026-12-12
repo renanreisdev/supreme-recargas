@@ -11,6 +11,7 @@ import {
   buildDraftChangesFromGrid,
   buildRevertChanges,
   computeAdjustedPrice,
+  countImpactedModelsForChanges,
   countModelsInheritingServiceDefault,
   roundAdjustedPrice
 } from '@/lib/price-adjustments';
@@ -454,5 +455,89 @@ describe('Tabela de Preços, Reajuste em Lote & Agendamento Automático', () => 
         'mod-hp664': { 'srv-recarga': null }
       })
     ).toBe(3);
+  });
+
+  it('deve contar modelos únicos impactados por alterações de padrão + customizados sem duplicidade e ignorando inativos', () => {
+    const modelsList: ItemModel[] = [
+      ...sampleModels,
+      {
+        id: 'mod-hp60',
+        tenant_id: MOCK_COMPANY_SUPREME.id,
+        category_id: 'cat-cartucho',
+        name: 'HP 60 Preto',
+        service_prices: {},
+        is_active: true
+      },
+      {
+        id: 'mod-inativo',
+        tenant_id: MOCK_COMPANY_SUPREME.id,
+        category_id: 'cat-cartucho',
+        name: 'HP Antigo Inativo',
+        service_prices: {},
+        is_active: false
+      }
+    ];
+
+    // Caso 1: 1 SERVICE_DEFAULT (srv-recarga -> mod-hp662, mod-hp60) + 2 MODEL_SERVICE_OVERRIDE (mod-hp664, mod-tn1060)
+    // = 3 alterações impactando 4 modelos únicos (inativo não entra)
+    expect(
+      countImpactedModelsForChanges(
+        [
+          {
+            kind: 'SERVICE_DEFAULT',
+            service_id: 'srv-recarga',
+            service_name: 'Recarga Completa',
+            old_price: 25,
+            new_price: 30
+          },
+          {
+            kind: 'MODEL_SERVICE_OVERRIDE',
+            service_id: 'srv-recarga',
+            service_name: 'Recarga Completa',
+            model_id: 'mod-hp664',
+            model_name: 'HP 664 Preto',
+            old_price: 28,
+            new_price: 32
+          },
+          {
+            kind: 'MODEL_SERVICE_OVERRIDE',
+            service_id: 'srv-recarga',
+            service_name: 'Recarga Completa',
+            model_id: 'mod-tn1060',
+            model_name: 'Brother TN-1060',
+            old_price: 55,
+            new_price: 60
+          }
+        ],
+        sampleServices,
+        modelsList
+      )
+    ).toBe(4);
+
+    // Caso 2: mod-tn1060 herda srv-chip e também recebe override em srv-recarga -> contado apenas 1 vez
+    expect(
+      countImpactedModelsForChanges(
+        [
+          {
+            kind: 'SERVICE_DEFAULT',
+            service_id: 'srv-chip',
+            service_name: 'Troca de Chip',
+            old_price: 30,
+            new_price: 35
+          },
+          {
+            kind: 'MODEL_SERVICE_OVERRIDE',
+            service_id: 'srv-recarga',
+            service_name: 'Recarga Completa',
+            model_id: 'mod-tn1060',
+            model_name: 'Brother TN-1060',
+            old_price: 55,
+            new_price: 60
+          }
+        ],
+        sampleServices,
+        modelsList
+      )
+    ).toBe(1);
   });
 });

@@ -384,3 +384,57 @@ export function countModelsInheritingServiceDefault(
   }
   return count;
 }
+
+/**
+ * Conta quantos modelos ativos únicos são impactados por um conjunto de alterações
+ * (tanto por preço customizado direto quanto por herança de um preço padrão alterado).
+ */
+export function countImpactedModelsForChanges(
+  changes: PriceAdjustmentChangeItem[],
+  services: Service[],
+  models: ItemModel[],
+  draftModelOverrides?: Record<string, Record<string, number | null | undefined>>
+): number {
+  const activeModels = models.filter(m => m.is_active !== false);
+  const activeModelIds = new Set(activeModels.map(m => m.id));
+  const serviceMap = new Map(services.map(s => [s.id, s]));
+  const explicitChangeMap = new Map<string, Map<string, number | null>>();
+  const impactedIds = new Set<string>();
+
+  for (const ch of changes) {
+    if (ch.kind === 'MODEL_SERVICE_OVERRIDE' && ch.model_id) {
+      if (activeModelIds.has(ch.model_id)) {
+        impactedIds.add(ch.model_id);
+      }
+      let modelMap = explicitChangeMap.get(ch.model_id);
+      if (!modelMap) {
+        modelMap = new Map<string, number | null>();
+        explicitChangeMap.set(ch.model_id, modelMap);
+      }
+      modelMap.set(ch.service_id, ch.new_price ?? null);
+    }
+  }
+
+  for (const ch of changes) {
+    if (ch.kind !== 'SERVICE_DEFAULT') continue;
+    const srv = serviceMap.get(ch.service_id) ?? { id: ch.service_id, category_ids: undefined };
+
+    for (const model of activeModels) {
+      if (!isServiceCompatibleWithModel(srv, model)) continue;
+
+      const draftOverride = draftModelOverrides?.[model.id]?.[ch.service_id];
+      const effectiveAfter =
+        draftOverride !== undefined
+          ? draftOverride
+          : explicitChangeMap.get(model.id)?.has(ch.service_id)
+            ? explicitChangeMap.get(model.id)!.get(ch.service_id)!
+            : model.service_prices?.[ch.service_id] ?? null;
+
+      if (effectiveAfter === null || effectiveAfter === undefined) {
+        impactedIds.add(model.id);
+      }
+    }
+  }
+
+  return impactedIds.size;
+}

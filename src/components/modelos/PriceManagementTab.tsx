@@ -39,6 +39,7 @@ import { AppStore } from '@/lib/store';
 import {
   applyBulkRuleToDraft,
   buildDraftChangesFromGrid,
+  countImpactedModelsForChanges,
   countModelsInheritingServiceDefault,
   formatPriceDeltaSummary,
   isPriceableService,
@@ -169,6 +170,11 @@ export function PriceManagementTab({
         draftModelOverrides
       }),
     [services, models, draftServiceDefaults, draftModelOverrides]
+  );
+
+  const draftImpactedModelsCount = useMemo(
+    () => countImpactedModelsForChanges(draftChanges, services, models, draftModelOverrides),
+    [draftChanges, services, models, draftModelOverrides]
   );
 
   const pendingBatches = useMemo(
@@ -1150,6 +1156,7 @@ export function PriceManagementTab({
                   </div>
                   <div className="text-[11px] text-slate-300">
                     {defaultChangesCount} serviço(s) padrão • {modelChangesCount} preço(s) customizado(s) por modelo
+                    {draftImpactedModelsCount > 0 && ` • ${draftImpactedModelsCount} modelo(s) impactado(s)`}
                   </div>
                 </div>
               </div>
@@ -1200,6 +1207,11 @@ export function PriceManagementTab({
           ) : (
             pendingBatches.map(batch => {
               const isExpanded = Boolean(expandedBatches[batch.id]);
+              const impactedModelsCount = countImpactedModelsForChanges(
+                batch.changes || [],
+                services,
+                models
+              );
               return (
                 <div
                   key={batch.id}
@@ -1217,6 +1229,11 @@ export function PriceManagementTab({
                         <Badge variant="outline" className="text-[10px] font-bold">
                           {batch.items_count} alteração(ões)
                         </Badge>
+                        {impactedModelsCount > 0 && (
+                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold">
+                            {impactedModelsCount} modelo(s) impactado(s)
+                          </Badge>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400">
@@ -1306,6 +1323,11 @@ export function PriceManagementTab({
           ) : (
             historyBatches.map(batch => {
               const isExpanded = Boolean(expandedBatches[batch.id]);
+              const impactedModelsCount = countImpactedModelsForChanges(
+                batch.changes || [],
+                services,
+                models
+              );
               const badgeConfig =
                 batch.status === 'APPLIED'
                   ? { label: 'APLICADO', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' }
@@ -1332,6 +1354,11 @@ export function PriceManagementTab({
                         <Badge variant="outline" className="text-[10px] font-bold">
                           {batch.items_count} alteração(ões)
                         </Badge>
+                        {impactedModelsCount > 0 && (
+                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold">
+                            {impactedModelsCount} modelo(s) impactado(s)
+                          </Badge>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1425,7 +1452,10 @@ export function PriceManagementTab({
                       : 'Conferir Alterações de Preços (Antes → Depois)'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {draftChanges.length} alteração(ões) pronta(s) para confirmação. OS já abertas não serão afetadas.
+                    {draftChanges.length} alteração(ões)
+                    {draftImpactedModelsCount > 0
+                      ? ` • ${draftImpactedModelsCount} modelo(s) impactado(s)`
+                      : ''}. OS já abertas não serão afetadas.
                   </p>
                 </div>
               </div>
