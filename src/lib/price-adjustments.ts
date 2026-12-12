@@ -353,3 +353,34 @@ export function formatPriceDeltaSummary(
   const deltaPercent = effectiveOld > 0 ? Math.round(((effectiveNew - effectiveOld) / effectiveOld) * 1000) / 10 : null;
   return { deltaValue, deltaPercent };
 }
+
+/**
+ * Conta quantos modelos ativos e compatíveis com o serviço atualmente herdam
+ * o preço padrão do serviço (não possuem preço customizado próprio).
+ */
+export function countModelsInheritingServiceDefault(
+  service: Pick<Service, 'id' | 'category_ids'>,
+  models: ItemModel[],
+  draftModelOverrides?: Record<string, Record<string, number | null | undefined>>
+): number {
+  let count = 0;
+  for (const model of models) {
+    if (model.is_active === false) continue;
+    if (!isServiceCompatibleWithModel(service, model)) continue;
+
+    const draftVal = draftModelOverrides?.[model.id]?.[service.id];
+    if (draftVal === null) {
+      count += 1;
+      continue;
+    }
+    if (draftVal !== undefined) {
+      continue;
+    }
+
+    const saved = model.service_prices?.[service.id];
+    if (saved === undefined || saved === null) {
+      count += 1;
+    }
+  }
+  return count;
+}

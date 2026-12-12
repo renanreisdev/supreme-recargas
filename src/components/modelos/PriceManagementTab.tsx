@@ -39,6 +39,7 @@ import { AppStore } from '@/lib/store';
 import {
   applyBulkRuleToDraft,
   buildDraftChangesFromGrid,
+  countModelsInheritingServiceDefault,
   formatPriceDeltaSummary,
   isPriceableService,
   isServiceCompatibleWithModel
@@ -199,8 +200,17 @@ export function PriceManagementTab({
         }
 
         if (onlyModifiedDrafts) {
-          const modelChanges = draftChanges.some(c => c.model_id === m.id);
-          if (!modelChanges) return false;
+          const hasDirectChange = draftChanges.some(c => c.model_id === m.id);
+          const inheritsModifiedDefault = priceableServices.some(srv => {
+            if (draftServiceDefaults[srv.id] === undefined) return false;
+            if (!isServiceCompatibleWithModel(srv, m)) return false;
+            const draftOverride = draftModelOverrides[m.id]?.[srv.id];
+            if (draftOverride === null) return true;
+            if (draftOverride !== undefined) return false;
+            const saved = m.service_prices?.[srv.id];
+            return saved === undefined || saved === null;
+          });
+          if (!hasDirectChange && !inheritsModifiedDefault) return false;
         }
 
         if (!q) return true;
@@ -223,6 +233,7 @@ export function PriceManagementTab({
     onlyModifiedDrafts,
     priceableServices,
     draftModelOverrides,
+    draftServiceDefaults,
     draftChanges,
     brandMap,
     categoryMap
@@ -1029,13 +1040,18 @@ export function PriceManagementTab({
                                 effectiveVal !== null && effectiveVal !== undefined;
 
                               const srvDefault = effectiveDefaultPrice(srv);
+                              const isServiceDefaultModified = draftServiceDefaults[srv.id] !== undefined;
+                              const isAffectedByDefaultChange =
+                                !hasCustomValue && !isClearedToDefault && isServiceDefaultModified;
 
                               return (
                                 <td
                                   key={srv.id}
                                   className={cn(
                                     'px-3 py-2 border-r border-slate-100 dark:border-slate-800/60 align-top',
-                                    isDraftModified && 'bg-amber-500/10'
+                                    isDraftModified
+                                      ? 'bg-amber-500/10'
+                                      : isAffectedByDefaultChange && 'bg-amber-500/5'
                                   )}
                                 >
                                   <div className="flex items-center gap-1">
@@ -1056,9 +1072,11 @@ export function PriceManagementTab({
                                           'h-8 pl-6 pr-2 text-xs',
                                           isDraftModified
                                             ? 'border-amber-500 font-extrabold bg-amber-50/70 dark:bg-amber-950/30'
-                                            : hasCustomValue
-                                              ? 'border-emerald-500/60 font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/5'
-                                              : 'text-slate-500 dark:text-slate-400'
+                                            : isAffectedByDefaultChange
+                                              ? 'border-amber-400/70 border-dashed font-bold bg-amber-50/40 dark:bg-amber-950/20 text-amber-900 dark:text-amber-200 placeholder:text-amber-700/80 dark:placeholder:text-amber-300/80'
+                                              : hasCustomValue
+                                                ? 'border-emerald-500/60 font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/5'
+                                                : 'text-slate-500 dark:text-slate-400'
                                         )}
                                       />
                                     </div>
@@ -1086,11 +1104,15 @@ export function PriceManagementTab({
                                   <div className="mt-1 flex items-center justify-between text-[10px]">
                                     {isClearedToDefault ? (
                                       <span className="font-bold text-amber-600 dark:text-amber-400">
-                                        Voltará ao padrão ({formatCurrency(srvDefault)})
+                                        Era {formatCurrency(savedPrice ?? srv.default_price)} → Padrão ({formatCurrency(srvDefault)})
                                       </span>
                                     ) : isDraftModified ? (
                                       <span className="font-bold text-amber-600 dark:text-amber-400">
                                         Era: {savedPrice !== null ? formatCurrency(savedPrice) : `Padrão (${formatCurrency(srv.default_price)})`}
+                                      </span>
+                                    ) : isAffectedByDefaultChange ? (
+                                      <span className="font-bold text-amber-600 dark:text-amber-400">
+                                        Padrão: {formatCurrency(srv.default_price)} → {formatCurrency(srvDefault)}
                                       </span>
                                     ) : hasCustomValue ? (
                                       <span className="font-bold text-emerald-600 dark:text-emerald-400">
@@ -1098,7 +1120,7 @@ export function PriceManagementTab({
                                       </span>
                                     ) : (
                                       <span className="text-slate-400">
-                                        Herdando padrão
+                                        Herdando padrão ({formatCurrency(srv.default_price)})
                                       </span>
                                     )}
                                   </div>
@@ -1253,7 +1275,11 @@ export function PriceManagementTab({
                   </div>
 
                   {isExpanded && (
-                    <BatchChangesPreviewTable changes={batch.changes || []} serviceMap={serviceMap} />
+                    <BatchChangesPreviewTable
+                      changes={batch.changes || []}
+                      serviceMap={serviceMap}
+                      models={models}
+                    />
                   )}
                 </div>
               );
@@ -1365,7 +1391,11 @@ export function PriceManagementTab({
                   </div>
 
                   {isExpanded && (
-                    <BatchChangesPreviewTable changes={batch.changes || []} serviceMap={serviceMap} />
+                    <BatchChangesPreviewTable
+                      changes={batch.changes || []}
+                      serviceMap={serviceMap}
+                      models={models}
+                    />
                   )}
                 </div>
               );
@@ -1511,7 +1541,12 @@ export function PriceManagementTab({
                 )}
               </div>
 
-              <BatchChangesPreviewTable changes={draftChanges} serviceMap={serviceMap} />
+              <BatchChangesPreviewTable
+                changes={draftChanges}
+                serviceMap={serviceMap}
+                models={models}
+                draftModelOverrides={draftModelOverrides}
+              />
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/70 dark:bg-slate-950/40">
@@ -1546,10 +1581,14 @@ export function PriceManagementTab({
 
 function BatchChangesPreviewTable({
   changes,
-  serviceMap
+  serviceMap,
+  models,
+  draftModelOverrides
 }: {
   changes: PriceAdjustmentChangeItem[];
   serviceMap: Map<string, Service>;
+  models?: ItemModel[];
+  draftModelOverrides?: Record<string, Record<string, number | null | undefined>>;
 }) {
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -1574,12 +1613,21 @@ function BatchChangesPreviewTable({
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
             {changes.map((ch, idx) => {
-              const fallbackDefault = Number(serviceMap.get(ch.service_id)?.default_price || 0);
+              const srvObj = serviceMap.get(ch.service_id);
+              const fallbackDefault = Number(srvObj?.default_price || 0);
               const { deltaValue, deltaPercent } = formatPriceDeltaSummary(
                 ch.old_price,
                 ch.new_price,
                 fallbackDefault
               );
+              const inheritedCount =
+                ch.kind === 'SERVICE_DEFAULT' && models
+                  ? countModelsInheritingServiceDefault(
+                      { id: ch.service_id, category_ids: srvObj?.category_ids },
+                      models,
+                      draftModelOverrides
+                    )
+                  : 0;
               return (
                 <tr key={`${ch.kind}-${ch.service_id}-${ch.model_id || 'srv'}-${idx}`}>
                   <td className="px-3 py-2">
@@ -1601,6 +1649,11 @@ function BatchChangesPreviewTable({
                           : `${ch.model_name || 'Modelo'} • ${ch.service_name}`}
                       </span>
                     </div>
+                    {inheritedCount > 0 && (
+                      <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5 pl-1">
+                        Afeta automaticamente {inheritedCount} modelo(s) que herdam o padrão
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right text-slate-500 dark:text-slate-400">
                     {ch.old_price !== null && ch.old_price !== undefined

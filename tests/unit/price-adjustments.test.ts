@@ -11,6 +11,7 @@ import {
   buildDraftChangesFromGrid,
   buildRevertChanges,
   computeAdjustedPrice,
+  countModelsInheritingServiceDefault,
   roundAdjustedPrice
 } from '@/lib/price-adjustments';
 import { ItemModel, Profile, Service } from '@/types';
@@ -408,5 +409,50 @@ describe('Tabela de Preços, Reajuste em Lote & Agendamento Automático', () => 
     };
     expect(evaluateUserPermission(customUserWithOnlyPrices, 'manage_prices')).toBe(true);
     expect(evaluateUserPermission(customUserWithOnlyPrices, 'manage_models')).toBe(false);
+  });
+
+  it('deve contar corretamente quantos modelos compatíveis herdam o preço padrão de um serviço considerando rascunho e modelos inativos', () => {
+    const modelsList: ItemModel[] = [
+      ...sampleModels,
+      {
+        id: 'mod-hp60',
+        tenant_id: MOCK_COMPANY_SUPREME.id,
+        category_id: 'cat-cartucho',
+        name: 'HP 60 Preto',
+        service_prices: {},
+        is_active: true
+      },
+      {
+        id: 'mod-inativo',
+        tenant_id: MOCK_COMPANY_SUPREME.id,
+        category_id: 'cat-cartucho',
+        name: 'HP Antigo Inativo',
+        service_prices: {},
+        is_active: false
+      }
+    ];
+
+    const recarga = sampleServices.find(s => s.id === 'srv-recarga')!;
+    const chip = sampleServices.find(s => s.id === 'srv-chip')!;
+
+    // Sem rascunho: mod-hp662 e mod-hp60 herdam srv-recarga (hp664 e tn1060 têm customizado; inativo não conta)
+    expect(countModelsInheritingServiceDefault(recarga, modelsList)).toBe(2);
+    // srv-chip só é compatível com cat-toner (apenas mod-tn1060, sem customizado de chip)
+    expect(countModelsInheritingServiceDefault(chip, modelsList)).toBe(1);
+
+    // Com rascunho: limpar mod-hp664 para null (+1 herdando) e fixar mod-hp662 para 32 (-1 herdando) -> continua 2
+    expect(
+      countModelsInheritingServiceDefault(recarga, modelsList, {
+        'mod-hp664': { 'srv-recarga': null },
+        'mod-hp662': { 'srv-recarga': 32 }
+      })
+    ).toBe(2);
+
+    // Se apenas limpar mod-hp664 para null -> passa a 3 modelos herdando srv-recarga
+    expect(
+      countModelsInheritingServiceDefault(recarga, modelsList, {
+        'mod-hp664': { 'srv-recarga': null }
+      })
+    ).toBe(3);
   });
 });
